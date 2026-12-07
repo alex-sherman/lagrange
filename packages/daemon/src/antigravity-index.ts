@@ -12,6 +12,7 @@ export interface AntigravityConversationMeta {
   projectId: string;
   title: string;
   updatedAt: number;
+  archived: boolean;
 }
 
 export interface AntigravityProjectMeta {
@@ -28,6 +29,7 @@ interface SummaryRow {
   workspace_uris: string;
   project_id: string;
   last_modified_time: string;
+  archived: number;
 }
 
 function deriveSummaryTitle(title: string, preview: string): string {
@@ -117,9 +119,7 @@ export function readHiddenAntigravityIds(appDataDir: string): Set<string> {
   return withSummaryDb(appDataDir, new Set<string>(), (db) => {
     const rows = db
       .query<{ conversation_id: string }, []>(
-        `SELECT DISTINCT conversation_id FROM conversations_fts WHERE archived = 1
-         UNION
-         SELECT conversation_id FROM conversation_summaries WHERE parent_conversation_id != '' OR agent_name != '' OR step_count = 0
+        `SELECT conversation_id FROM conversation_summaries WHERE parent_conversation_id != '' OR agent_name != '' OR step_count = 0
          UNION
          SELECT conversation_id FROM conversation_parents`,
       )
@@ -130,13 +130,17 @@ export function readHiddenAntigravityIds(appDataDir: string): Set<string> {
 
 export function readRecentAntigravityConversations(
   appDataDir: string,
-  limit = 40,
+  limit = 200,
   projects = readAntigravityProjects(),
 ): AntigravityConversationMeta[] {
   return withSummaryDb(appDataDir, [], (db) => {
     const rows = db
       .query<SummaryRow, [number]>(
-        `SELECT cs.conversation_id, cs.title, cs.preview, cs.workspace_uris, cs.project_id, cs.last_modified_time
+        `SELECT cs.conversation_id, cs.title, cs.preview, cs.workspace_uris, cs.project_id, cs.last_modified_time,
+                EXISTS (
+                  SELECT 1 FROM conversations_fts f
+                  WHERE f.conversation_id = cs.conversation_id AND f.archived = 1
+                ) AS archived
          FROM conversation_summaries cs
          WHERE cs.parent_conversation_id = ''
            AND cs.agent_name = ''
@@ -145,11 +149,7 @@ export function readRecentAntigravityConversations(
              SELECT 1 FROM conversation_parents cp
              WHERE cp.conversation_id = cs.conversation_id
            )
-           AND NOT EXISTS (
-             SELECT 1 FROM conversations_fts f
-             WHERE f.conversation_id = cs.conversation_id AND f.archived = 1
-           )
-         ORDER BY cs.last_modified_time DESC
+         ORDER BY archived ASC, cs.last_modified_time DESC
          LIMIT ?`,
       )
       .all(limit);
@@ -175,6 +175,7 @@ export function readRecentAntigravityConversations(
         projectId: row.project_id,
         title: deriveSummaryTitle(row.title, row.preview),
         updatedAt: Date.parse(row.last_modified_time) || Date.now(),
+        archived: row.archived === 1,
       });
     }
     return out;

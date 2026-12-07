@@ -109,7 +109,7 @@ export class SessionManager {
     return updated ? this.broadcastSession(updated) : null;
   }
 
-  syncFromAntigravityIndex(limit = 40): SessionSummary[] {
+  syncFromAntigravityIndex(limit = 200): SessionSummary[] {
     if (this.config.mock) return [];
     const hiddenIds = readHiddenAntigravityIds(this.config.appDataDir);
     if (hiddenIds.size > 0) {
@@ -140,6 +140,7 @@ export class SessionManager {
         meta.conversationId,
         meta.title,
         meta.updatedAt,
+        meta.archived,
         meta.cwd,
       );
       synced.push(this.broadcastSession(session));
@@ -158,7 +159,7 @@ export class SessionManager {
     return synced;
   }
 
-  async syncAcpSessions(fallbackWorkspaceId?: string, limit = 40): Promise<SessionSummary[]> {
+  async syncAcpSessions(fallbackWorkspaceId?: string, limit = 200): Promise<SessionSummary[]> {
     const indexed = this.syncFromAntigravityIndex(limit);
     if (indexed.length > 0) return indexed;
 
@@ -183,6 +184,7 @@ export class SessionManager {
         item.sessionId,
         title,
         parsedTs,
+        meta?.archived ?? false,
         meta?.cwd ?? (item.cwd || null),
       );
       synced.push(this.broadcastSession(session));
@@ -235,6 +237,13 @@ export class SessionManager {
 
   markRead(sessionId: string): SessionSummary | null {
     return this.updateAndBroadcast(sessionId, { unread: false });
+  }
+
+  setArchived(sessionId: string, archived: boolean): SessionSummary | null {
+    return this.updateAndBroadcast(sessionId, {
+      archived,
+      ...(archived ? { unread: false } : {}),
+    });
   }
 
   deleteSession(sessionId: string): boolean {
@@ -423,6 +432,7 @@ export class SessionManager {
       ...titlePatch,
       status: "running",
       unread: false,
+      archived: false,
       touchUpdatedAt: true,
     });
 

@@ -196,6 +196,14 @@ export class LagrangeClient {
     await this.request(`/sessions/${sessionId}/read`, { method: "POST" });
   }
 
+  async setSessionArchived(sessionId: string, archived = true): Promise<SessionSummary> {
+    const res = await this.request<{ session: SessionSummary }>(`/sessions/${sessionId}/archive`, {
+      method: "POST",
+      body: JSON.stringify({ archived }),
+    });
+    return res.session;
+  }
+
   async setConfigOption(sessionId: string, configId: string, value: string): Promise<ConfigOption[]> {
     const res = await this.request<{ configOptions: ConfigOption[] }>(`/sessions/${sessionId}/config`, {
       method: "POST",

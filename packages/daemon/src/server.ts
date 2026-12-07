@@ -317,6 +317,14 @@ export function startDaemonServer(options: {
           return session ? json({ session }) : json({ error: "Session not found" }, 404);
         }
 
+        // /sessions/:id/archive
+        if (parts[0] === "sessions" && parts[2] === "archive" && req.method === "POST") {
+          const body = (await req.json().catch(() => ({}))) as { archived?: boolean };
+          const archived = body.archived ?? true;
+          const session = sessions.setArchived(parts[1]!, archived);
+          return session ? json({ session }) : json({ error: "Session not found" }, 404);
+        }
+
         // /sessions/:id/config
         if (parts[0] === "sessions" && parts[2] === "config" && req.method === "POST") {
           const body = (await req.json()) as { configId?: string; value?: string };

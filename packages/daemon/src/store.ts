@@ -26,6 +26,7 @@ interface SessionRow {
   title: string;
   status: string;
   unread: number;
+  archived: number;
   config_options: string;
   touched_files: string;
   created_at: number;
@@ -72,6 +73,7 @@ export class Store {
         title TEXT NOT NULL,
         status TEXT NOT NULL DEFAULT 'idle',
         unread INTEGER NOT NULL DEFAULT 0,
+        archived INTEGER NOT NULL DEFAULT 0,
         config_options TEXT NOT NULL DEFAULT '[]',
         touched_files TEXT NOT NULL DEFAULT '[]',
         created_at INTEGER NOT NULL,
@@ -89,13 +91,16 @@ export class Store {
       CREATE INDEX IF NOT EXISTS idx_events_session_seq ON events(session_id, seq);
     `);
 
-    // Migrate existing databases to add per-session cwd (for git/jj worktrees).
+    // Migrate existing databases to add per-session cwd and archived columns.
     const cols = this.db
       .query<{ name: string }, []>("PRAGMA table_info(sessions)")
       .all()
       .map((c) => c.name);
     if (!cols.includes("cwd")) {
       this.db.run("ALTER TABLE sessions ADD COLUMN cwd TEXT");
+    }
+    if (!cols.includes("archived")) {
+      this.db.run("ALTER TABLE sessions ADD COLUMN archived INTEGER NOT NULL DEFAULT 0");
     }
 
     // Any session left in "running" or "needs_approval" from a previous daemon crash resets to idle.
@@ -125,6 +130,7 @@ export class Store {
       title: row.title,
       status: row.status as SessionStatus,
       unread: row.unread === 1,
+      archived: row.archived === 1,
       queuedCount: 0,
       configOptions: JSON.parse(row.config_options) as ConfigOption[],
       touchedFiles: JSON.parse(row.touched_files) as string[],
@@ -209,6 +215,7 @@ export class Store {
     acpSessionId: string,
     title: string,
     updatedAt?: number,
+    archived = false,
     cwd?: string | null,
   ): SessionSummary {
     const ts = updatedAt && Number.isFinite(updatedAt) ? updatedAt : Date.now();
@@ -218,24 +225,26 @@ export class Store {
       const nextTitle = title && title !== "Untitled" ? title : existing.title;
       const nextUpdatedAt = updatedAt && Number.isFinite(updatedAt) ? updatedAt : existing.updatedAt;
       const resolvedCwd = nextCwd ?? existing.cwd;
+      const nextArchived = existing.archived || archived;
       if (
         existing.workspaceId !== workspaceId ||
         existing.title !== nextTitle ||
         existing.updatedAt !== nextUpdatedAt ||
-        existing.cwd !== resolvedCwd
+        existing.cwd !== resolvedCwd ||
+        existing.archived !== nextArchived
       ) {
         this.db.run(
-          "UPDATE sessions SET workspace_id = ?, cwd = ?, title = ?, updated_at = ? WHERE id = ?",
-          [workspaceId, resolvedCwd, nextTitle, nextUpdatedAt, existing.id],
+          "UPDATE sessions SET workspace_id = ?, cwd = ?, title = ?, archived = ?, updated_at = ? WHERE id = ?",
+          [workspaceId, resolvedCwd, nextTitle, nextArchived ? 1 : 0, nextUpdatedAt, existing.id],
         );
       }
       return this.getSession(existing.id)!;
     }
     const id = crypto.randomUUID();
     this.db.run(
-      `INSERT INTO sessions (id, workspace_id, acp_session_id, cwd, title, status, unread, config_options, touched_files, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, 'idle', 0, '[]', '[]', ?, ?)`,
-      [id, workspaceId, acpSessionId, nextCwd, title || "Imported session", ts, ts],
+      `INSERT INTO sessions (id, workspace_id, acp_session_id, cwd, title, status, unread, archived, config_options, touched_files, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, 'idle', 0, ?, '[]', '[]', ?, ?)`,
+      [id, workspaceId, acpSessionId, nextCwd, title || "Imported session", archived ? 1 : 0, ts, ts],
     );
     return this.getSession(id)!;
   }
@@ -245,8 +254,8 @@ export class Store {
     const now = Date.now();
     const resolvedCwd = cwd ? normalizePath(cwd) : null;
     this.db.run(
-      `INSERT INTO sessions (id, workspace_id, acp_session_id, cwd, title, status, unread, config_options, touched_files, created_at, updated_at)
-       VALUES (?, ?, NULL, ?, ?, 'idle', 0, '[]', '[]', ?, ?)`,
+      `INSERT INTO sessions (id, workspace_id, acp_session_id, cwd, title, status, unread, archived, config_options, touched_files, created_at, updated_at)
+       VALUES (?, ?, NULL, ?, ?, 'idle', 0, 0, '[]', '[]', ?, ?)`,
       [id, workspaceId, resolvedCwd, title, now, now],
     );
     this.db.run("UPDATE workspaces SET updated_at = ? WHERE id = ?", [now, workspaceId]);
@@ -260,6 +269,7 @@ export class Store {
       title: string;
       status: SessionStatus;
       unread: boolean;
+      archived: boolean;
       configOptions: ConfigOption[];
       touchedFiles: string[];
       touchUpdatedAt: boolean;
@@ -274,19 +284,21 @@ export class Store {
       title: patch.title ?? current.title,
       status: patch.status ?? current.status,
       unread: patch.unread ?? current.unread,
+      archived: patch.archived ?? current.archived,
       configOptions: patch.configOptions ?? current.configOptions,
       touchedFiles: patch.touchedFiles ?? current.touchedFiles,
       updatedAt: nextUpdatedAt,
     };
     this.db.run(
       `UPDATE sessions
-       SET acp_session_id = ?, title = ?, status = ?, unread = ?, config_options = ?, touched_files = ?, updated_at = ?
+       SET acp_session_id = ?, title = ?, status = ?, unread = ?, archived = ?, config_options = ?, touched_files = ?, updated_at = ?
        WHERE id = ?`,
       [
         next.acpSessionId,
         next.title,
         next.status,
         next.unread ? 1 : 0,
+        next.archived ? 1 : 0,
         JSON.stringify(next.configOptions),
         JSON.stringify(next.touchedFiles),
         nextUpdatedAt,

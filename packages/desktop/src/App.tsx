@@ -16,7 +16,7 @@ type MainMode = "chat" | "review";
 type ModalMode = null | "sessions" | "commands" | "import";
 
 interface AppCommand extends PaletteCommand {
-  hotkey?: { key: string; shift?: boolean };
+  hotkey?: { key: string; shift?: boolean; alt?: boolean };
   onHotkey?: () => void;
 }
 
@@ -152,8 +152,9 @@ export function App() {
         ]);
         setWorkspaces(wsList);
         setSessions(sessList);
-        if (sessList[0]) {
-          setActiveSessionId(sessList[0].id);
+        const firstActive = sessList.find((s) => !s.archived) ?? sessList[0];
+        if (firstActive) {
+          setActiveSessionId(firstActive.id);
         }
         void instance.syncAcpSessions(wsList[0]?.id);
       } catch (err) {
@@ -236,6 +237,21 @@ export function App() {
   const handleSelectSession = useCallback((session: SessionSummary) => {
     setActiveSessionId(session.id);
   }, []);
+
+  const handleToggleArchiveActive = useCallback(async () => {
+    if (!client || !activeSession) return;
+    const nextArchived = !activeSession.archived;
+    await client.setSessionArchived(activeSession.id, nextArchived);
+    if (nextArchived) {
+      const nextSession =
+        sessions.find(
+          (s) => s.id !== activeSession.id && !s.archived && s.workspaceId === activeSession.workspaceId,
+        ) ??
+        sessions.find((s) => s.id !== activeSession.id && !s.archived) ??
+        null;
+      setActiveSessionId(nextSession?.id ?? null);
+    }
+  }, [client, activeSession, sessions]);
 
   const handleReorderWorkspaces = useCallback(
     async (orderedIds: string[]) => {
@@ -336,6 +352,13 @@ export function App() {
         },
       },
       {
+        id: "archive-session",
+        label: activeSession?.archived ? "Unarchive Active Conversation" : "Archive Active Conversation",
+        shortcut: "Ctrl+Alt+A",
+        hotkey: { key: "a", alt: true },
+        run: () => void handleToggleArchiveActive(),
+      },
+      {
         id: "cancel-turn",
         label: "Cancel Active Agent Turn",
         shortcut: "Ctrl+.",
@@ -345,7 +368,7 @@ export function App() {
         },
       },
     ],
-    [handleNewSession, handleAddWorkspace, handleOpenImport, client, activeSessionId],
+    [handleNewSession, handleAddWorkspace, handleOpenImport, handleToggleArchiveActive, client, activeSessionId, activeSession?.archived],
   );
 
   // Global keyboard shortcuts
@@ -361,15 +384,22 @@ export function App() {
       if (!ctrl) return;
 
       const key = e.key.toLowerCase();
-      if (key === "p" && e.shiftKey) {
+      if (key === "p" && e.shiftKey && !e.altKey) {
         e.preventDefault();
         setModalMode((m) => (m === "commands" ? null : "commands"));
         return;
       }
 
-      const cmd = commands.find(
-        (c) => c.hotkey && c.hotkey.key === key && Boolean(c.hotkey.shift) === e.shiftKey,
-      );
+      const cmd = commands.find((c) => {
+        if (!c.hotkey) return false;
+        if (Boolean(c.hotkey.shift) !== e.shiftKey) return false;
+        if (Boolean(c.hotkey.alt) !== e.altKey) return false;
+        if (c.hotkey.key === key) return true;
+        if (c.hotkey.alt && c.hotkey.key.length === 1 && /^[a-z]$/.test(c.hotkey.key)) {
+          return e.code === `Key${c.hotkey.key.toUpperCase()}`;
+        }
+        return false;
+      });
       if (cmd) {
         e.preventDefault();
         (cmd.onHotkey ?? cmd.run)();
@@ -483,6 +513,9 @@ export function App() {
               }}
               onResolvePermission={async (requestId, optionId) => {
                 await client.resolvePermission(activeSession.id, requestId, optionId);
+              }}
+              onToggleArchive={async () => {
+                await handleToggleArchiveActive();
               }}
             />
           ) : (

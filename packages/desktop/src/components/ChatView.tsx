@@ -103,6 +103,7 @@ interface ChatViewProps {
   onCancel: () => Promise<void>;
   onSetConfig: (configId: string, value: string) => Promise<void>;
   onResolvePermission: (requestId: string, optionId: string) => Promise<void>;
+  onToggleArchive: () => Promise<void>;
 }
 
 function isOtherTypingTarget(
@@ -150,6 +151,7 @@ export function ChatView({
   onCancel,
   onSetConfig,
   onResolvePermission,
+  onToggleArchive,
 }: ChatViewProps) {
   const [text, setText] = useState("");
   const [attachments, setAttachments] = useState<PromptAttachment[]>([]);
@@ -307,59 +309,71 @@ export function ChatView({
       </div>
 
       <div className="composer-wrap">
-        <div className="composer-inner">
-          <AttachmentRow
-            attachments={attachments}
-            onRemove={(idx) => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
-          />
+        {session.archived ? (
+          <div className="composer-inner archived-composer">
+            <button
+              type="button"
+              className="secondary-btn"
+              onClick={() => void onToggleArchive()}
+            >
+              Unarchive <span className="kbd">Ctrl+Alt+A</span>
+            </button>
+          </div>
+        ) : (
+          <div className="composer-inner">
+            <AttachmentRow
+              attachments={attachments}
+              onRemove={(idx) => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
+            />
 
-          <textarea
-            ref={composerRef}
-            className="composer-textarea"
-            placeholder={
-              session.status === "running"
-                ? "Queue a follow-up prompt (Enter to queue, Shift+Enter for newline)..."
-                : "Ask Antigravity... (Enter to send, Shift+Enter for newline, Ctrl+V to paste image)"
-            }
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            onPaste={handlePaste}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey) {
-                e.preventDefault();
-                void submit();
+            <textarea
+              ref={composerRef}
+              className="composer-textarea"
+              placeholder={
+                session.status === "running"
+                  ? "Queue a follow-up prompt (Enter to queue, Shift+Enter for newline)..."
+                  : "Ask Antigravity... (Enter to send, Shift+Enter for newline, Ctrl+V to paste image)"
               }
-            }}
-          />
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              onPaste={handlePaste}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  void submit();
+                }
+              }}
+            />
 
-          <div className="composer-bar">
-            <div className="composer-controls">
-              {session.configOptions
-                .filter((opt) => opt.id !== "mode")
-                .map((opt) => (
-                  <ConfigDropdown
-                    key={opt.id}
-                    option={opt}
-                    onSelect={(val) => void onSetConfig(opt.id, val)}
-                  />
-                ))}
-              {session.queuedCount > 0 && (
-                <span className="pill green">{session.queuedCount} queued</span>
-              )}
-            </div>
+            <div className="composer-bar">
+              <div className="composer-controls">
+                {session.configOptions
+                  .filter((opt) => opt.id !== "mode")
+                  .map((opt) => (
+                    <ConfigDropdown
+                      key={opt.id}
+                      option={opt}
+                      onSelect={(val) => void onSetConfig(opt.id, val)}
+                    />
+                  ))}
+                {session.queuedCount > 0 && (
+                  <span className="pill green">{session.queuedCount} queued</span>
+                )}
+              </div>
 
-            <div style={{ display: "flex", gap: 8 }}>
-              {session.status === "running" && (
-                <button type="button" className="secondary-btn" onClick={() => void onCancel()}>
-                  Stop <span className="kbd">Ctrl+.</span>
+              <div style={{ display: "flex", gap: 8 }}>
+                {session.status === "running" && (
+                  <button type="button" className="secondary-btn" onClick={() => void onCancel()}>
+                    Stop <span className="kbd">Ctrl+.</span>
+                  </button>
+                )}
+                <button type="button" className="primary-btn" onClick={() => void submit()}>
+                  {session.status === "running" ? "Queue" : "Send"}
                 </button>
-              )}
-              <button type="button" className="primary-btn" onClick={() => void submit()}>
-                {session.status === "running" ? "Queue" : "Send"}
-              </button>
+              </div>
             </div>
           </div>
-        </div>
+        )}
       </div>
     </div>
   );

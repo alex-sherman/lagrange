@@ -43,6 +43,7 @@ export interface SessionSummary {
   title: string;
   status: SessionStatus;
   unread: boolean;
+  archived: boolean;
   queuedCount: number;
   configOptions: ConfigOption[];
   touchedFiles: string[];

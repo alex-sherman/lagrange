@@ -35,6 +35,7 @@ export function Sidebar({
   const sessionsByWs = useMemo(() => {
     const map = new Map<string, SessionSummary[]>();
     for (const s of sessions) {
+      if (s.archived) continue;
       const list = map.get(s.workspaceId);
       if (list) {
         list.push(s);

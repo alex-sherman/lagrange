@@ -673,6 +673,13 @@ button {
   border-radius: 4px;
 }
 
+.archived-composer {
+  min-height: 92px;
+  align-items: center;
+  justify-content: center;
+  border-left-color: var(--border-strong);
+}
+
 .approval-banner {
   background: rgba(245, 185, 66, 0.12);
   border-bottom: 1px solid rgba(245, 185, 66, 0.4);
@@ -943,6 +950,9 @@ button {
 .modal-card {
   width: 560px;
   max-width: 92vw;
+  max-height: 80vh;
+  display: flex;
+  flex-direction: column;
   background: var(--bg-card);
   border: 1px solid var(--border-strong);
   border-top: 3px solid var(--green-neon);
@@ -952,6 +962,7 @@ button {
 }
 
 .modal-input {
+  flex-shrink: 0;
   width: 100%;
   padding: 13px 16px;
   background: var(--bg-canvas);
@@ -963,12 +974,16 @@ button {
 }
 
 .modal-list {
-  max-height: 360px;
+  flex: 1;
+  min-height: 0;
+  max-height: min(420px, 70vh);
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 6px;
 }
 
 .modal-row {
+  flex-shrink: 0;
   width: 100%;
   background: transparent;
   border: 1px solid transparent;
@@ -981,7 +996,12 @@ button {
   text-align: left;
 }
 
+.modal-row.archived {
+  opacity: 0.68;
+}
+
 .modal-row.selected {
+  opacity: 1;
   background: var(--green-tile);
   border-color: rgba(12, 206, 97, 0.4);
   color: var(--text-heading);

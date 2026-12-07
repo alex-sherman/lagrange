@@ -25,6 +25,7 @@ interface RowItem {
   title: string;
   subtitle?: string;
   badge?: string;
+  archived?: boolean;
   status?: SessionSummary["status"];
   run: () => void;
 }
@@ -56,6 +57,10 @@ export function QuickSwitcher({
   const [query, setQuery] = useState("");
   const [selectedIdx, setSelectedIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const rowRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const navSourceRef = useRef<"keyboard" | "mouse">("keyboard");
+  const lastMouseRef = useRef<{ x: number; y: number } | null>(null);
 
   useEffect(() => {
     inputRef.current?.focus();
@@ -93,9 +98,13 @@ export function QuickSwitcher({
         }));
     }
 
-    // Float needs_approval and running sessions to the top
-    const priority = (s: SessionSummary) =>
-      s.status === "needs_approval" ? 0 : s.status === "running" ? 1 : s.unread ? 2 : 3;
+    // Float needs_approval and running sessions to the top, and place archived sessions below active ones
+    const priority = (s: SessionSummary) => {
+      if (s.status === "needs_approval") return 0;
+      if (s.status === "running") return 1;
+      if (s.archived) return 4;
+      return s.unread ? 2 : 3;
+    };
 
     const sorted = [...sessions].sort((a, b) => {
       const p = priority(a) - priority(b);
@@ -105,7 +114,10 @@ export function QuickSwitcher({
     return sorted
       .filter((s) => {
         const ws = wsMap.get(s.workspaceId);
-        return scoreMatch(query, `${s.title} ${ws?.name ?? ""} ${ws?.path ?? ""}`);
+        return scoreMatch(
+          query,
+          `${s.title} ${ws?.name ?? ""} ${ws?.path ?? ""} ${s.archived ? "archived" : ""}`,
+        );
       })
       .map((s) => {
         const ws = wsMap.get(s.workspaceId);
@@ -113,8 +125,15 @@ export function QuickSwitcher({
           id: s.id,
           title: s.title,
           subtitle: ws?.name ?? "",
-          status: s.status,
-          badge: s.status === "running" ? "running" : s.status === "needs_approval" ? "approval" : undefined,
+          status: s.archived ? undefined : s.status,
+          archived: s.archived,
+          badge: s.archived
+            ? "archived"
+            : s.status === "running"
+              ? "running"
+              : s.status === "needs_approval"
+                ? "approval"
+                : undefined,
           run: () => {
             onSelectSession(s);
             onClose();
@@ -124,12 +143,66 @@ export function QuickSwitcher({
   }, [mode, commands, sessions, externalSessions, wsMap, query, onSelectSession, onImportSession, onClose]);
 
   useEffect(() => {
+    navSourceRef.current = "keyboard";
     setSelectedIdx(0);
+    if (listRef.current) {
+      listRef.current.scrollTop = 0;
+    }
   }, [query, mode]);
+
+  useEffect(() => {
+    if (rows.length > 0 && selectedIdx >= rows.length) {
+      setSelectedIdx(rows.length - 1);
+      return;
+    }
+    if (navSourceRef.current === "keyboard") {
+      rowRefs.current[selectedIdx]?.scrollIntoView({ block: "nearest" });
+    }
+  }, [selectedIdx, rows.length]);
+
+  const moveSelection = (nextIndex: number) => {
+    navSourceRef.current = "keyboard";
+    setSelectedIdx(rows.length === 0 ? 0 : nextIndex);
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      onClose();
+    } else if (e.key === "ArrowDown" || (e.ctrlKey && e.key.toLowerCase() === "j")) {
+      e.preventDefault();
+      e.stopPropagation();
+      moveSelection(rows.length === 0 ? 0 : (selectedIdx + 1) % rows.length);
+    } else if (e.key === "ArrowUp" || (e.ctrlKey && e.key.toLowerCase() === "k")) {
+      e.preventDefault();
+      e.stopPropagation();
+      moveSelection(rows.length === 0 ? 0 : (selectedIdx - 1 + rows.length) % rows.length);
+    } else if (e.key === "PageDown") {
+      e.preventDefault();
+      moveSelection(Math.min(rows.length - 1, selectedIdx + 8));
+    } else if (e.key === "PageUp") {
+      e.preventDefault();
+      moveSelection(Math.max(0, selectedIdx - 8));
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      moveSelection(0);
+    } else if (e.key === "End") {
+      e.preventDefault();
+      moveSelection(Math.max(0, rows.length - 1));
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      rows[selectedIdx]?.run();
+    }
+  };
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+      <div
+        className="modal-card"
+        tabIndex={-1}
+        onKeyDown={handleKeyDown}
+        onClick={(e) => e.stopPropagation()}
+      >
         <input
           ref={inputRef}
           className="modal-input"
@@ -142,23 +215,8 @@ export function QuickSwitcher({
           }
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Escape") {
-              e.preventDefault();
-              onClose();
-            } else if (e.key === "ArrowDown" || (e.ctrlKey && e.key.toLowerCase() === "j")) {
-              e.preventDefault();
-              setSelectedIdx((i) => (rows.length === 0 ? 0 : (i + 1) % rows.length));
-            } else if (e.key === "ArrowUp" || (e.ctrlKey && e.key.toLowerCase() === "k")) {
-              e.preventDefault();
-              setSelectedIdx((i) => (rows.length === 0 ? 0 : (i - 1 + rows.length) % rows.length));
-            } else if (e.key === "Enter") {
-              e.preventDefault();
-              rows[selectedIdx]?.run();
-            }
-          }}
         />
-        <div className="modal-list">
+        <div className="modal-list" ref={listRef}>
           {mode === "import" && loadingExternal && (
             <div style={{ padding: 14, color: "var(--text-muted)", fontSize: 12.5 }}>
               Loading Antigravity sessions...
@@ -172,9 +230,18 @@ export function QuickSwitcher({
           {rows.map((row, idx) => (
             <button
               key={row.id}
+              ref={(el) => {
+                rowRefs.current[idx] = el;
+              }}
               type="button"
-              className={`modal-row${idx === selectedIdx ? " selected" : ""}`}
-              onMouseEnter={() => setSelectedIdx(idx)}
+              className={`modal-row${row.archived ? " archived" : ""}${idx === selectedIdx ? " selected" : ""}`}
+              onMouseMove={(e) => {
+                const prev = lastMouseRef.current;
+                if (prev && prev.x === e.clientX && prev.y === e.clientY) return;
+                lastMouseRef.current = { x: e.clientX, y: e.clientY };
+                navSourceRef.current = "mouse";
+                setSelectedIdx(idx);
+              }}
               onClick={row.run}
             >
               <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>

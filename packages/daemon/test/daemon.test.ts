@@ -99,4 +99,34 @@ describe("daemon HTTP + WebSocket + mock ACP", () => {
     expect(replayed.length).toBe(received.length - 1);
     expect(replayed[0]!.seq).toBeGreaterThan(firstSeq);
   });
+
+  test("archives and unarchives a session while keeping it listed", async () => {
+    const { workspace } = await api<{ workspace: { id: string } }>("/workspaces", {
+      method: "POST",
+      body: JSON.stringify({ path: tmpRoot, name: "test-ws" }),
+    });
+    const { session } = await api<{ session: { id: string; archived: boolean } }>("/sessions", {
+      method: "POST",
+      body: JSON.stringify({ workspaceId: workspace.id, title: "Archive me" }),
+    });
+    expect(session.archived).toBe(false);
+
+    const { session: archived } = await api<{ session: { id: string; archived: boolean; unread: boolean } }>(
+      `/sessions/${session.id}/archive`,
+      { method: "POST", body: JSON.stringify({ archived: true }) },
+    );
+    expect(archived.archived).toBe(true);
+    expect(archived.unread).toBe(false);
+
+    const { sessions } = await api<{ sessions: Array<{ id: string; archived: boolean }> }>("/sessions");
+    const found = sessions.find((s) => s.id === session.id);
+    expect(found).toBeDefined();
+    expect(found!.archived).toBe(true);
+
+    const { session: unarchived } = await api<{ session: { id: string; archived: boolean } }>(
+      `/sessions/${session.id}/archive`,
+      { method: "POST", body: JSON.stringify({ archived: false }) },
+    );
+    expect(unarchived.archived).toBe(false);
+  });
 });
