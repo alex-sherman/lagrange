@@ -98,10 +98,22 @@ interface ChatViewProps {
   session: SessionSummary;
   events: SessionEvent[];
   composerRef: React.RefObject<HTMLTextAreaElement | null>;
+  scrollKeysEnabled?: boolean;
   onSendPrompt: (payload: PromptPayload) => Promise<void>;
   onCancel: () => Promise<void>;
   onSetConfig: (configId: string, value: string) => Promise<void>;
   onResolvePermission: (requestId: string, optionId: string) => Promise<void>;
+}
+
+function isOtherTypingTarget(
+  target: EventTarget | null,
+  composer: HTMLTextAreaElement | null,
+): boolean {
+  if (!(target instanceof HTMLElement) || target === composer) {
+    return false;
+  }
+  const tag = target.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
 }
 
 type TimelineItem =
@@ -133,6 +145,7 @@ export function ChatView({
   session,
   events,
   composerRef,
+  scrollKeysEnabled = true,
   onSendPrompt,
   onCancel,
   onSetConfig,
@@ -149,6 +162,43 @@ export function ChatView({
     if (!el) return;
     el.scrollTop = el.scrollHeight;
   }, [session.id, lastSeq]);
+
+  useEffect(() => {
+    if (!scrollKeysEnabled) {
+      return;
+    }
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) {
+        return;
+      }
+
+      const el = streamRef.current;
+      if (!el) {
+        return;
+      }
+
+      const composer = composerRef.current;
+      if (isOtherTypingTarget(e.target, composer)) {
+        return;
+      }
+
+      if (e.key === "PageDown" || e.key === "PageUp") {
+        e.preventDefault();
+        const step = Math.max(120, Math.floor(el.clientHeight * 0.85));
+        el.scrollBy({ top: e.key === "PageDown" ? step : -step });
+      } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        if (e.target === composer && composer && composer.value.length > 0) {
+          return;
+        }
+        e.preventDefault();
+        el.scrollBy({ top: e.key === "ArrowDown" ? 80 : -80 });
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [scrollKeysEnabled, composerRef]);
 
   const submit = async () => {
     if (!text.trim() && attachments.length === 0) return;

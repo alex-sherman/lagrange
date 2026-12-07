@@ -471,6 +471,7 @@ export function App() {
               session={activeSession}
               events={eventsBySession[activeSession.id] ?? []}
               composerRef={composerRef}
+              scrollKeysEnabled={!modalMode}
               onSendPrompt={async (payload: PromptPayload) => {
                 await client.sendPrompt(activeSession.id, payload);
               }}
