@@ -23,6 +23,7 @@ interface FlatFileItem {
 }
 
 const WORKING_SECTIONS: { label: string; key: GitFileSection }[] = [
+  { label: "Working Copy", key: "working" },
   { label: "Staged", key: "staged" },
   { label: "Unstaged", key: "unstaged" },
   { label: "Untracked", key: "untracked" },
@@ -126,6 +127,7 @@ export function ReviewView({ client, workspace, activeSessionId, refreshTick }: 
         selectedItem.repo.absPath,
         selectedItem.file.path,
         selectedItem.file.section,
+        selectedItem.file.oldPath,
       )
       .then((d) => {
         if (!cancelled) setDiff(d);
@@ -231,7 +233,7 @@ export function ReviewView({ client, workspace, activeSessionId, refreshTick }: 
           {visibleRepos.length === 0 && !errorMsg && (
             <div style={{ padding: 14, color: "var(--text-muted)", fontSize: 12.5 }}>
               {loadingRepos
-                ? "Scanning git repositories..."
+                ? "Scanning repositories..."
                 : "All discovered repositories are clean."}
             </div>
           )}
@@ -245,6 +247,7 @@ export function ReviewView({ client, workspace, activeSessionId, refreshTick }: 
                   </div>
                 </div>
                 <div className="repo-badges">
+                  {repo.vcs === "jj" && <span className="pill jj">jj</span>}
                   {repo.isSubmodule && <span className="pill sub">sub</span>}
                   <span className="pill">{repo.branch}</span>
                   <span className="pill green">{repo.changedCount}</span>

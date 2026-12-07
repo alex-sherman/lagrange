@@ -9,10 +9,12 @@ import {
   type GitFileEntry,
   type GitFileSection,
   type GitRepoSummary,
+  type VcsKind,
 } from "@lagrange/shared";
 
 const SKIP_DIRS = new Set([
   ".git",
+  ".jj",
   "node_modules",
   ".venv",
   "venv",
@@ -35,30 +37,41 @@ function normKey(p: string): string {
   return path.resolve(p).toLowerCase();
 }
 
-const GIT_TIMEOUT_MS = 12_000;
+const VCS_TIMEOUT_MS = 12_000;
 
-function runGit(repoPath: string, args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
+interface CmdResult {
+  code: number;
+  stdout: string;
+  stderr: string;
+  notFound?: boolean;
+}
+
+function runCmd(
+  bin: string,
+  args: string[],
+  options: { cwd?: string; env?: NodeJS.ProcessEnv; label: string },
+): Promise<CmdResult> {
   return new Promise((resolve) => {
-    const proc = spawn("git", ["--no-optional-locks", "-C", repoPath, ...args], {
+    const proc = spawn(bin, args, {
+      cwd: options.cwd,
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
-      env: {
-        ...process.env,
-        GIT_TERMINAL_PROMPT: "0",
-        GIT_OPTIONAL_LOCKS: "0",
-      },
+      env: options.env ?? process.env,
     });
     const outChunks: Buffer[] = [];
     const errChunks: Buffer[] = [];
     let settled = false;
-    const finish = (code: number, stderrExtra = "") => {
-      if (settled) return;
+    const finish = (code: number, stderrExtra = "", notFound = false) => {
+      if (settled) {
+        return;
+      }
       settled = true;
       clearTimeout(timer);
       resolve({
         code,
         stdout: Buffer.concat(outChunks).toString("utf8"),
         stderr: Buffer.concat(errChunks).toString("utf8") + stderrExtra,
+        notFound,
       });
     };
     const timer = setTimeout(() => {
@@ -67,54 +80,104 @@ function runGit(repoPath: string, args: string[]): Promise<{ code: number; stdou
       } catch {
         // Ignore kill error
       }
-      finish(124, "git command timed out");
-    }, GIT_TIMEOUT_MS);
+      finish(124, `${options.label} command timed out`);
+    }, VCS_TIMEOUT_MS);
 
     proc.stdout.on("data", (d: Buffer) => outChunks.push(d));
     proc.stderr.on("data", (d: Buffer) => errChunks.push(d));
-    proc.on("error", (err) => finish(1, err.message));
+    proc.on("error", (err: NodeJS.ErrnoException) => {
+      finish(1, err.message, err.code === "ENOENT");
+    });
     proc.on("close", (code) => finish(code ?? 1));
+  });
+}
+
+function runGit(repoPath: string, args: string[]): Promise<CmdResult> {
+  return runCmd("git", ["--no-optional-locks", "-C", repoPath, ...args], {
+    label: "git",
+    env: {
+      ...process.env,
+      GIT_TERMINAL_PROMPT: "0",
+      GIT_OPTIONAL_LOCKS: "0",
+    },
+  });
+}
+
+function runJj(repoPath: string, args: string[]): Promise<CmdResult> {
+  return runCmd("jj", ["--no-pager", "--color=never", "-R", repoPath, ...args], {
+    cwd: repoPath,
+    label: "jj",
+    env: {
+      ...process.env,
+      PAGER: "cat",
+    },
   });
 }
 
 export interface DiscoveredRepo {
   absPath: string;
   relPath: string;
+  vcs: VcsKind;
   isSubmodule: boolean;
 }
 
 export async function discoverGitRepos(workspacePath: string, maxDepth = 3): Promise<DiscoveredRepo[]> {
   const root = path.resolve(workspacePath);
-  if (!existsSync(root)) return [];
+  if (!existsSync(root)) {
+    return [];
+  }
   // Never recursively walk the entire user home directory ("General" pseudo-workspace)
-  if (normKey(root) === normKey(os.homedir())) return [];
+  if (normKey(root) === normKey(os.homedir())) {
+    return [];
+  }
 
   const found = new Map<string, DiscoveredRepo>();
+  const gitSubmoduleRoots: string[] = [];
 
-  const register = (absPath: string, isSubmodule: boolean) => {
+  const register = (absPath: string, vcs: VcsKind, isSubmodule: boolean) => {
     const resolved = path.resolve(absPath);
     const key = normKey(resolved);
     const existing = found.get(key);
     if (existing) {
-      if (isSubmodule) existing.isSubmodule = true;
+      if (isSubmodule) {
+        existing.isSubmodule = true;
+      }
+      if (vcs === "jj") {
+        existing.vcs = "jj";
+      }
       return;
     }
     const rel = path.relative(root, resolved).replace(/\\/g, "/") || ".";
-    found.set(key, { absPath: resolved, relPath: rel, isSubmodule });
+    found.set(key, { absPath: resolved, relPath: rel, vcs, isSubmodule });
   };
 
   const walk = (dir: string, depth: number) => {
+    const jjMarker = path.join(dir, ".jj");
     const gitMarker = path.join(dir, ".git");
-    if (existsSync(gitMarker)) {
-      let isSub = false;
-      try {
-        isSub = statSync(gitMarker).isFile();
-      } catch {
-        isSub = false;
+    const hasJj = existsSync(jjMarker);
+    const hasGit = existsSync(gitMarker);
+
+    if (hasJj) {
+      register(dir, "jj", false);
+      if (hasGit) {
+        gitSubmoduleRoots.push(path.resolve(dir));
       }
-      register(dir, isSub);
+    } else if (hasGit) {
+      let isSub = false;
+      if (depth > 0) {
+        try {
+          isSub = statSync(gitMarker).isFile();
+        } catch {
+          isSub = false;
+        }
+      }
+      register(dir, "git", isSub);
+      gitSubmoduleRoots.push(path.resolve(dir));
     }
-    if (depth >= maxDepth) return;
+
+    if (depth >= maxDepth) {
+      return;
+    }
     let entries;
     try {
       entries = readdirSync(dir, { withFileTypes: true });
@@ -122,29 +185,37 @@ export async function discoverGitRepos(workspacePath: string, maxDepth = 3): Pro
       return;
     }
     for (const entry of entries) {
-      if (!entry.isDirectory() || SKIP_DIRS.has(entry.name)) continue;
+      if (!entry.isDirectory() || SKIP_DIRS.has(entry.name)) {
+        continue;
+      }
       walk(path.join(dir, entry.name), depth + 1);
     }
   };
 
   walk(root, 0);
 
-  // Also expand all nested submodules recursively for every discovered repo,
+  // Also expand all nested submodules recursively for every discovered git/colocated repo,
   // regardless of depth (e.g. submodules nested >3 layers deep).
-  const initialRepos = [...found.values()];
   await Promise.all(
-    initialRepos.map(async (repo) => {
-      const res = await runGit(repo.absPath, ["submodule", "status", "--recursive"]);
-      if (res.code !== 0 || !res.stdout.trim()) return;
+    gitSubmoduleRoots.map(async (repoAbsPath) => {
+      const res = await runGit(repoAbsPath, ["submodule", "status", "--recursive"]);
+      if (res.code !== 0 || !res.stdout.trim()) {
+        return;
+      }
       for (const rawLine of res.stdout.split(/\r?\n/)) {
         const line = rawLine.trim();
-        if (!line) continue;
+        if (!line) {
+          continue;
+        }
         // Format: [+-U ]<sha> <path> (<describe>)
         const match = /^[+\-U ]?[0-9a-f]{40}\s+(.+?)(?:\s+\(.+\))?$/.exec(line);
-        if (!match?.[1]) continue;
-        const subAbs = path.resolve(repo.absPath, match[1]);
+        if (!match?.[1]) {
+          continue;
+        }
+        const subAbs = path.resolve(repoAbsPath, match[1]);
         if (existsSync(subAbs)) {
-          register(subAbs, true);
+          const subVcs: VcsKind = existsSync(path.join(subAbs, ".jj")) ? "jj" : "git";
+          register(subAbs, subVcs, true);
         }
       }
     }),
@@ -162,7 +233,9 @@ function parsePorcelainZ(
   const tokens = raw.split("\0");
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i];
-    if (!token || token.length < 4) continue;
+    if (!token || token.length < 4) {
+      continue;
+    }
     const x = token[0]!;
     const y = token[1]!;
     const filePath = token.slice(3);
@@ -211,6 +284,130 @@ function parsePorcelainZ(
   return entries;
 }
 
+function parseJjRenamePath(rawPath: string): { path: string; oldPath?: string } {
+  const normalized = rawPath.replace(/\\/g, "/").trim();
+  const braceMatch = /^(.*)\{(.*?) => (.*?)\}(.*)$/.exec(normalized);
+  if (braceMatch) {
+    const prefix = braceMatch[1] ?? "";
+    const oldPart = braceMatch[2] ?? "";
+    const newPart = braceMatch[3] ?? "";
+    const suffix = braceMatch[4] ?? "";
+    return {
+      oldPath: (prefix + oldPart + suffix).replace(/\/+/g, "/"),
+      path: (prefix + newPart + suffix).replace(/\/+/g, "/"),
+    };
+  }
+  const arrowIdx = normalized.indexOf(" => ");
+  if (arrowIdx !== -1) {
+    return {
+      oldPath: normalized.slice(0, arrowIdx).trim(),
+      path: normalized.slice(arrowIdx + 4).trim(),
+    };
+  }
+  return { path: normalized };
+}
+
+export function parseJjSummary(
+  raw: string,
+  repoPath: string,
+  touchedSet: Set<string>,
+): GitFileEntry[] {
+  const entries: GitFileEntry[] = [];
+  for (const rawLine of raw.split(/\r?\n/)) {
+    const match = /^([MADRC])\s+(.+)$/.exec(rawLine.trim());
+    if (!match) {
+      continue;
+    }
+    const status = match[1]!;
+    const rest = match[2]!;
+    const parsed =
+      status === "R" || status === "C"
+        ? parseJjRenamePath(rest)
+        : { path: rest.replace(/\\/g, "/").trim() };
+    const absPath = path.resolve(repoPath, parsed.path);
+    entries.push({
+      path: parsed.path,
+      absPath,
+      status,
+      section: "working",
+      oldPath: parsed.oldPath,
+      touchedBySession: touchedSet.has(normKey(absPath)),
+    });
+  }
+  return entries;
+}
+
+export function formatJjFileset(filePath: string): string {
+  const escaped = filePath.replace(/\\/g, "/").replace(/"/g, '\\"');
+  return `root-file:"${escaped}"`;
+}
+
+async function getGitRepoSummary(
+  repo: DiscoveredRepo,
+  touchedSet: Set<string>,
+): Promise<GitRepoSummary> {
+  const [branchRes, statusRes] = await Promise.all([
+    runGit(repo.absPath, ["rev-parse", "--abbrev-ref", "HEAD"]),
+    runGit(repo.absPath, ["status", "--porcelain=v1", "-z", "-uall"]),
+  ]);
+  const branch = branchRes.code === 0 ? branchRes.stdout.trim() : "HEAD";
+  const files =
+    statusRes.code === 0 ? parsePorcelainZ(statusRes.stdout, repo.absPath, touchedSet) : [];
+  const uniqueFiles = new Set(files.map((f) => f.path)).size;
+
+  return {
+    id: normKey(repo.absPath),
+    name: path.basename(repo.absPath),
+    relPath: repo.relPath,
+    absPath: repo.absPath,
+    vcs: "git",
+    branch,
+    isSubmodule: repo.isSubmodule,
+    isDirty: files.length > 0,
+    changedCount: uniqueFiles,
+    files,
+  };
+}
+
+async function getJjRepoSummary(
+  repo: DiscoveredRepo,
+  touchedSet: Set<string>,
+): Promise<GitRepoSummary> {
+  // Run diff --summary first so jj snapshots the working copy once,
+  // then query @ metadata with --ignore-working-copy to avoid lock contention.
+  const summaryRes = await runJj(repo.absPath, ["diff", "--summary"]);
+  if (summaryRes.notFound && existsSync(path.join(repo.absPath, ".git"))) {
+    return getGitRepoSummary(repo, touchedSet);
+  }
+
+  const logRes = await runJj(repo.absPath, [
+    "log",
+    "-r",
+    "@",
+    "--no-graph",
+    "--ignore-working-copy",
+    "-T",
+    'separate(" ", bookmarks, change_id.shortest(8)) ++ "\\n"',
+  ]);
+  const branch = logRes.code === 0 && logRes.stdout.trim() ? logRes.stdout.trim() : "@";
+  const files =
+    summaryRes.code === 0 ? parseJjSummary(summaryRes.stdout, repo.absPath, touchedSet) : [];
+  const uniqueFiles = new Set(files.map((f) => f.path)).size;
+
+  return {
+    id: normKey(repo.absPath),
+    name: path.basename(repo.absPath),
+    relPath: repo.relPath,
+    absPath: repo.absPath,
+    vcs: "jj",
+    branch,
+    isSubmodule: repo.isSubmodule,
+    isDirty: files.length > 0,
+    changedCount: uniqueFiles,
+    files,
+  };
+}
+
 export async function getWorkspaceGitRepos(
   workspacePath: string,
   touchedFiles: string[] = [],
@@ -220,35 +417,22 @@ export async function getWorkspaceGitRepos(
   const touchedSet = new Set(touchedFiles.map((p) => normKey(p)));
 
   const summaries = await Promise.all(
-    discovered.map(async (repo): Promise<GitRepoSummary> => {
-      const [branchRes, statusRes] = await Promise.all([
-        runGit(repo.absPath, ["rev-parse", "--abbrev-ref", "HEAD"]),
-        runGit(repo.absPath, ["status", "--porcelain=v1", "-z", "-uall"]),
-      ]);
-      const branch = branchRes.code === 0 ? branchRes.stdout.trim() : "HEAD";
-      const files =
-        statusRes.code === 0 ? parsePorcelainZ(statusRes.stdout, repo.absPath, touchedSet) : [];
-
-      const uniqueFiles = new Set(files.map((f) => f.path)).size;
-      return {
-        id: normKey(repo.absPath),
-        name: path.basename(repo.absPath),
-        relPath: repo.relPath,
-        absPath: repo.absPath,
-        branch,
-        isSubmodule: repo.isSubmodule,
-        isDirty: files.length > 0,
-        changedCount: uniqueFiles,
-        files,
-      };
-    }),
+    discovered.map((repo) =>
+      repo.vcs === "jj" ? getJjRepoSummary(repo, touchedSet) : getGitRepoSummary(repo, touchedSet),
+    ),
   );
 
   // Pin dirty repos at top, then root repo, then alphabetical by relPath.
   summaries.sort((a, b) => {
-    if (a.isDirty !== b.isDirty) return a.isDirty ? -1 : 1;
-    if (a.relPath === "." && b.relPath !== ".") return -1;
-    if (b.relPath === "." && a.relPath !== ".") return 1;
+    if (a.isDirty !== b.isDirty) {
+      return a.isDirty ? -1 : 1;
+    }
+    if (a.relPath === "." && b.relPath !== ".") {
+      return -1;
+    }
+    if (b.relPath === "." && a.relPath !== ".") {
+      return 1;
+    }
     return a.relPath.localeCompare(b.relPath);
   });
 
@@ -259,6 +443,7 @@ export async function getGitFileDiff(
   repoPath: string,
   filePath: string,
   section: GitFileSection = "unstaged",
+  oldPath?: string,
 ): Promise<GitFileDiff> {
   const absRepo = path.resolve(repoPath);
   const absFile = path.resolve(absRepo, filePath);
@@ -273,9 +458,23 @@ export async function getGitFileDiff(
     hunks: [],
   };
 
+  if (section === "working" || existsSync(path.join(absRepo, ".jj"))) {
+    const filesets =
+      oldPath && oldPath !== filePath
+        ? [formatJjFileset(oldPath), formatJjFileset(filePath)]
+        : [formatJjFileset(filePath)];
+    const res = await runJj(absRepo, ["diff", "--git", "--context=3", ...filesets]);
+    if (!res.notFound || !existsSync(path.join(absRepo, ".git"))) {
+      const parsed = parseUnifiedDiffToSideBySide(res.stdout);
+      return { ...base, ...parsed };
+    }
+  }
+
   if (section === "untracked") {
     try {
-      if (statSync(absFile).isDirectory()) return base;
+      if (statSync(absFile).isDirectory()) {
+        return base;
+      }
     } catch {
       return base;
     }

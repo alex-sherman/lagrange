@@ -39,6 +39,7 @@ export interface SessionSummary {
   id: string;
   workspaceId: string;
   acpSessionId: string | null;
+  cwd: string | null;
   title: string;
   status: SessionStatus;
   unread: boolean;
@@ -102,7 +103,9 @@ export type SessionEvent = SessionEventPayload & {
   ts: number;
 };
 
-export type GitFileSection = "staged" | "unstaged" | "untracked";
+export type VcsKind = "git" | "jj";
+
+export type GitFileSection = "staged" | "unstaged" | "untracked" | "working";
 
 export interface GitFileEntry {
   path: string;
@@ -118,6 +121,7 @@ export interface GitRepoSummary {
   name: string;
   relPath: string;
   absPath: string;
+  vcs: VcsKind;
   branch: string;
   isSubmodule: boolean;
   isDirty: boolean;

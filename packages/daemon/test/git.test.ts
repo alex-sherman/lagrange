@@ -1,7 +1,13 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { discoverGitRepos, getGitFileDiff, getWorkspaceGitRepos } from "../src/git";
+import {
+  discoverGitRepos,
+  formatJjFileset,
+  getGitFileDiff,
+  getWorkspaceGitRepos,
+  parseJjSummary,
+} from "../src/git";
 
 const tmpRoot = path.resolve(import.meta.dir, "../../../.test-tmp/git-suite");
 
@@ -106,5 +112,209 @@ describe("multi-repo git discovery & diffs", () => {
     const untrackedDiff = await getGitFileDiff(beta.absPath, "new-file.txt", "untracked");
     expect(untrackedDiff.isUntracked).toBe(true);
     expect(untrackedDiff.additions).toBe(1);
+  });
+});
+
+describe("jj repository discovery & parsing", () => {
+  const jjWorkspace = path.join(tmpRoot, "jj-workspace");
+  const jjOnlyRepo = path.join(jjWorkspace, "solo-jj");
+  const colocatedRepo = path.join(jjWorkspace, "colocated");
+
+  beforeAll(() => {
+    rmSync(jjWorkspace, { recursive: true, force: true });
+    mkdirSync(path.join(jjOnlyRepo, ".jj", "repo"), { recursive: true });
+    mkdirSync(path.join(colocatedRepo, ".jj", "repo"), { recursive: true });
+    mkdirSync(path.join(colocatedRepo, ".git"), { recursive: true });
+  });
+
+  afterAll(() => {
+    rmSync(jjWorkspace, { recursive: true, force: true });
+  });
+
+  test("discovers standalone and colocated jj repos without duplicates", async () => {
+    const repos = await discoverGitRepos(jjWorkspace, 3);
+    const byRel = new Map(repos.map((r) => [r.relPath, r]));
+    expect(repos).toHaveLength(2);
+    expect(byRel.get("solo-jj")?.vcs).toBe("jj");
+    expect(byRel.get("colocated")?.vcs).toBe("jj");
+    expect(byRel.get("colocated")?.isSubmodule).toBe(false);
+  });
+
+  test("parses jj diff --summary output including renames, copies, and spaces", () => {
+    const repoPath = path.resolve(jjOnlyRepo);
+    const touched = new Set([path.resolve(repoPath, "src/app.ts").toLowerCase()]);
+    const raw = [
+      "M src/app.ts",
+      "A docs/my notes.md",
+      "D old.txt",
+      "R src/{old.ts => new.ts}",
+      "R src/{ => nested/}moved.ts",
+      "C a/orig.ts => b/copy.ts",
+    ].join("\n");
+
+    const entries = parseJjSummary(raw, repoPath, touched);
+    expect(entries).toHaveLength(6);
+
+    expect(entries[0]).toMatchObject({
+      path: "src/app.ts",
+      status: "M",
+      section: "working",
+      touchedBySession: true,
+    });
+    expect(entries[1]).toMatchObject({
+      path: "docs/my notes.md",
+      status: "A",
+      section: "working",
+      touchedBySession: false,
+    });
+    expect(entries[2]).toMatchObject({
+      path: "old.txt",
+      status: "D",
+      section: "working",
+    });
+    expect(entries[3]).toMatchObject({
+      path: "src/new.ts",
+      oldPath: "src/old.ts",
+      status: "R",
+      section: "working",
+    });
+    expect(entries[4]).toMatchObject({
+      path: "src/nested/moved.ts",
+      oldPath: "src/moved.ts",
+      status: "R",
+      section: "working",
+    });
+    expect(entries[5]).toMatchObject({
+      path: "b/copy.ts",
+      oldPath: "a/orig.ts",
+      status: "C",
+      section: "working",
+    });
+  });
+
+  test("formats jj root-file filesets safely", () => {
+    expect(formatJjFileset("src\\foo bar.ts")).toBe('root-file:"src/foo bar.ts"');
+    expect(formatJjFileset('weird"name.txt')).toBe('root-file:"weird\\"name.txt"');
+  });
+});
+
+async function runJjTest(cwd: string, ...args: string[]) {
+  const proc = Bun.spawn(["jj", "--no-pager", "--color=never", ...args], {
+    cwd,
+    stdout: "pipe",
+    stderr: "pipe",
+    env: {
+      ...process.env,
+      JJ_USER: "Lagrange Test",
+      JJ_EMAIL: "test@lagrange.local",
+    },
+  });
+  const code = await proc.exited;
+  if (code !== 0) {
+    const err = await new Response(proc.stderr).text();
+    throw new Error(`jj ${args.join(" ")} failed in ${cwd}: ${err}`);
+  }
+}
+
+const hasJj = Boolean(Bun.which("jj"));
+
+describe.skipIf(!hasJj)("live jj integration", () => {
+  const liveRoot = path.join(tmpRoot, "jj-live");
+  const liveRepo = path.join(liveRoot, "my-jj-repo");
+
+  beforeAll(async () => {
+    rmSync(liveRoot, { recursive: true, force: true });
+    mkdirSync(liveRepo, { recursive: true });
+    await runJjTest(liveRepo, "git", "init");
+    writeFileSync(path.join(liveRepo, "hello.ts"), "export const a = 1;\n");
+    writeFileSync(path.join(liveRepo, "remove-me.txt"), "bye\n");
+    writeFileSync(path.join(liveRepo, "old-name.txt"), "same content\n");
+    await runJjTest(liveRepo, "commit", "-m", "initial");
+
+    // Working copy (@) edits: modify, add, delete, rename
+    writeFileSync(path.join(liveRepo, "hello.ts"), "export const a = 2;\nexport const b = 3;\n");
+    writeFileSync(path.join(liveRepo, "added.txt"), "fresh line\n");
+    rmSync(path.join(liveRepo, "remove-me.txt"));
+    rmSync(path.join(liveRepo, "old-name.txt"));
+    writeFileSync(path.join(liveRepo, "new-name.txt"), "same content\n");
+  });
+
+  afterAll(() => {
+    rmSync(liveRoot, { recursive: true, force: true });
+  });
+
+  test("lists jj working copy changes and generates side-by-side diffs", async () => {
+    const touched = [path.join(liveRepo, "hello.ts")];
+    const summaries = await getWorkspaceGitRepos(liveRoot, touched, 3);
+    expect(summaries).toHaveLength(1);
+
+    const repo = summaries[0]!;
+    expect(repo.vcs).toBe("jj");
+    expect(repo.isDirty).toBe(true);
+    expect(repo.branch.length).toBeGreaterThan(0);
+
+    const byPath = new Map(repo.files.map((f) => [f.path, f]));
+    expect(byPath.get("hello.ts")).toMatchObject({
+      status: "M",
+      section: "working",
+      touchedBySession: true,
+    });
+    expect(byPath.get("added.txt")).toMatchObject({ status: "A", section: "working" });
+    expect(byPath.get("remove-me.txt")).toMatchObject({ status: "D", section: "working" });
+
+    const modDiff = await getGitFileDiff(repo.absPath, "hello.ts", "working");
+    expect(modDiff.additions).toBe(2);
+    expect(modDiff.deletions).toBe(1);
+    expect(modDiff.hunks[0]?.rows[0]?.left.kind).toBe("del");
+    expect(modDiff.hunks[0]?.rows[0]?.right.kind).toBe("add");
+
+    const addDiff = await getGitFileDiff(repo.absPath, "added.txt", "working");
+    expect(addDiff.additions).toBe(1);
+    expect(addDiff.deletions).toBe(0);
+
+    const delDiff = await getGitFileDiff(repo.absPath, "remove-me.txt", "working");
+    expect(delDiff.additions).toBe(0);
+    expect(delDiff.deletions).toBe(1);
+  });
+});
+
+describe("git worktree discovery & diffs", () => {
+  const wtRoot = path.join(tmpRoot, "wt-suite");
+  const mainRepo = path.join(wtRoot, "main-repo");
+  const worktreeDir = path.join(wtRoot, "feature-wt");
+
+  beforeAll(async () => {
+    rmSync(wtRoot, { recursive: true, force: true });
+    mkdirSync(mainRepo, { recursive: true });
+    await git(mainRepo, "init");
+    writeFileSync(path.join(mainRepo, "index.ts"), "export const v = 1;\n");
+    await git(mainRepo, "add", ".");
+    await git(mainRepo, "commit", "-m", "init");
+    await git(mainRepo, "worktree", "add", "-b", "feature-wt", worktreeDir);
+
+    // Dirty only the worktree, keep mainRepo clean
+    writeFileSync(path.join(worktreeDir, "index.ts"), "export const v = 2;\n");
+  });
+
+  afterAll(() => {
+    rmSync(wtRoot, { recursive: true, force: true });
+  });
+
+  test("treats a worktree root as a normal repo (not a submodule) with its own branch and diff", async () => {
+    const wtRepos = await getWorkspaceGitRepos(worktreeDir, [], 3);
+    expect(wtRepos).toHaveLength(1);
+    const repo = wtRepos[0]!;
+    expect(repo.vcs).toBe("git");
+    expect(repo.isSubmodule).toBe(false);
+    expect(repo.branch).toBe("feature-wt");
+    expect(repo.isDirty).toBe(true);
+    expect(repo.files.map((f) => f.path)).toEqual(["index.ts"]);
+
+    const diff = await getGitFileDiff(repo.absPath, "index.ts", "unstaged");
+    expect(diff.additions).toBe(1);
+    expect(diff.deletions).toBe(1);
+
+    const mainRepos = await getWorkspaceGitRepos(mainRepo, [], 3);
+    expect(mainRepos[0]?.isDirty).toBe(false);
   });
 });

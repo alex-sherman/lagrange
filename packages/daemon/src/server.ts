@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import type {
   DaemonInfo,
@@ -193,10 +194,14 @@ export function startDaemonServer(options: {
         // /workspaces/:id/git/repos
         if (parts[0] === "workspaces" && parts[2] === "git" && parts[3] === "repos" && req.method === "GET") {
           const workspace = store.getWorkspace(parts[1]!);
-          if (!workspace) return json({ error: "Workspace not found" }, 404);
+          if (!workspace) {
+            return json({ error: "Workspace not found" }, 404);
+          }
           const sessionId = url.searchParams.get("sessionId");
-          const touched = sessionId ? store.getSession(sessionId)?.touchedFiles ?? [] : [];
-          const repos = await getWorkspaceGitRepos(workspace.path, touched, options.config.scanDepth);
+          const session = sessionId ? store.getSession(sessionId) : null;
+          const touched = session?.touchedFiles ?? [];
+          const scanRoot = session?.cwd && existsSync(session.cwd) ? session.cwd : workspace.path;
+          const repos = await getWorkspaceGitRepos(scanRoot, touched, options.config.scanDepth);
           return json({ repos });
         }
 
@@ -208,7 +213,8 @@ export function startDaemonServer(options: {
           const filePath = url.searchParams.get("file");
           if (!repoPath || !filePath) return json({ error: "repo and file are required" }, 400);
           const section = (url.searchParams.get("section") ?? "unstaged") as GitFileSection;
-          const diff = await getGitFileDiff(repoPath, filePath, section);
+          const oldPath = url.searchParams.get("oldPath") ?? undefined;
+          const diff = await getGitFileDiff(repoPath, filePath, section, oldPath);
           return json({ diff });
         }
 

@@ -224,8 +224,12 @@ export class LagrangeClient {
     repoPath: string,
     filePath: string,
     section: GitFileSection,
+    oldPath?: string,
   ): Promise<GitFileDiff> {
     const q = new URLSearchParams({ repo: repoPath, file: filePath, section });
+    if (oldPath) {
+      q.set("oldPath", oldPath);
+    }
     const res = await this.request<{ diff: GitFileDiff }>(
       `/workspaces/${workspaceId}/git/diff?${q.toString()}`,
     );

@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 export interface AntigravityConversationMeta {
   conversationId: string;
   workspacePath: string | null;
+  cwd: string | null;
   workspaceName: string | null;
   projectId: string;
   title: string;
@@ -165,9 +166,11 @@ export function readRecentAntigravityConversations(
       ) {
         continue;
       }
+      const sessionCwd = parseFirstWorkspaceUri(row.workspace_uris);
       out.push({
         conversationId: row.conversation_id,
-        workspacePath: proj?.primaryPath ?? parseFirstWorkspaceUri(row.workspace_uris),
+        workspacePath: proj?.primaryPath ?? sessionCwd,
+        cwd: sessionCwd,
         workspaceName: proj?.name || null,
         projectId: row.project_id,
         title: deriveSummaryTitle(row.title, row.preview),

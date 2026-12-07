@@ -22,6 +22,7 @@ interface SessionRow {
   id: string;
   workspace_id: string;
   acp_session_id: string | null;
+  cwd: string | null;
   title: string;
   status: string;
   unread: number;
@@ -67,6 +68,7 @@ export class Store {
         id TEXT PRIMARY KEY,
         workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
         acp_session_id TEXT,
+        cwd TEXT,
         title TEXT NOT NULL,
         status TEXT NOT NULL DEFAULT 'idle',
         unread INTEGER NOT NULL DEFAULT 0,
@@ -86,6 +88,15 @@ export class Store {
 
       CREATE INDEX IF NOT EXISTS idx_events_session_seq ON events(session_id, seq);
     `);
+
+    // Migrate existing databases to add per-session cwd (for git/jj worktrees).
+    const cols = this.db
+      .query<{ name: string }, []>("PRAGMA table_info(sessions)")
+      .all()
+      .map((c) => c.name);
+    if (!cols.includes("cwd")) {
+      this.db.run("ALTER TABLE sessions ADD COLUMN cwd TEXT");
+    }
 
     // Any session left in "running" or "needs_approval" from a previous daemon crash resets to idle.
     this.db.run("UPDATE sessions SET status = 'idle' WHERE status IN ('running', 'needs_approval')");
@@ -110,6 +121,7 @@ export class Store {
       id: row.id,
       workspaceId: row.workspace_id,
       acpSessionId: row.acp_session_id,
+      cwd: row.cwd ?? null,
       title: row.title,
       status: row.status as SessionStatus,
       unread: row.unread === 1,
@@ -192,40 +204,50 @@ export class Store {
     return row ? this.toSession(row) : null;
   }
 
-  importSession(workspaceId: string, acpSessionId: string, title: string, updatedAt?: number): SessionSummary {
+  importSession(
+    workspaceId: string,
+    acpSessionId: string,
+    title: string,
+    updatedAt?: number,
+    cwd?: string | null,
+  ): SessionSummary {
     const ts = updatedAt && Number.isFinite(updatedAt) ? updatedAt : Date.now();
+    const nextCwd = cwd ? normalizePath(cwd) : null;
     const existing = this.findSessionByAcpId(acpSessionId);
     if (existing) {
       const nextTitle = title && title !== "Untitled" ? title : existing.title;
       const nextUpdatedAt = updatedAt && Number.isFinite(updatedAt) ? updatedAt : existing.updatedAt;
+      const resolvedCwd = nextCwd ?? existing.cwd;
       if (
         existing.workspaceId !== workspaceId ||
         existing.title !== nextTitle ||
-        existing.updatedAt !== nextUpdatedAt
+        existing.updatedAt !== nextUpdatedAt ||
+        existing.cwd !== resolvedCwd
       ) {
         this.db.run(
-          "UPDATE sessions SET workspace_id = ?, title = ?, updated_at = ? WHERE id = ?",
-          [workspaceId, nextTitle, nextUpdatedAt, existing.id],
+          "UPDATE sessions SET workspace_id = ?, cwd = ?, title = ?, updated_at = ? WHERE id = ?",
+          [workspaceId, resolvedCwd, nextTitle, nextUpdatedAt, existing.id],
         );
       }
       return this.getSession(existing.id)!;
     }
     const id = crypto.randomUUID();
     this.db.run(
-      `INSERT INTO sessions (id, workspace_id, acp_session_id, title, status, unread, config_options, touched_files, created_at, updated_at)
-       VALUES (?, ?, ?, ?, 'idle', 0, '[]', '[]', ?, ?)`,
-      [id, workspaceId, acpSessionId, title || "Imported session", ts, ts],
+      `INSERT INTO sessions (id, workspace_id, acp_session_id, cwd, title, status, unread, config_options, touched_files, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, 'idle', 0, '[]', '[]', ?, ?)`,
+      [id, workspaceId, acpSessionId, nextCwd, title || "Imported session", ts, ts],
     );
     return this.getSession(id)!;
   }
 
-  createSession(workspaceId: string, title = "New session"): SessionSummary {
+  createSession(workspaceId: string, title = "New session", cwd?: string | null): SessionSummary {
     const id = crypto.randomUUID();
     const now = Date.now();
+    const resolvedCwd = cwd ? normalizePath(cwd) : null;
     this.db.run(
-      `INSERT INTO sessions (id, workspace_id, acp_session_id, title, status, unread, config_options, touched_files, created_at, updated_at)
-       VALUES (?, ?, NULL, ?, 'idle', 0, '[]', '[]', ?, ?)`,
-      [id, workspaceId, title, now, now],
+      `INSERT INTO sessions (id, workspace_id, acp_session_id, cwd, title, status, unread, config_options, touched_files, created_at, updated_at)
+       VALUES (?, ?, NULL, ?, ?, 'idle', 0, '[]', '[]', ?, ?)`,
+      [id, workspaceId, resolvedCwd, title, now, now],
     );
     this.db.run("UPDATE workspaces SET updated_at = ? WHERE id = ?", [now, workspaceId]);
     return this.getSession(id)!;

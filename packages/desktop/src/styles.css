@@ -763,6 +763,11 @@ button {
   border-color: rgba(124, 196, 250, 0.35);
 }
 
+.pill.jj {
+  color: #c59cff;
+  border-color: rgba(197, 156, 255, 0.35);
+}
+
 .pill.status-added {
   color: var(--green-neon);
   border-color: rgba(12, 206, 97, 0.35);

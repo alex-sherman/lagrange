@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type {
@@ -139,6 +140,7 @@ export class SessionManager {
         meta.conversationId,
         meta.title,
         meta.updatedAt,
+        meta.cwd,
       );
       synced.push(this.broadcastSession(session));
     }
@@ -176,7 +178,13 @@ export class SessionManager {
 
       const parsedTs = meta?.updatedAt ?? (item.updatedAt ? Date.parse(item.updatedAt) : undefined);
       const title = meta?.title || item.title;
-      const session = this.store.importSession(targetWs.id, item.sessionId, title, parsedTs);
+      const session = this.store.importSession(
+        targetWs.id,
+        item.sessionId,
+        title,
+        parsedTs,
+        meta?.cwd ?? (item.cwd || null),
+      );
       synced.push(this.broadcastSession(session));
     }
     return synced;
@@ -255,7 +263,10 @@ export class SessionManager {
     const session = this.store.getSession(sessionId);
     if (!session) throw new Error(`Session not found: ${sessionId}`);
     const workspace = this.store.getWorkspace(session.workspaceId);
-    if (!workspace) throw new Error(`Workspace not found: ${session.workspaceId}`);
+    if (!workspace) {
+      throw new Error(`Workspace not found: ${session.workspaceId}`);
+    }
+    const sessionCwd = session.cwd && existsSync(session.cwd) ? session.cwd : workspace.path;
 
     let isLoadingHistory = loadHistory;
     const historyBuffer: SessionEventPayload[] = [];
@@ -285,7 +296,7 @@ export class SessionManager {
               for (const loc of ev.locations) {
                 const abs = path.isAbsolute(loc.path)
                   ? path.resolve(loc.path)
-                  : path.resolve(workspace.path, loc.path);
+                  : path.resolve(sessionCwd, loc.path);
                 merged.add(abs);
               }
               this.updateAndBroadcast(sessionId, { touchedFiles: [...merged] });
@@ -333,11 +344,11 @@ export class SessionManager {
 
     live.spawning = (async () => {
       const handle: AcpSessionHandle = this.config.mock
-        ? new MockAcpSession(workspace.path, callbacks, session.acpSessionId)
+        ? new MockAcpSession(sessionCwd, callbacks, session.acpSessionId)
         : await AcpClient.spawn({
             agyPath: this.config.agyPath,
             appDataDir: this.config.appDataDir,
-            cwd: workspace.path,
+            cwd: sessionCwd,
             resumeAcpSessionId: session.acpSessionId,
             loadHistory,
             autoApprove: this.config.autoApprove,
