@@ -129,4 +129,100 @@ describe("daemon HTTP + WebSocket + mock ACP", () => {
     );
     expect(unarchived.archived).toBe(false);
   });
+
+  test("paginates transcript events from the tail via WS limit and REST before cursor", async () => {
+    const { workspace } = await api<{ workspace: { id: string } }>("/workspaces", {
+      method: "POST",
+      body: JSON.stringify({ path: tmpRoot, name: "test-ws" }),
+    });
+    const { session } = await api<{ session: { id: string } }>("/sessions", {
+      method: "POST",
+      body: JSON.stringify({ workspaceId: workspace.id }),
+    });
+
+    const runTurn = async (promptText: string) => {
+      const ws = new WebSocket(`ws://${daemon.info.host}:${daemon.info.port}/ws?token=${token}`);
+      await new Promise<void>((resolve, reject) => {
+        ws.onopen = () => {
+          ws.send(JSON.stringify({ type: "subscribe_session", sessionId: session.id, sinceSeq: 0 }));
+          resolve();
+        };
+        ws.onerror = reject;
+      });
+      const done = new Promise<void>((resolve) => {
+        ws.onmessage = (ev) => {
+          const msg = JSON.parse(String(ev.data)) as WsServerMessage;
+          if (msg.type === "session_event" && msg.event.type === "turn_end") {
+            resolve();
+          }
+        };
+      });
+      await api(`/sessions/${session.id}/prompt`, {
+        method: "POST",
+        body: JSON.stringify({ text: promptText }),
+      });
+      await done;
+      ws.close();
+    };
+
+    // Create 3 turns (6 visible messages: 3 user + 3 multi-chunk assistant replies)
+    await runTurn("turn one");
+    await runTurn("turn two");
+    await runTurn("turn three");
+
+    // Subscribe with limit=2: should receive only the latest turn (user + all chunks of assistant reply)
+    const ws = new WebSocket(`ws://${daemon.info.host}:${daemon.info.port}/ws?token=${token}`);
+    const initialMsg = await new Promise<Extract<WsServerMessage, { type: "session_events" }>>(
+      (resolve, reject) => {
+        ws.onopen = () => {
+          ws.send(
+            JSON.stringify({
+              type: "subscribe_session",
+              sessionId: session.id,
+              sinceSeq: 0,
+              limit: 2,
+            }),
+          );
+        };
+        ws.onmessage = (ev) => {
+          const msg = JSON.parse(String(ev.data)) as WsServerMessage;
+          if (msg.type === "session_events") {
+            resolve(msg);
+          }
+        };
+        ws.onerror = reject;
+      },
+    );
+    ws.close();
+
+    expect(initialMsg.replace).toBe(true);
+    expect(initialMsg.hasMore).toBe(true);
+    expect(initialMsg.events[0]!.type).toBe("user_message");
+    if (initialMsg.events[0]!.type === "user_message") {
+      expect(initialMsg.events[0]!.text).toBe("turn three");
+    }
+    expect(initialMsg.events.every((e) => e.type === "user_message" || e.type === "agent_message_chunk")).toBe(true);
+
+    // Fetch previous 2 messages via REST ?before=<oldestSeq>&limit=2
+    const page2 = await api<{ events: SessionEvent[]; hasMore: boolean }>(
+      `/sessions/${session.id}/events?before=${initialMsg.events[0]!.seq}&limit=2`,
+    );
+    expect(page2.hasMore).toBe(true);
+    expect(page2.events[0]!.type).toBe("user_message");
+    if (page2.events[0]!.type === "user_message") {
+      expect(page2.events[0]!.text).toBe("turn two");
+    }
+    expect(page2.events[page2.events.length - 1]!.seq).toBeLessThan(initialMsg.events[0]!.seq);
+
+    // Fetch oldest 2 messages: should exhaust history with hasMore=false
+    const page3 = await api<{ events: SessionEvent[]; hasMore: boolean }>(
+      `/sessions/${session.id}/events?before=${page2.events[0]!.seq}&limit=2`,
+    );
+    expect(page3.hasMore).toBe(false);
+    expect(page3.events[0]!.type).toBe("user_message");
+    if (page3.events[0]!.type === "user_message") {
+      expect(page3.events[0]!.text).toBe("turn one");
+    }
+    expect(page3.events[page3.events.length - 1]!.seq).toBeLessThan(page2.events[0]!.seq);
+  });
 });

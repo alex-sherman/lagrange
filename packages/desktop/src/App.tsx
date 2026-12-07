@@ -15,6 +15,8 @@ import { Sidebar } from "./components/Sidebar";
 type MainMode = "chat" | "review";
 type ModalMode = null | "sessions" | "commands" | "import";
 
+const INITIAL_MESSAGE_LIMIT = 20;
+
 interface AppCommand extends PaletteCommand {
   hotkey?: { key: string; shift?: boolean; alt?: boolean };
   onHotkey?: () => void;
@@ -37,6 +39,8 @@ export function App() {
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [eventsBySession, setEventsBySession] = useState<Record<string, SessionEvent[]>>({});
+  const [hasMoreBySession, setHasMoreBySession] = useState<Record<string, boolean>>({});
+  const [loadingOlderBySession, setLoadingOlderBySession] = useState<Record<string, boolean>>({});
 
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [mainMode, setMainMode] = useState<MainMode>("chat");
@@ -50,6 +54,7 @@ export function App() {
   const rafRef = useRef<number | null>(null);
   const eventsRef = useRef<Record<string, SessionEvent[]>>({});
   eventsRef.current = eventsBySession;
+  const loadingOlderRef = useRef<Set<string>>(new Set());
 
   const activeSession = useMemo(
     () => sessions.find((s) => s.id === activeSessionId) ?? null,
@@ -112,6 +117,7 @@ export function App() {
                 (e) => e.sessionId !== msg.sessionId,
               );
               setEventsBySession((prev) => ({ ...prev, [msg.sessionId]: msg.events }));
+              setHasMoreBySession((prev) => ({ ...prev, [msg.sessionId]: Boolean(msg.hasMore) }));
             } else {
               enqueueEvents(msg.events);
             }
@@ -172,8 +178,45 @@ export function App() {
   const subscribeWithLastSeq = useCallback((c: LagrangeClient, sessionId: string) => {
     const existing = eventsRef.current[sessionId] ?? [];
     const lastSeq = existing[existing.length - 1]?.seq ?? 0;
-    c.subscribeSession(sessionId, lastSeq);
+    c.subscribeSession(sessionId, lastSeq, lastSeq === 0 ? INITIAL_MESSAGE_LIMIT : undefined);
   }, []);
+
+  const handleLoadOlder = useCallback(
+    async (sessionId: string) => {
+      if (!client || loadingOlderRef.current.has(sessionId)) {
+        return;
+      }
+      const existing = eventsRef.current[sessionId] ?? [];
+      const oldestSeq = existing[0]?.seq;
+      if (!oldestSeq) {
+        return;
+      }
+      loadingOlderRef.current.add(sessionId);
+      setLoadingOlderBySession((prev) => ({ ...prev, [sessionId]: true }));
+      try {
+        const page = await client.listEventsPage(sessionId, {
+          before: oldestSeq,
+          limit: INITIAL_MESSAGE_LIMIT,
+        });
+        if (page.events.length > 0) {
+          setEventsBySession((prev) => {
+            const cur = prev[sessionId] ?? [];
+            const seen = new Set(cur.map((e) => e.seq));
+            const older = page.events.filter((e) => !seen.has(e.seq));
+            if (older.length === 0) {
+              return prev;
+            }
+            return { ...prev, [sessionId]: [...older, ...cur] };
+          });
+        }
+        setHasMoreBySession((prev) => ({ ...prev, [sessionId]: page.hasMore }));
+      } finally {
+        loadingOlderRef.current.delete(sessionId);
+        setLoadingOlderBySession((prev) => ({ ...prev, [sessionId]: false }));
+      }
+    },
+    [client],
+  );
 
   // Subscribe to active session's event stream & mark read (unsubscribe on switch)
   useEffect(() => {
@@ -489,19 +532,24 @@ export function App() {
         )}
 
         <main className="main-pane">
-          {mainMode === "review" && client && activeWorkspace ? (
+          {mainMode === "review" && client && activeWorkspace && (
             <ReviewView
               client={client}
               workspace={activeWorkspace}
               activeSessionId={activeSessionId}
               refreshTick={gitRefreshTick}
             />
-          ) : activeSession && client ? (
+          )}
+          {activeSession && client ? (
             <ChatView
+              hidden={mainMode === "review" && Boolean(activeWorkspace)}
               session={activeSession}
               events={eventsBySession[activeSession.id] ?? []}
+              hasMore={Boolean(hasMoreBySession[activeSession.id])}
+              loadingOlder={Boolean(loadingOlderBySession[activeSession.id])}
               composerRef={composerRef}
               scrollKeysEnabled={!modalMode}
+              onLoadOlder={() => handleLoadOlder(activeSession.id)}
               onSendPrompt={async (payload: PromptPayload) => {
                 await client.sendPrompt(activeSession.id, payload);
               }}
@@ -518,7 +566,7 @@ export function App() {
                 await handleToggleArchiveActive();
               }}
             />
-          ) : (
+          ) : !(mainMode === "review" && client && activeWorkspace) ? (
             <div className="empty-state">
               <div style={{ color: "var(--text-heading)", fontWeight: 600, fontSize: 16 }}>
                 Welcome to Lagrange
@@ -528,7 +576,7 @@ export function App() {
                 + Add Workspace Folder
               </button>
             </div>
-          )}
+          ) : null}
         </main>
       </div>
 

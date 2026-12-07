@@ -161,14 +161,25 @@ export interface GitFileDiff {
   hunks: SideBySideHunk[];
 }
 
+export interface SessionEventsPage {
+  events: SessionEvent[];
+  hasMore: boolean;
+}
+
 export type WsClientMessage =
-  | { type: "subscribe_session"; sessionId: string; sinceSeq?: number }
+  | { type: "subscribe_session"; sessionId: string; sinceSeq?: number; limit?: number }
   | { type: "unsubscribe_session"; sessionId: string }
   | { type: "ping" };
 
 export type WsServerMessage =
   | { type: "session_event"; event: SessionEvent }
-  | { type: "session_events"; sessionId: string; events: SessionEvent[]; replace?: boolean }
+  | {
+      type: "session_events";
+      sessionId: string;
+      events: SessionEvent[];
+      replace?: boolean;
+      hasMore?: boolean;
+    }
   | { type: "session_updated"; session: SessionSummary }
   | { type: "session_deleted"; sessionId: string }
   | { type: "workspace_updated"; workspace: Workspace }

@@ -6,6 +6,7 @@ import type {
   GitFileSection,
   GitRepoSummary,
   PromptPayload,
+  SessionEventsPage,
   SessionSummary,
   Workspace,
   WsClientMessage,
@@ -15,7 +16,7 @@ import type {
 export class LagrangeClient {
   private ws: WebSocket | null = null;
   private listeners = new Set<(msg: WsServerMessage) => void>();
-  private subscriptions = new Map<string, number>(); // sessionId -> lastSeq
+  private subscriptions = new Map<string, { sinceSeq: number; limit?: number }>();
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private closed = false;
 
@@ -39,8 +40,13 @@ export class LagrangeClient {
     this.ws = ws;
 
     ws.onopen = () => {
-      for (const [sessionId, sinceSeq] of this.subscriptions) {
-        this.sendWs({ type: "subscribe_session", sessionId, sinceSeq });
+      for (const [sessionId, sub] of this.subscriptions) {
+        this.sendWs({
+          type: "subscribe_session",
+          sessionId,
+          sinceSeq: sub.sinceSeq,
+          limit: sub.sinceSeq === 0 ? sub.limit : undefined,
+        });
       }
     };
 
@@ -52,9 +58,10 @@ export class LagrangeClient {
         return;
       }
       const bumpSeq = (sessionId: string, seq: number) => {
-        const prev = this.subscriptions.get(sessionId) ?? 0;
+        const sub = this.subscriptions.get(sessionId);
+        const prev = sub?.sinceSeq ?? 0;
         if (seq > prev) {
-          this.subscriptions.set(sessionId, seq);
+          this.subscriptions.set(sessionId, { sinceSeq: seq, limit: sub?.limit });
         }
       };
       if (msg.type === "session_event") {
@@ -92,9 +99,14 @@ export class LagrangeClient {
     }
   }
 
-  subscribeSession(sessionId: string, sinceSeq = 0): void {
-    this.subscriptions.set(sessionId, sinceSeq);
-    this.sendWs({ type: "subscribe_session", sessionId, sinceSeq });
+  subscribeSession(sessionId: string, sinceSeq = 0, limit?: number): void {
+    this.subscriptions.set(sessionId, { sinceSeq, limit });
+    this.sendWs({
+      type: "subscribe_session",
+      sessionId,
+      sinceSeq,
+      limit: sinceSeq === 0 ? limit : undefined,
+    });
   }
 
   unsubscribeSession(sessionId: string): void {
@@ -178,6 +190,20 @@ export class LagrangeClient {
       body: JSON.stringify({ workspaceId, acpSessionId, title, updatedAt }),
     });
     return res.session;
+  }
+
+  async listEventsPage(
+    sessionId: string,
+    opts: { before?: number; limit?: number },
+  ): Promise<SessionEventsPage> {
+    const q = new URLSearchParams();
+    if (opts.before !== undefined) {
+      q.set("before", String(opts.before));
+    }
+    if (opts.limit !== undefined) {
+      q.set("limit", String(opts.limit));
+    }
+    return this.request<SessionEventsPage>(`/sessions/${sessionId}/events?${q.toString()}`);
   }
 
   async sendPrompt(sessionId: string, payload: PromptPayload): Promise<SessionSummary> {

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type {
   ConfigOption,
   PromptAttachment,
@@ -95,10 +95,14 @@ function AttachmentRow({
 }
 
 interface ChatViewProps {
+  hidden?: boolean;
   session: SessionSummary;
   events: SessionEvent[];
+  hasMore?: boolean;
+  loadingOlder?: boolean;
   composerRef: React.RefObject<HTMLTextAreaElement | null>;
   scrollKeysEnabled?: boolean;
+  onLoadOlder?: () => Promise<void>;
   onSendPrompt: (payload: PromptPayload) => Promise<void>;
   onCancel: () => Promise<void>;
   onSetConfig: (configId: string, value: string) => Promise<void>;
@@ -143,10 +147,14 @@ function buildTimeline(events: SessionEvent[]): TimelineItem[] {
 }
 
 export function ChatView({
+  hidden = false,
   session,
   events,
+  hasMore = false,
+  loadingOlder = false,
   composerRef,
   scrollKeysEnabled = true,
+  onLoadOlder,
   onSendPrompt,
   onCancel,
   onSetConfig,
@@ -156,17 +164,71 @@ export function ChatView({
   const [text, setText] = useState("");
   const [attachments, setAttachments] = useState<PromptAttachment[]>([]);
   const streamRef = useRef<HTMLDivElement | null>(null);
+  const prevSessionIdRef = useRef<string | null>(null);
+  const prevFirstSeqRef = useRef<number>(0);
+  const prevLastSeqRef = useRef<number>(0);
+  const prevScrollHeightRef = useRef<number>(0);
+  const savedScrollTopRef = useRef<number>(0);
+  const wasHiddenRef = useRef<boolean>(hidden);
+  const stickToBottomRef = useRef<boolean>(true);
   const timeline = useMemo(() => buildTimeline(events), [events]);
+  const firstSeq = events[0]?.seq ?? 0;
   const lastSeq = events[events.length - 1]?.seq ?? 0;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = streamRef.current;
-    if (!el) return;
-    el.scrollTop = el.scrollHeight;
-  }, [session.id, lastSeq]);
+    if (!el || hidden) {
+      wasHiddenRef.current = hidden;
+      return;
+    }
+
+    const justUnhid = wasHiddenRef.current;
+    wasHiddenRef.current = false;
+
+    if (prevSessionIdRef.current !== session.id) {
+      el.scrollTop = el.scrollHeight;
+      stickToBottomRef.current = true;
+    } else if (
+      prevFirstSeqRef.current > 0 &&
+      firstSeq > 0 &&
+      firstSeq < prevFirstSeqRef.current
+    ) {
+      const delta = el.scrollHeight - prevScrollHeightRef.current;
+      if (delta > 0) {
+        el.scrollTop += delta;
+      }
+    } else if (lastSeq !== prevLastSeqRef.current) {
+      if (prevLastSeqRef.current === 0 || stickToBottomRef.current) {
+        el.scrollTop = el.scrollHeight;
+      } else if (justUnhid) {
+        el.scrollTop = savedScrollTopRef.current;
+      }
+    } else if (justUnhid) {
+      el.scrollTop = stickToBottomRef.current ? el.scrollHeight : savedScrollTopRef.current;
+    }
+
+    prevSessionIdRef.current = session.id;
+    prevFirstSeqRef.current = firstSeq;
+    prevLastSeqRef.current = lastSeq;
+    prevScrollHeightRef.current = el.scrollHeight;
+    savedScrollTopRef.current = el.scrollTop;
+  }, [session.id, firstSeq, lastSeq, hidden]);
+
+  const handleStreamScroll = () => {
+    const el = streamRef.current;
+    if (!el || hidden || el.clientHeight === 0) {
+      return;
+    }
+    savedScrollTopRef.current = el.scrollTop;
+    stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 64;
+    if (hasMore && !loadingOlder && el.scrollTop < 160) {
+      prevScrollHeightRef.current = el.scrollHeight;
+      void onLoadOlder?.();
+    }
+  };
 
   useEffect(() => {
-    if (!scrollKeysEnabled) {
+    if (!scrollKeysEnabled || hidden) {
       return;
     }
 
@@ -200,7 +262,7 @@ export function ChatView({
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [scrollKeysEnabled, composerRef]);
+  }, [scrollKeysEnabled, hidden, composerRef]);
 
   const submit = async () => {
     if (!text.trim() && attachments.length === 0) return;
@@ -240,7 +302,7 @@ export function ChatView({
   };
 
   return (
-    <div className="chat-view">
+    <div className="chat-view" style={hidden ? { display: "none" } : undefined}>
       {session.pendingApproval && (
         <div className="approval-banner">
           <div>
@@ -263,7 +325,24 @@ export function ChatView({
         </div>
       )}
 
-      <div className="chat-stream" ref={streamRef}>
+      <div className="chat-stream" ref={streamRef} onScroll={handleStreamScroll}>
+        {hasMore && (
+          <div className="load-older-bar">
+            <button
+              type="button"
+              className="secondary-btn"
+              disabled={loadingOlder}
+              onClick={() => {
+                if (streamRef.current) {
+                  prevScrollHeightRef.current = streamRef.current.scrollHeight;
+                }
+                void onLoadOlder?.();
+              }}
+            >
+              {loadingOlder ? "Loading older messages..." : "Load older messages"}
+            </button>
+          </div>
+        )}
         {timeline.length === 0 && (
           <div className="empty-state">
             <div style={{ color: "var(--text-heading)", fontWeight: 600 }}>{session.title}</div>

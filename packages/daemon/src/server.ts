@@ -290,8 +290,21 @@ export function startDaemonServer(options: {
         // /sessions/:id/events
         if (parts[0] === "sessions" && parts[2] === "events" && req.method === "GET") {
           const sessionId = parts[1]!;
+          const beforeParam = url.searchParams.get("before");
+          const limitParam = url.searchParams.get("limit");
+          if (beforeParam !== null || limitParam !== null) {
+            const parsedBefore = beforeParam !== null ? Number(beforeParam) : undefined;
+            const beforeSeq =
+              parsedBefore !== undefined && Number.isFinite(parsedBefore) && parsedBefore > 0
+                ? parsedBefore
+                : undefined;
+            const parsedLimit = limitParam !== null ? Number(limitParam) : 25;
+            const limit =
+              Number.isFinite(parsedLimit) && parsedLimit > 0 ? Math.min(200, parsedLimit) : 25;
+            return json(store.listEventTail(sessionId, { beforeSeq, limit }));
+          }
           const since = Number(url.searchParams.get("since") ?? "0") || 0;
-          return json({ events: store.listEvents(sessionId, since) });
+          return json({ events: store.listEvents(sessionId, since), hasMore: false });
         }
 
         // /sessions/:id/prompt
@@ -369,9 +382,25 @@ export function startDaemonServer(options: {
           sendWs(ws, { type: "pong" });
         } else if (msg.type === "subscribe_session") {
           ws.data.subscriptions.add(msg.sessionId);
-          const missed = store.listEvents(msg.sessionId, msg.sinceSeq ?? 0);
-          if (missed.length > 0) {
-            sendWs(ws, { type: "session_events", sessionId: msg.sessionId, events: missed });
+          const sinceSeq = msg.sinceSeq ?? 0;
+          if (sinceSeq === 0 && msg.limit && msg.limit > 0) {
+            const page = store.listEventTail(msg.sessionId, {
+              limit: Math.min(200, msg.limit),
+            });
+            if (page.events.length > 0) {
+              sendWs(ws, {
+                type: "session_events",
+                sessionId: msg.sessionId,
+                events: page.events,
+                replace: true,
+                hasMore: page.hasMore,
+              });
+            }
+          } else {
+            const missed = store.listEvents(msg.sessionId, sinceSeq);
+            if (missed.length > 0) {
+              sendWs(ws, { type: "session_events", sessionId: msg.sessionId, events: missed });
+            }
           }
           sessions.ensureHydrated(msg.sessionId);
         } else if (msg.type === "unsubscribe_session") {

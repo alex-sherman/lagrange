@@ -5,6 +5,7 @@ import type {
   ConfigOption,
   SessionEvent,
   SessionEventPayload,
+  SessionEventsPage,
   SessionStatus,
   SessionSummary,
   Workspace,
@@ -378,5 +379,75 @@ export class Store {
       sessionId: row.session_id,
       ts: row.ts,
     }));
+  }
+
+  listEventTail(
+    sessionId: string,
+    opts: { beforeSeq?: number; limit: number },
+  ): SessionEventsPage {
+    const limit = Math.max(1, Math.floor(opts.limit));
+    let finalize: () => void;
+    let rows: IterableIterator<EventRow>;
+
+    if (opts.beforeSeq !== undefined) {
+      const stmt = this.db.prepare<EventRow, [string, number]>(
+        `SELECT seq, session_id, ts, type, payload
+         FROM events
+         WHERE session_id = ? AND seq < ?
+           AND type IN ('user_message', 'agent_message_chunk', 'error')
+         ORDER BY seq DESC`,
+      );
+      finalize = () => stmt.finalize();
+      rows = stmt.iterate(sessionId, opts.beforeSeq);
+    } else {
+      const stmt = this.db.prepare<EventRow, [string]>(
+        `SELECT seq, session_id, ts, type, payload
+         FROM events
+         WHERE session_id = ?
+           AND type IN ('user_message', 'agent_message_chunk', 'error')
+         ORDER BY seq DESC`,
+      );
+      finalize = () => stmt.finalize();
+      rows = stmt.iterate(sessionId);
+    }
+
+    const collected: SessionEvent[] = [];
+    let messageCount = 0;
+    let inAssistantRun = false;
+    let hasMore = false;
+
+    try {
+      for (const row of rows) {
+        if (row.type === "agent_message_chunk") {
+          if (!inAssistantRun) {
+            if (messageCount >= limit) {
+              hasMore = true;
+              break;
+            }
+            inAssistantRun = true;
+            messageCount++;
+          }
+        } else {
+          inAssistantRun = false;
+          if (messageCount >= limit) {
+            hasMore = true;
+            break;
+          }
+          messageCount++;
+        }
+
+        collected.push({
+          ...(JSON.parse(row.payload) as SessionEventPayload),
+          seq: row.seq,
+          sessionId: row.session_id,
+          ts: row.ts,
+        });
+      }
+    } finally {
+      finalize();
+    }
+
+    collected.reverse();
+    return { events: collected, hasMore };
   }
 }

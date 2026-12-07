@@ -388,6 +388,7 @@ button {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overflow-anchor: none;
   padding: 18px 28px;
   display: flex;
   flex-direction: column;
@@ -395,6 +396,13 @@ button {
   max-width: 960px;
   width: 100%;
   margin: 0 auto;
+}
+
+.load-older-bar {
+  display: flex;
+  justify-content: center;
+  padding: 2px 0 6px;
+  flex-shrink: 0;
 }
 
 .msg-card {

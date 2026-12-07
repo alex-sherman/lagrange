@@ -385,7 +385,17 @@ export class SessionManager {
           }
           const saved = this.store.replaceEventsBatch(sessionId, compacted);
           if (saved.length > 0) {
-            this.broadcast({ type: "session_events", sessionId, events: saved, replace: true }, sessionId);
+            const page = this.store.listEventTail(sessionId, { limit: 20 });
+            this.broadcast(
+              {
+                type: "session_events",
+                sessionId,
+                events: page.events,
+                replace: true,
+                hasMore: page.hasMore,
+              },
+              sessionId,
+            );
           }
         }
       }
