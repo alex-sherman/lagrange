@@ -1,0 +1,27 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "jsx": "react-jsx",
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "skipLibCheck": true,
+    "esModuleInterop": true,
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "noEmit": true,
+    "paths": {
+      "@lagrange/shared": ["./packages/shared/src/index.ts"]
+    }
+  },
+  "include": [
+    "packages/shared/src/**/*.ts",
+    "packages/daemon/src/**/*.ts",
+    "packages/daemon/test/**/*.ts",
+    "packages/desktop/src/**/*.ts",
+    "packages/desktop/src/**/*.tsx",
+    "packages/desktop/electron/**/*.ts",
+    "packages/desktop/scripts/**/*.ts"
+  ]
+}

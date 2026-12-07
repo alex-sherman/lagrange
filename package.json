@@ -1,0 +1,24 @@
+{
+  "name": "lagrange",
+  "private": true,
+  "version": "0.1.0",
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "daemon": "bun run packages/daemon/src/index.ts",
+    "daemon:mock": "bun run packages/daemon/src/index.ts --mock",
+    "build:desktop": "bun run packages/desktop/scripts/build.ts",
+    "desktop": "bun run build:desktop && bun run --cwd packages/desktop start",
+    "dev": "bun run desktop",
+    "test": "bun test packages/daemon/test",
+    "typecheck": "bunx tsc --noEmit"
+  },
+  "trustedDependencies": [
+    "electron"
+  ],
+  "devDependencies": {
+    "@types/bun": "latest",
+    "typescript": "^5.8.2"
+  }
+}

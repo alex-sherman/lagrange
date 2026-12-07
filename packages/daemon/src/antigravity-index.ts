@@ -1,0 +1,225 @@
+import { Database } from "bun:sqlite";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+export interface AntigravityConversationMeta {
+  conversationId: string;
+  workspacePath: string | null;
+  workspaceName: string | null;
+  projectId: string;
+  title: string;
+  updatedAt: number;
+}
+
+export interface AntigravityProjectMeta {
+  id: string;
+  name: string;
+  primaryPath: string | null;
+  archived: boolean;
+}
+
+interface SummaryRow {
+  conversation_id: string;
+  title: string;
+  preview: string;
+  workspace_uris: string;
+  project_id: string;
+  last_modified_time: string;
+}
+
+function deriveSummaryTitle(title: string, preview: string): string {
+  const cleanTitle = title.trim();
+  if (cleanTitle) return cleanTitle;
+  const line = preview.trim().split(/\r?\n/)[0] ?? "";
+  if (!line) return "Untitled";
+  return line.length > 52 ? `${line.slice(0, 49)}...` : line;
+}
+
+function parseUriToPath(uri: string): string | null {
+  if (!uri) return null;
+  try {
+    return uri.startsWith("file://") ? path.resolve(fileURLToPath(uri)) : path.resolve(uri);
+  } catch {
+    return null;
+  }
+}
+
+function parseFirstWorkspaceUri(raw: string): string | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    const first = Array.isArray(parsed)
+      ? parsed.find((u): u is string => typeof u === "string" && u.length > 0)
+      : null;
+    return first ? parseUriToPath(first) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function readAntigravityProjects(): Map<string, AntigravityProjectMeta> {
+  const result = new Map<string, AntigravityProjectMeta>();
+  const projDir = path.join(os.homedir(), ".gemini", "config", "projects");
+  if (!existsSync(projDir)) return result;
+
+  try {
+    for (const file of readdirSync(projDir)) {
+      if (!file.endsWith(".json")) continue;
+      try {
+        const raw = JSON.parse(readFileSync(path.join(projDir, file), "utf8")) as {
+          id?: string;
+          name?: string;
+          archived?: boolean;
+          isArchived?: boolean;
+          sidecar?: unknown;
+          projectResources?: {
+            resources?: { folderUri?: string; gitFolder?: { folderUri?: string } }[];
+          };
+        };
+        if (!raw.id || raw.sidecar) continue;
+        const firstRes = raw.projectResources?.resources?.[0];
+        const uri = firstRes?.folderUri ?? firstRes?.gitFolder?.folderUri ?? "";
+        result.set(raw.id, {
+          id: raw.id,
+          name: raw.name || "",
+          primaryPath: parseUriToPath(uri),
+          archived: Boolean(raw.archived || raw.isArchived),
+        });
+      } catch {
+        // Ignore malformed project file
+      }
+    }
+  } catch {
+    // Ignore read errors
+  }
+  return result;
+}
+
+function withSummaryDb<T>(appDataDir: string, fallback: T, fn: (db: Database) => T): T {
+  const dbPath = path.join(os.homedir(), ".gemini", appDataDir, "conversation_summaries.db");
+  if (!existsSync(dbPath)) return fallback;
+
+  let db: Database | null = null;
+  try {
+    db = new Database(dbPath, { readonly: true });
+    return fn(db);
+  } catch {
+    return fallback;
+  } finally {
+    db?.close();
+  }
+}
+
+export function readHiddenAntigravityIds(appDataDir: string): Set<string> {
+  return withSummaryDb(appDataDir, new Set<string>(), (db) => {
+    const rows = db
+      .query<{ conversation_id: string }, []>(
+        `SELECT DISTINCT conversation_id FROM conversations_fts WHERE archived = 1
+         UNION
+         SELECT conversation_id FROM conversation_summaries WHERE parent_conversation_id != '' OR agent_name != '' OR step_count = 0
+         UNION
+         SELECT conversation_id FROM conversation_parents`,
+      )
+      .all();
+    return new Set(rows.map((r) => r.conversation_id));
+  });
+}
+
+export function readRecentAntigravityConversations(
+  appDataDir: string,
+  limit = 40,
+  projects = readAntigravityProjects(),
+): AntigravityConversationMeta[] {
+  return withSummaryDb(appDataDir, [], (db) => {
+    const rows = db
+      .query<SummaryRow, [number]>(
+        `SELECT cs.conversation_id, cs.title, cs.preview, cs.workspace_uris, cs.project_id, cs.last_modified_time
+         FROM conversation_summaries cs
+         WHERE cs.parent_conversation_id = ''
+           AND cs.agent_name = ''
+           AND cs.step_count > 0
+           AND NOT EXISTS (
+             SELECT 1 FROM conversation_parents cp
+             WHERE cp.conversation_id = cs.conversation_id
+           )
+           AND NOT EXISTS (
+             SELECT 1 FROM conversations_fts f
+             WHERE f.conversation_id = cs.conversation_id AND f.archived = 1
+           )
+         ORDER BY cs.last_modified_time DESC
+         LIMIT ?`,
+      )
+      .all(limit);
+    const out: AntigravityConversationMeta[] = [];
+    for (const row of rows) {
+      const proj = row.project_id ? projects.get(row.project_id) : undefined;
+      // Hide conversations belonging to archived or deleted projects
+      if (proj?.archived) continue;
+      if (
+        projects.size > 0 &&
+        row.project_id &&
+        row.project_id !== "outside-of-project" &&
+        !proj
+      ) {
+        continue;
+      }
+      out.push({
+        conversationId: row.conversation_id,
+        workspacePath: proj?.primaryPath ?? parseFirstWorkspaceUri(row.workspace_uris),
+        workspaceName: proj?.name || null,
+        projectId: row.project_id,
+        title: deriveSummaryTitle(row.title, row.preview),
+        updatedAt: Date.parse(row.last_modified_time) || Date.now(),
+      });
+    }
+    return out;
+  });
+}
+
+export function readAntigravityProjectOrder(): string[] {
+  const appStorage = path.join(os.homedir(), "AppData", "Roaming", "Antigravity", "app_storage.json");
+  if (!existsSync(appStorage)) return [];
+  try {
+    const raw = JSON.parse(readFileSync(appStorage, "utf8")) as { projectsOrder?: string };
+    if (!raw.projectsOrder) return [];
+    const ids = JSON.parse(raw.projectsOrder) as unknown;
+    if (!Array.isArray(ids)) return [];
+    const projects = readAntigravityProjects();
+    const paths: string[] = [];
+    for (const id of ids) {
+      if (typeof id !== "string") continue;
+      const proj = projects.get(id);
+      if (proj && !proj.archived && proj.primaryPath) {
+        paths.push(proj.primaryPath);
+      }
+    }
+    return paths;
+  } catch {
+    return [];
+  }
+}
+
+export function readAntigravityUpdatedAt(appDataDir: string, conversationId: string): number | null {
+  return withSummaryDb(appDataDir, null, (db) => {
+    const row = db
+      .query<{ last_modified_time: string }, [string]>(
+        "SELECT last_modified_time FROM conversation_summaries WHERE conversation_id = ?",
+      )
+      .get(conversationId);
+    if (!row) return null;
+    const ts = Date.parse(row.last_modified_time);
+    return Number.isFinite(ts) ? ts : null;
+  });
+}
+
+export function readAntigravityWorkspaceMap(
+  appDataDir: string,
+): Map<string, AntigravityConversationMeta> {
+  const result = new Map<string, AntigravityConversationMeta>();
+  for (const item of readRecentAntigravityConversations(appDataDir, 500)) {
+    result.set(item.conversationId, item);
+  }
+  return result;
+}

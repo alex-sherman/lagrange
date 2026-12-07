@@ -1,0 +1,188 @@
+export interface Workspace {
+  id: string;
+  name: string;
+  path: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type SessionStatus = "idle" | "running" | "needs_approval" | "error";
+
+export interface ConfigOptionChoice {
+  value: string;
+  name: string;
+  description?: string;
+}
+
+export interface ConfigOption {
+  id: string;
+  name: string;
+  category?: string;
+  currentValue: string;
+  options: ConfigOptionChoice[];
+}
+
+export interface PendingApprovalOption {
+  optionId: string;
+  name: string;
+  kind?: string;
+}
+
+export interface PendingApproval {
+  requestId: string;
+  title: string;
+  kind?: string;
+  options: PendingApprovalOption[];
+}
+
+export interface SessionSummary {
+  id: string;
+  workspaceId: string;
+  acpSessionId: string | null;
+  title: string;
+  status: SessionStatus;
+  unread: boolean;
+  queuedCount: number;
+  configOptions: ConfigOption[];
+  touchedFiles: string[];
+  pendingApproval: PendingApproval | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface PromptAttachment {
+  type: "image";
+  mimeType: string;
+  data: string; // base64
+  name?: string;
+}
+
+export interface PromptPayload {
+  text: string;
+  attachments?: PromptAttachment[];
+}
+
+export interface ToolCallLocation {
+  path: string;
+  line?: number;
+}
+
+export type SessionEventPayload =
+  | { type: "user_message"; text: string; attachments?: PromptAttachment[] }
+  | { type: "agent_message_chunk"; text: string }
+  | { type: "agent_thought_chunk"; text: string }
+  | {
+      type: "tool_call";
+      toolCallId: string;
+      title: string;
+      kind?: string;
+      status: string;
+      rawInput?: unknown;
+      locations?: ToolCallLocation[];
+    }
+  | {
+      type: "tool_call_update";
+      toolCallId: string;
+      title?: string;
+      status?: string;
+      rawOutput?: unknown;
+      content?: string;
+      locations?: ToolCallLocation[];
+    }
+  | { type: "turn_start" }
+  | { type: "turn_end"; stopReason?: string }
+  | { type: "config_update"; configOptions: ConfigOption[] }
+  | { type: "permission_request"; approval: PendingApproval }
+  | { type: "permission_resolved"; requestId: string; optionId: string }
+  | { type: "error"; message: string };
+
+export type SessionEvent = SessionEventPayload & {
+  seq: number;
+  sessionId: string;
+  ts: number;
+};
+
+export type GitFileSection = "staged" | "unstaged" | "untracked";
+
+export interface GitFileEntry {
+  path: string;
+  absPath: string;
+  status: string;
+  section: GitFileSection;
+  oldPath?: string;
+  touchedBySession?: boolean;
+}
+
+export interface GitRepoSummary {
+  id: string;
+  name: string;
+  relPath: string;
+  absPath: string;
+  branch: string;
+  isSubmodule: boolean;
+  isDirty: boolean;
+  changedCount: number;
+  files: GitFileEntry[];
+}
+
+export type DiffLineKind = "context" | "add" | "del" | "empty";
+
+export interface SideBySideCell {
+  num: number | null;
+  text: string;
+  kind: DiffLineKind;
+}
+
+export interface SideBySideRow {
+  left: SideBySideCell;
+  right: SideBySideCell;
+}
+
+export interface SideBySideHunk {
+  header: string;
+  oldStart: number;
+  newStart: number;
+  rows: SideBySideRow[];
+}
+
+export interface GitFileDiff {
+  repoPath: string;
+  filePath: string;
+  absPath: string;
+  isBinary: boolean;
+  isUntracked: boolean;
+  additions: number;
+  deletions: number;
+  hunks: SideBySideHunk[];
+}
+
+export type WsClientMessage =
+  | { type: "subscribe_session"; sessionId: string; sinceSeq?: number }
+  | { type: "unsubscribe_session"; sessionId: string }
+  | { type: "ping" };
+
+export type WsServerMessage =
+  | { type: "session_event"; event: SessionEvent }
+  | { type: "session_events"; sessionId: string; events: SessionEvent[]; replace?: boolean }
+  | { type: "session_updated"; session: SessionSummary }
+  | { type: "session_deleted"; sessionId: string }
+  | { type: "workspace_updated"; workspace: Workspace }
+  | { type: "workspace_deleted"; workspaceId: string }
+  | { type: "workspaces_reordered"; workspaceIds: string[] }
+  | { type: "git_dirty"; workspaceId: string }
+  | { type: "pong" };
+
+export interface DaemonInfo {
+  port: number;
+  host: string;
+  token: string;
+  pid: number;
+  mock: boolean;
+}
+
+export interface AcpListedSession {
+  sessionId: string;
+  cwd: string;
+  title: string;
+  updatedAt: string;
+}

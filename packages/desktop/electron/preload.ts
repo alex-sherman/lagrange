@@ -1,0 +1,25 @@
+import type { DaemonInfo } from "@lagrange/shared";
+import { contextBridge, ipcRenderer } from "electron";
+
+export interface LagrangeBridge {
+  getDaemonInfo: () => Promise<DaemonInfo>;
+  pickWorkspaceFolder: () => Promise<string | null>;
+  openInEditor: (absPath: string, line?: number) => Promise<boolean>;
+  copyText: (text: string) => Promise<boolean>;
+  windowMinimize: () => Promise<void>;
+  windowToggleMaximize: () => Promise<void>;
+  windowClose: () => Promise<void>;
+}
+
+const bridge: LagrangeBridge = {
+  getDaemonInfo: () => ipcRenderer.invoke("lagrange:getDaemonInfo"),
+  pickWorkspaceFolder: () => ipcRenderer.invoke("lagrange:pickWorkspaceFolder"),
+  openInEditor: (absPath: string, line?: number) =>
+    ipcRenderer.invoke("lagrange:openInEditor", absPath, line),
+  copyText: (text: string) => ipcRenderer.invoke("lagrange:copyText", text),
+  windowMinimize: () => ipcRenderer.invoke("lagrange:windowMinimize"),
+  windowToggleMaximize: () => ipcRenderer.invoke("lagrange:windowToggleMaximize"),
+  windowClose: () => ipcRenderer.invoke("lagrange:windowClose"),
+};
+
+contextBridge.exposeInMainWorld("lagrange", bridge);

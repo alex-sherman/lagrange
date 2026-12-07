@@ -1,0 +1,42 @@
+import { copyFileSync, mkdirSync } from "node:fs";
+import path from "node:path";
+
+const desktopDir = path.resolve(import.meta.dir, "..");
+const distElectron = path.join(desktopDir, "dist/electron");
+const distRenderer = path.join(desktopDir, "dist/renderer");
+
+mkdirSync(distElectron, { recursive: true });
+mkdirSync(distRenderer, { recursive: true });
+
+const builds = await Promise.all([
+  Bun.build({
+    entrypoints: [
+      path.join(desktopDir, "electron/main.ts"),
+      path.join(desktopDir, "electron/preload.ts"),
+    ],
+    outdir: distElectron,
+    naming: "[name].cjs",
+    target: "node",
+    format: "cjs",
+    external: ["electron"],
+    sourcemap: "inline",
+  }),
+  Bun.build({
+    entrypoints: [path.join(desktopDir, "src/main.tsx")],
+    outdir: distRenderer,
+    target: "browser",
+    format: "esm",
+    sourcemap: "inline",
+  }),
+]);
+
+for (const res of builds) {
+  if (!res.success) {
+    for (const log of res.logs) console.error(log);
+    process.exit(1);
+  }
+}
+
+copyFileSync(path.join(desktopDir, "src/index.html"), path.join(distRenderer, "index.html"));
+copyFileSync(path.join(desktopDir, "src/styles.css"), path.join(distRenderer, "styles.css"));
+console.log("Built @lagrange/desktop cleanly.");

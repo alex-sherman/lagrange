@@ -1,0 +1,388 @@
+import crypto from "node:crypto";
+import path from "node:path";
+import type {
+  DaemonInfo,
+  GitFileSection,
+  PromptPayload,
+  Workspace,
+  WsClientMessage,
+  WsServerMessage,
+} from "@lagrange/shared";
+import type { ServerWebSocket } from "bun";
+import { readAntigravityProjectOrder } from "./antigravity-index";
+import {
+  clearDaemonInfo,
+  type DaemonConfig,
+  readDaemonInfo,
+  saveConfigPatch,
+  writeDaemonInfo,
+} from "./config";
+import { getGitFileDiff, getWorkspaceGitRepos } from "./git";
+import { SessionManager } from "./session-manager";
+import { Store } from "./store";
+
+interface WsClientData {
+  subscriptions: Set<string>;
+}
+
+export interface RunningDaemon {
+  info: DaemonInfo;
+  stop: () => void;
+}
+
+function json(data: unknown, status = 200): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      "Content-Type": "application/json",
+      "Access-Control-Allow-Origin": "*",
+      "Access-Control-Allow-Headers": "Authorization, Content-Type",
+      "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
+    },
+  });
+}
+
+export function startDaemonServer(options: {
+  dataDir: string;
+  config: DaemonConfig;
+  token?: string;
+}): RunningDaemon {
+  const existingToken = readDaemonInfo(options.dataDir)?.token;
+  const token = options.token || existingToken || crypto.randomBytes(24).toString("hex");
+  const store = new Store(path.join(options.dataDir, "lagrange.sqlite"));
+  const clients = new Set<ServerWebSocket<WsClientData>>();
+
+  const sendRaw = (ws: ServerWebSocket<WsClientData>, raw: string) => {
+    try {
+      ws.send(raw);
+    } catch {
+      clients.delete(ws);
+    }
+  };
+
+  const sendWs = (ws: ServerWebSocket<WsClientData>, msg: WsServerMessage) => {
+    sendRaw(ws, JSON.stringify(msg));
+  };
+
+  const broadcast = (msg: WsServerMessage, sessionId?: string) => {
+    const raw = JSON.stringify(msg);
+    for (const ws of clients) {
+      if (sessionId && !ws.data.subscriptions.has(sessionId)) continue;
+      sendRaw(ws, raw);
+    }
+  };
+
+  const sessions = new SessionManager(store, options.config, broadcast);
+  sessions.syncFromAntigravityIndex();
+
+  const sortWorkspaces = (list: Workspace[]): Workspace[] => {
+    const orderSource =
+      options.config.workspaceOrder.length > 0
+        ? options.config.workspaceOrder
+        : options.config.mock
+          ? []
+          : readAntigravityProjectOrder();
+    const rank = new Map<string, number>();
+    orderSource.forEach((p, idx) => rank.set(path.resolve(p).toLowerCase(), idx));
+
+    return [...list].sort((a, b) => {
+      const aRank = rank.get(path.resolve(a.path).toLowerCase());
+      const bRank = rank.get(path.resolve(b.path).toLowerCase());
+      if (aRank !== undefined && bRank !== undefined) return aRank - bRank;
+      if (aRank !== undefined) return -1;
+      if (bRank !== undefined) return 1;
+      if (a.name === "General" && b.name !== "General") return 1;
+      if (b.name === "General" && a.name !== "General") return -1;
+      return a.name.localeCompare(b.name);
+    });
+  };
+
+  // Lightweight 3s check for external Antigravity Desktop updates on currently viewed sessions
+  const externalSyncTimer = setInterval(() => {
+    const activeIds = new Set<string>();
+    for (const ws of clients) {
+      for (const sid of ws.data.subscriptions) activeIds.add(sid);
+    }
+    for (const sid of activeIds) {
+      sessions.ensureHydrated(sid);
+    }
+  }, 3000);
+
+  const isAuthorized = (req: Request, url: URL): boolean => {
+    const auth = req.headers.get("authorization");
+    if (auth === `Bearer ${token}`) return true;
+    return url.searchParams.get("token") === token;
+  };
+
+  const server = Bun.serve<WsClientData>({
+    hostname: options.config.host,
+    port: options.config.port,
+    async fetch(req, srv) {
+      const url = new URL(req.url);
+      if (req.method === "OPTIONS") return json({ ok: true });
+
+      if (url.pathname === "/health") {
+        return json({ ok: true, pid: process.pid, mock: options.config.mock });
+      }
+
+      if (!isAuthorized(req, url)) {
+        return json({ error: "Unauthorized" }, 401);
+      }
+
+      if (url.pathname === "/ws") {
+        const upgraded = srv.upgrade(req, { data: { subscriptions: new Set<string>() } });
+        return upgraded ? undefined : new Response("WebSocket upgrade failed", { status: 400 });
+      }
+
+      const parts = url.pathname.split("/").filter(Boolean);
+
+      try {
+        // /workspaces
+        if (parts[0] === "workspaces" && parts.length === 1) {
+          if (req.method === "GET") {
+            return json({ workspaces: sortWorkspaces(store.listWorkspaces()) });
+          }
+          if (req.method === "POST") {
+            const body = (await req.json()) as { path?: string; name?: string };
+            if (!body.path) return json({ error: "path is required" }, 400);
+            const workspace = store.upsertWorkspace(body.path, body.name);
+            broadcast({ type: "workspace_updated", workspace });
+            return json({ workspace }, 201);
+          }
+        }
+
+        // /workspaces/order
+        if (parts[0] === "workspaces" && parts[1] === "order" && parts.length === 2 && req.method === "POST") {
+          const body = (await req.json()) as { workspaceIds?: string[] };
+          if (!Array.isArray(body.workspaceIds)) {
+            return json({ error: "workspaceIds array is required" }, 400);
+          }
+          const current = sortWorkspaces(store.listWorkspaces());
+          const byId = new Map(current.map((w) => [w.id, w]));
+          const ordered: Workspace[] = [];
+          const seen = new Set<string>();
+          const pushUnique = (ws: Workspace | undefined) => {
+            if (!ws) return;
+            const key = path.resolve(ws.path).toLowerCase();
+            if (seen.has(key)) return;
+            seen.add(key);
+            ordered.push(ws);
+          };
+          for (const id of body.workspaceIds) pushUnique(byId.get(id));
+          // Preserve any workspaces not present in the submitted subset
+          for (const ws of current) pushUnique(ws);
+
+          const orderedPaths = ordered.map((w) => w.path);
+          options.config.workspaceOrder = orderedPaths;
+          saveConfigPatch(options.dataDir, { workspaceOrder: orderedPaths });
+          broadcast({ type: "workspaces_reordered", workspaceIds: ordered.map((w) => w.id) });
+          return json({ workspaces: ordered });
+        }
+
+        // /workspaces/:id
+        if (parts[0] === "workspaces" && parts.length === 2) {
+          const workspaceId = parts[1]!;
+          if (req.method === "DELETE") {
+            const deleted = store.deleteWorkspace(workspaceId);
+            if (!deleted) return json({ error: "Workspace not found" }, 404);
+            broadcast({ type: "workspace_deleted", workspaceId });
+            return json({ ok: true });
+          }
+        }
+
+        // /workspaces/:id/git/repos
+        if (parts[0] === "workspaces" && parts[2] === "git" && parts[3] === "repos" && req.method === "GET") {
+          const workspace = store.getWorkspace(parts[1]!);
+          if (!workspace) return json({ error: "Workspace not found" }, 404);
+          const sessionId = url.searchParams.get("sessionId");
+          const touched = sessionId ? store.getSession(sessionId)?.touchedFiles ?? [] : [];
+          const repos = await getWorkspaceGitRepos(workspace.path, touched, options.config.scanDepth);
+          return json({ repos });
+        }
+
+        // /workspaces/:id/git/diff
+        if (parts[0] === "workspaces" && parts[2] === "git" && parts[3] === "diff" && req.method === "GET") {
+          const workspace = store.getWorkspace(parts[1]!);
+          if (!workspace) return json({ error: "Workspace not found" }, 404);
+          const repoPath = url.searchParams.get("repo");
+          const filePath = url.searchParams.get("file");
+          if (!repoPath || !filePath) return json({ error: "repo and file are required" }, 400);
+          const section = (url.searchParams.get("section") ?? "unstaged") as GitFileSection;
+          const diff = await getGitFileDiff(repoPath, filePath, section);
+          return json({ diff });
+        }
+
+        // /acp/sessions
+        if (parts[0] === "acp" && parts[1] === "sessions" && parts.length === 2 && req.method === "GET") {
+          const workspaceId = url.searchParams.get("workspaceId");
+          const ws = workspaceId ? store.getWorkspace(workspaceId) : store.listWorkspaces()[0];
+          const cwd = ws?.path ?? process.cwd();
+          const list = await sessions.listAcpSessions(cwd);
+          return json({ sessions: list });
+        }
+
+        // /acp/sessions/sync
+        if (parts[0] === "acp" && parts[1] === "sessions" && parts[2] === "sync" && req.method === "POST") {
+          const body = (await req.json().catch(() => ({}))) as { workspaceId?: string };
+          const synced = await sessions.syncAcpSessions(body.workspaceId);
+          return json({ sessions: synced });
+        }
+
+        // /acp/sessions/import
+        if (parts[0] === "acp" && parts[1] === "sessions" && parts[2] === "import" && req.method === "POST") {
+          const body = (await req.json()) as {
+            workspaceId?: string;
+            acpSessionId?: string;
+            title?: string;
+            updatedAt?: string;
+          };
+          if (!body.workspaceId || !body.acpSessionId) {
+            return json({ error: "workspaceId and acpSessionId are required" }, 400);
+          }
+          if (!store.getWorkspace(body.workspaceId)) {
+            return json({ error: "Workspace not found" }, 404);
+          }
+          const session = await sessions.importAcpSession(
+            body.workspaceId,
+            body.acpSessionId,
+            body.title || "Imported session",
+            body.updatedAt,
+          );
+          return json({ session }, 201);
+        }
+
+        // /sessions
+        if (parts[0] === "sessions" && parts.length === 1) {
+          if (req.method === "GET") {
+            const workspaceId = url.searchParams.get("workspaceId") ?? undefined;
+            return json({ sessions: sessions.listSessions(workspaceId) });
+          }
+          if (req.method === "POST") {
+            const body = (await req.json()) as { workspaceId?: string; title?: string };
+            if (!body.workspaceId) return json({ error: "workspaceId is required" }, 400);
+            if (!store.getWorkspace(body.workspaceId)) {
+              return json({ error: "Workspace not found" }, 404);
+            }
+            const session = sessions.createSession(body.workspaceId, body.title);
+            return json({ session }, 201);
+          }
+        }
+
+        // /sessions/:id
+        if (parts[0] === "sessions" && parts.length === 2) {
+          const sessionId = parts[1]!;
+          if (req.method === "GET") {
+            const session = sessions.getSession(sessionId);
+            return session ? json({ session }) : json({ error: "Session not found" }, 404);
+          }
+          if (req.method === "DELETE") {
+            const ok = sessions.deleteSession(sessionId);
+            return ok ? json({ ok: true }) : json({ error: "Session not found" }, 404);
+          }
+        }
+
+        // /sessions/:id/events
+        if (parts[0] === "sessions" && parts[2] === "events" && req.method === "GET") {
+          const sessionId = parts[1]!;
+          const since = Number(url.searchParams.get("since") ?? "0") || 0;
+          return json({ events: store.listEvents(sessionId, since) });
+        }
+
+        // /sessions/:id/prompt
+        if (parts[0] === "sessions" && parts[2] === "prompt" && req.method === "POST") {
+          const sessionId = parts[1]!;
+          const body = (await req.json()) as PromptPayload;
+          if (!body.text && (!body.attachments || body.attachments.length === 0)) {
+            return json({ error: "Prompt text or attachment is required" }, 400);
+          }
+          const session = await sessions.sendPrompt(sessionId, body);
+          return json({ session });
+        }
+
+        // /sessions/:id/cancel
+        if (parts[0] === "sessions" && parts[2] === "cancel" && req.method === "POST") {
+          await sessions.cancel(parts[1]!);
+          return json({ ok: true });
+        }
+
+        // /sessions/:id/read
+        if (parts[0] === "sessions" && parts[2] === "read" && req.method === "POST") {
+          const session = sessions.markRead(parts[1]!);
+          return session ? json({ session }) : json({ error: "Session not found" }, 404);
+        }
+
+        // /sessions/:id/config
+        if (parts[0] === "sessions" && parts[2] === "config" && req.method === "POST") {
+          const body = (await req.json()) as { configId?: string; value?: string };
+          if (!body.configId || body.value === undefined) {
+            return json({ error: "configId and value are required" }, 400);
+          }
+          const configOptions = await sessions.setConfigOption(parts[1]!, body.configId, body.value);
+          return json({ configOptions });
+        }
+
+        // /sessions/:id/permission
+        if (parts[0] === "sessions" && parts[2] === "permission" && req.method === "POST") {
+          const body = (await req.json()) as { requestId?: string; optionId?: string };
+          if (!body.requestId || !body.optionId) {
+            return json({ error: "requestId and optionId are required" }, 400);
+          }
+          const resolved = sessions.resolvePermission(parts[1]!, body.requestId, body.optionId);
+          return resolved ? json({ ok: true }) : json({ error: "No matching pending approval" }, 404);
+        }
+
+        return json({ error: "Not found" }, 404);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        return json({ error: message }, 500);
+      }
+    },
+    websocket: {
+      open(ws) {
+        clients.add(ws);
+      },
+      close(ws) {
+        clients.delete(ws);
+      },
+      message(ws, raw) {
+        let msg: WsClientMessage;
+        try {
+          msg = JSON.parse(String(raw)) as WsClientMessage;
+        } catch {
+          return;
+        }
+        if (msg.type === "ping") {
+          sendWs(ws, { type: "pong" });
+        } else if (msg.type === "subscribe_session") {
+          ws.data.subscriptions.add(msg.sessionId);
+          const missed = store.listEvents(msg.sessionId, msg.sinceSeq ?? 0);
+          if (missed.length > 0) {
+            sendWs(ws, { type: "session_events", sessionId: msg.sessionId, events: missed });
+          }
+          sessions.ensureHydrated(msg.sessionId);
+        } else if (msg.type === "unsubscribe_session") {
+          ws.data.subscriptions.delete(msg.sessionId);
+        }
+      },
+    },
+  });
+
+  const info: DaemonInfo = {
+    host: options.config.host,
+    port: server.port ?? options.config.port,
+    token,
+    pid: process.pid,
+    mock: options.config.mock,
+  };
+  writeDaemonInfo(options.dataDir, info);
+
+  const stop = () => {
+    clearInterval(externalSyncTimer);
+    sessions.closeAll();
+    server.stop(true);
+    store.close();
+    clearDaemonInfo(options.dataDir);
+  };
+
+  return { info, stop };
+}

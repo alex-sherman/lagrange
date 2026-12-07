@@ -1,0 +1,234 @@
+import type {
+  AcpListedSession,
+  ConfigOption,
+  DaemonInfo,
+  GitFileDiff,
+  GitFileSection,
+  GitRepoSummary,
+  PromptPayload,
+  SessionSummary,
+  Workspace,
+  WsClientMessage,
+  WsServerMessage,
+} from "@lagrange/shared";
+
+export class LagrangeClient {
+  private ws: WebSocket | null = null;
+  private listeners = new Set<(msg: WsServerMessage) => void>();
+  private subscriptions = new Map<string, number>(); // sessionId -> lastSeq
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private closed = false;
+
+  constructor(public readonly info: DaemonInfo) {}
+
+  private get baseUrl(): string {
+    return `http://${this.info.host}:${this.info.port}`;
+  }
+
+  private get wsUrl(): string {
+    return `ws://${this.info.host}:${this.info.port}/ws?token=${encodeURIComponent(this.info.token)}`;
+  }
+
+  connect(): void {
+    if (this.closed) return;
+    if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
+      return;
+    }
+
+    const ws = new WebSocket(this.wsUrl);
+    this.ws = ws;
+
+    ws.onopen = () => {
+      for (const [sessionId, sinceSeq] of this.subscriptions) {
+        this.sendWs({ type: "subscribe_session", sessionId, sinceSeq });
+      }
+    };
+
+    ws.onmessage = (ev) => {
+      let msg: WsServerMessage;
+      try {
+        msg = JSON.parse(String(ev.data)) as WsServerMessage;
+      } catch {
+        return;
+      }
+      const bumpSeq = (sessionId: string, seq: number) => {
+        const prev = this.subscriptions.get(sessionId) ?? 0;
+        if (seq > prev) {
+          this.subscriptions.set(sessionId, seq);
+        }
+      };
+      if (msg.type === "session_event") {
+        bumpSeq(msg.event.sessionId, msg.event.seq);
+      } else if (msg.type === "session_events" && msg.events.length > 0) {
+        bumpSeq(msg.sessionId, msg.events[msg.events.length - 1]!.seq);
+      }
+      for (const listener of this.listeners) {
+        listener(msg);
+      }
+    };
+
+    ws.onclose = () => {
+      this.ws = null;
+      if (!this.closed) {
+        this.reconnectTimer = setTimeout(() => this.connect(), 1000);
+      }
+    };
+  }
+
+  disconnect(): void {
+    this.closed = true;
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    this.ws?.close();
+  }
+
+  onMessage(fn: (msg: WsServerMessage) => void): () => void {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  }
+
+  private sendWs(msg: WsClientMessage): void {
+    if (this.ws?.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify(msg));
+    }
+  }
+
+  subscribeSession(sessionId: string, sinceSeq = 0): void {
+    this.subscriptions.set(sessionId, sinceSeq);
+    this.sendWs({ type: "subscribe_session", sessionId, sinceSeq });
+  }
+
+  unsubscribeSession(sessionId: string): void {
+    this.subscriptions.delete(sessionId);
+    this.sendWs({ type: "unsubscribe_session", sessionId });
+  }
+
+  private async request<T>(path: string, init?: RequestInit): Promise<T> {
+    const res = await fetch(`${this.baseUrl}${path}`, {
+      ...init,
+      signal: init?.signal ?? AbortSignal.timeout(15_000),
+      headers: {
+        Authorization: `Bearer ${this.info.token}`,
+        "Content-Type": "application/json",
+        ...(init?.headers ?? {}),
+      },
+    });
+    if (!res.ok) {
+      const text = await res.text();
+      throw new Error(`Daemon API ${res.status}: ${text}`);
+    }
+    return (await res.json()) as T;
+  }
+
+  async listWorkspaces(): Promise<Workspace[]> {
+    const res = await this.request<{ workspaces: Workspace[] }>("/workspaces");
+    return res.workspaces;
+  }
+
+  async addWorkspace(folderPath: string, name?: string): Promise<Workspace> {
+    const res = await this.request<{ workspace: Workspace }>("/workspaces", {
+      method: "POST",
+      body: JSON.stringify({ path: folderPath, name }),
+    });
+    return res.workspace;
+  }
+
+  async reorderWorkspaces(workspaceIds: string[]): Promise<Workspace[]> {
+    const res = await this.request<{ workspaces: Workspace[] }>("/workspaces/order", {
+      method: "POST",
+      body: JSON.stringify({ workspaceIds }),
+    });
+    return res.workspaces;
+  }
+
+  async listSessions(): Promise<SessionSummary[]> {
+    const res = await this.request<{ sessions: SessionSummary[] }>("/sessions");
+    return res.sessions;
+  }
+
+  async createSession(workspaceId: string, title?: string): Promise<SessionSummary> {
+    const res = await this.request<{ session: SessionSummary }>("/sessions", {
+      method: "POST",
+      body: JSON.stringify({ workspaceId, title }),
+    });
+    return res.session;
+  }
+
+  async syncAcpSessions(workspaceId?: string): Promise<SessionSummary[]> {
+    const res = await this.request<{ sessions: SessionSummary[] }>("/acp/sessions/sync", {
+      method: "POST",
+      body: JSON.stringify({ workspaceId }),
+    });
+    return res.sessions;
+  }
+
+  async listAcpSessions(workspaceId?: string): Promise<AcpListedSession[]> {
+    const q = workspaceId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : "";
+    const res = await this.request<{ sessions: AcpListedSession[] }>(`/acp/sessions${q}`);
+    return res.sessions;
+  }
+
+  async importAcpSession(
+    workspaceId: string,
+    acpSessionId: string,
+    title: string,
+    updatedAt?: string,
+  ): Promise<SessionSummary> {
+    const res = await this.request<{ session: SessionSummary }>("/acp/sessions/import", {
+      method: "POST",
+      body: JSON.stringify({ workspaceId, acpSessionId, title, updatedAt }),
+    });
+    return res.session;
+  }
+
+  async sendPrompt(sessionId: string, payload: PromptPayload): Promise<SessionSummary> {
+    const res = await this.request<{ session: SessionSummary }>(`/sessions/${sessionId}/prompt`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    return res.session;
+  }
+
+  async cancelSession(sessionId: string): Promise<void> {
+    await this.request(`/sessions/${sessionId}/cancel`, { method: "POST" });
+  }
+
+  async markRead(sessionId: string): Promise<void> {
+    await this.request(`/sessions/${sessionId}/read`, { method: "POST" });
+  }
+
+  async setConfigOption(sessionId: string, configId: string, value: string): Promise<ConfigOption[]> {
+    const res = await this.request<{ configOptions: ConfigOption[] }>(`/sessions/${sessionId}/config`, {
+      method: "POST",
+      body: JSON.stringify({ configId, value }),
+    });
+    return res.configOptions;
+  }
+
+  async resolvePermission(sessionId: string, requestId: string, optionId: string): Promise<void> {
+    await this.request(`/sessions/${sessionId}/permission`, {
+      method: "POST",
+      body: JSON.stringify({ requestId, optionId }),
+    });
+  }
+
+  async getGitRepos(workspaceId: string, sessionId?: string): Promise<GitRepoSummary[]> {
+    const q = sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : "";
+    const res = await this.request<{ repos: GitRepoSummary[] }>(
+      `/workspaces/${workspaceId}/git/repos${q}`,
+    );
+    return res.repos;
+  }
+
+  async getGitDiff(
+    workspaceId: string,
+    repoPath: string,
+    filePath: string,
+    section: GitFileSection,
+  ): Promise<GitFileDiff> {
+    const q = new URLSearchParams({ repo: repoPath, file: filePath, section });
+    const res = await this.request<{ diff: GitFileDiff }>(
+      `/workspaces/${workspaceId}/git/diff?${q.toString()}`,
+    );
+    return res.diff;
+  }
+}

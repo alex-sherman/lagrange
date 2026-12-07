@@ -1,0 +1,480 @@
+import os from "node:os";
+import path from "node:path";
+import type {
+  AcpListedSession,
+  ConfigOption,
+  PendingApproval,
+  PromptPayload,
+  SessionEventPayload,
+  SessionSummary,
+  WsServerMessage,
+} from "@lagrange/shared";
+import { AcpClient, type AcpClientCallbacks, type AcpSessionHandle } from "./acp-client";
+import {
+  readAntigravityProjects,
+  readAntigravityUpdatedAt,
+  readAntigravityWorkspaceMap,
+  readHiddenAntigravityIds,
+  readRecentAntigravityConversations,
+} from "./antigravity-index";
+import type { DaemonConfig } from "./config";
+import { MockAcpSession } from "./mock-acp";
+import type { Store } from "./store";
+
+interface LiveSession {
+  handle: AcpSessionHandle | null;
+  spawning: Promise<AcpSessionHandle> | null;
+  running: boolean;
+  queue: PromptPayload[];
+  pendingApproval: PendingApproval | null;
+  approvalResolver: ((optionId: string) => void) | null;
+}
+
+function deriveTitle(text: string): string {
+  const line = text.trim().split(/\r?\n/)[0] ?? "";
+  return line.length > 52 ? `${line.slice(0, 49)}...` : line || "New session";
+}
+
+export class SessionManager {
+  private live = new Map<string, LiveSession>();
+
+  constructor(
+    private store: Store,
+    private config: DaemonConfig,
+    private broadcast: (msg: WsServerMessage, sessionId?: string) => void,
+  ) {}
+
+  private getLive(sessionId: string): LiveSession {
+    let entry = this.live.get(sessionId);
+    if (!entry) {
+      entry = {
+        handle: null,
+        spawning: null,
+        running: false,
+        queue: [],
+        pendingApproval: null,
+        approvalResolver: null,
+      };
+      this.live.set(sessionId, entry);
+    }
+    return entry;
+  }
+
+  hydrateSummary(summary: SessionSummary): SessionSummary {
+    const live = this.live.get(summary.id);
+    if (!live) return summary;
+    return {
+      ...summary,
+      queuedCount: live.queue.length,
+      pendingApproval: live.pendingApproval,
+    };
+  }
+
+  listSessions(workspaceId?: string): SessionSummary[] {
+    return this.store.listSessions(workspaceId).map((s) => this.hydrateSummary(s));
+  }
+
+  getSession(sessionId: string): SessionSummary | null {
+    const s = this.store.getSession(sessionId);
+    return s ? this.hydrateSummary(s) : null;
+  }
+
+  createSession(workspaceId: string, title?: string): SessionSummary {
+    const created = this.store.createSession(workspaceId, title);
+    this.broadcast({ type: "session_updated", session: created });
+    return created;
+  }
+
+  async listAcpSessions(cwd: string): Promise<AcpListedSession[]> {
+    if (this.config.mock) return [];
+    return AcpClient.listSessions({
+      agyPath: this.config.agyPath,
+      appDataDir: this.config.appDataDir,
+      cwd,
+    });
+  }
+
+  private broadcastSession(session: SessionSummary): SessionSummary {
+    const hydrated = this.hydrateSummary(session);
+    this.broadcast({ type: "session_updated", session: hydrated });
+    return hydrated;
+  }
+
+  private updateAndBroadcast(
+    sessionId: string,
+    patch: Parameters<Store["updateSession"]>[1],
+  ): SessionSummary | null {
+    const updated = this.store.updateSession(sessionId, patch);
+    return updated ? this.broadcastSession(updated) : null;
+  }
+
+  syncFromAntigravityIndex(limit = 40): SessionSummary[] {
+    if (this.config.mock) return [];
+    const hiddenIds = readHiddenAntigravityIds(this.config.appDataDir);
+    if (hiddenIds.size > 0) {
+      for (const existing of this.store.listSessions()) {
+        if (existing.acpSessionId && hiddenIds.has(existing.acpSessionId)) {
+          this.deleteSession(existing.id);
+        }
+      }
+    }
+
+    const projects = readAntigravityProjects();
+    const recent = readRecentAntigravityConversations(this.config.appDataDir, limit, projects);
+    const activeProjectPaths = new Set(
+      [...projects.values()]
+        .filter((p) => !p.archived && p.primaryPath)
+        .map((p) => p.primaryPath!.toLowerCase()),
+    );
+    const synced: SessionSummary[] = [];
+
+    for (const meta of recent) {
+      const targetWs = meta.workspacePath
+        ? this.store.upsertWorkspace(meta.workspacePath, meta.workspaceName ?? undefined)
+        : this.store.upsertWorkspace(os.homedir(), "General");
+      this.broadcast({ type: "workspace_updated", workspace: targetWs });
+
+      const session = this.store.importSession(
+        targetWs.id,
+        meta.conversationId,
+        meta.title,
+        meta.updatedAt,
+      );
+      synced.push(this.broadcastSession(session));
+    }
+
+    // Prune empty workspaces whose conversations were archived/deleted and that are not active projects
+    const remainingSessions = this.store.listSessions();
+    const wsWithSessions = new Set(remainingSessions.map((s) => s.workspaceId));
+    for (const ws of this.store.listWorkspaces()) {
+      if (wsWithSessions.has(ws.id)) continue;
+      if (activeProjectPaths.has(ws.path.toLowerCase())) continue;
+      if (this.store.deleteWorkspace(ws.id)) {
+        this.broadcast({ type: "workspace_deleted", workspaceId: ws.id });
+      }
+    }
+    return synced;
+  }
+
+  async syncAcpSessions(fallbackWorkspaceId?: string, limit = 40): Promise<SessionSummary[]> {
+    const indexed = this.syncFromAntigravityIndex(limit);
+    if (indexed.length > 0) return indexed;
+
+    const fallbackWs = fallbackWorkspaceId
+      ? this.store.getWorkspace(fallbackWorkspaceId)
+      : this.store.listWorkspaces()[0];
+    const listed = await this.listAcpSessions(fallbackWs?.path ?? process.cwd());
+    const metaMap = readAntigravityWorkspaceMap(this.config.appDataDir);
+    const synced: SessionSummary[] = [];
+
+    for (const item of listed.slice(0, limit)) {
+      const meta = metaMap.get(item.sessionId);
+      const targetWs = meta?.workspacePath
+        ? this.store.upsertWorkspace(meta.workspacePath)
+        : this.store.upsertWorkspace(os.homedir(), "General");
+      this.broadcast({ type: "workspace_updated", workspace: targetWs });
+
+      const parsedTs = meta?.updatedAt ?? (item.updatedAt ? Date.parse(item.updatedAt) : undefined);
+      const title = meta?.title || item.title;
+      const session = this.store.importSession(targetWs.id, item.sessionId, title, parsedTs);
+      synced.push(this.broadcastSession(session));
+    }
+    return synced;
+  }
+
+  ensureHydrated(sessionId: string): void {
+    const session = this.store.getSession(sessionId);
+    if (!session?.acpSessionId || this.config.mock) return;
+    const live = this.live.get(sessionId);
+    if (live?.running || live?.spawning) return;
+
+    const lastEventTs = this.store.getLastEventTs(sessionId);
+    const externalUpdatedAt = readAntigravityUpdatedAt(this.config.appDataDir, session.acpSessionId);
+    const isStale = Boolean(externalUpdatedAt && externalUpdatedAt > lastEventTs + 1500);
+
+    if (lastEventTs > 0 && !isStale) return;
+
+    // Close stale handle if conversation was updated externally in Antigravity Desktop
+    if (isStale && live?.handle) {
+      live.handle.close();
+      live.handle = null;
+    }
+
+    void this.ensureHandle(sessionId, true).catch((err) => {
+      const message = err instanceof Error ? err.message : String(err);
+      this.emitEvent(sessionId, { type: "error", message });
+    });
+  }
+
+  async importAcpSession(
+    workspaceId: string,
+    acpSessionId: string,
+    title: string,
+    updatedAt?: string,
+  ): Promise<SessionSummary> {
+    const parsedTs = updatedAt ? Date.parse(updatedAt) : undefined;
+    const session = this.store.importSession(workspaceId, acpSessionId, title, parsedTs);
+    const hydrated = this.broadcastSession(session);
+    // Hydrate history in the background if we don't have local events yet
+    if (this.store.getLastEventTs(session.id) === 0) {
+      void this.ensureHandle(session.id, true).catch((err) => {
+        const message = err instanceof Error ? err.message : String(err);
+        this.emitEvent(session.id, { type: "error", message });
+      });
+    }
+    return hydrated;
+  }
+
+  markRead(sessionId: string): SessionSummary | null {
+    return this.updateAndBroadcast(sessionId, { unread: false });
+  }
+
+  deleteSession(sessionId: string): boolean {
+    const live = this.live.get(sessionId);
+    if (live) {
+      live.handle?.close();
+      this.live.delete(sessionId);
+    }
+    const deleted = this.store.deleteSession(sessionId);
+    if (deleted) {
+      this.broadcast({ type: "session_deleted", sessionId });
+    }
+    return deleted;
+  }
+
+  private emitEvent(sessionId: string, payload: SessionEventPayload): void {
+    const event = this.store.appendEvent(sessionId, payload);
+    this.broadcast({ type: "session_event", event }, event.sessionId);
+  }
+
+  private async ensureHandle(sessionId: string, loadHistory = false): Promise<AcpSessionHandle> {
+    const live = this.getLive(sessionId);
+    if (live.handle) return live.handle;
+    if (live.spawning) return live.spawning;
+
+    const session = this.store.getSession(sessionId);
+    if (!session) throw new Error(`Session not found: ${sessionId}`);
+    const workspace = this.store.getWorkspace(session.workspaceId);
+    if (!workspace) throw new Error(`Workspace not found: ${session.workspaceId}`);
+
+    let isLoadingHistory = loadHistory;
+    const historyBuffer: SessionEventPayload[] = [];
+
+    const callbacks: AcpClientCallbacks = {
+      onEvent: (ev) => {
+        if (isLoadingHistory) {
+          // Only persist user/assistant/error transcript events during history hydration
+          if (
+            ev.type === "user_message" ||
+            ev.type === "agent_message_chunk" ||
+            ev.type === "error"
+          ) {
+            historyBuffer.push(ev);
+          }
+          return;
+        }
+
+        this.emitEvent(sessionId, ev);
+
+        // Track touched files from tool call locations & notify review panel on tool completion
+        if (ev.type === "tool_call" || ev.type === "tool_call_update") {
+          if (ev.locations && ev.locations.length > 0) {
+            const current = this.store.getSession(sessionId);
+            if (current) {
+              const merged = new Set(current.touchedFiles);
+              for (const loc of ev.locations) {
+                const abs = path.isAbsolute(loc.path)
+                  ? path.resolve(loc.path)
+                  : path.resolve(workspace.path, loc.path);
+                merged.add(abs);
+              }
+              this.updateAndBroadcast(sessionId, { touchedFiles: [...merged] });
+            }
+          }
+          if (ev.type === "tool_call_update" && (ev.status === "completed" || ev.status === "failed")) {
+            this.broadcast({ type: "git_dirty", workspaceId: workspace.id });
+          }
+        }
+      },
+      onConfigOptions: (options: ConfigOption[]) => {
+        this.emitEvent(sessionId, { type: "config_update", configOptions: options });
+        this.updateAndBroadcast(sessionId, { configOptions: options });
+      },
+      onPermissionRequest: async (approval: PendingApproval): Promise<string> => {
+        live.pendingApproval = approval;
+        this.emitEvent(sessionId, { type: "permission_request", approval });
+        this.updateAndBroadcast(sessionId, { status: "needs_approval" });
+        return new Promise<string>((resolve) => {
+          live.approvalResolver = (optionId: string) => {
+            live.pendingApproval = null;
+            live.approvalResolver = null;
+            this.emitEvent(sessionId, {
+              type: "permission_resolved",
+              requestId: approval.requestId,
+              optionId,
+            });
+            this.updateAndBroadcast(sessionId, { status: "running" });
+            resolve(optionId);
+          };
+        });
+      },
+      onExit: (code) => {
+        live.handle = null;
+        live.running = false;
+        if (code && code !== 0) {
+          this.emitEvent(sessionId, {
+            type: "error",
+            message: `Agent process exited with code ${code}`,
+          });
+        }
+        this.updateAndBroadcast(sessionId, { status: "idle" });
+      },
+    };
+
+    live.spawning = (async () => {
+      const handle: AcpSessionHandle = this.config.mock
+        ? new MockAcpSession(workspace.path, callbacks, session.acpSessionId)
+        : await AcpClient.spawn({
+            agyPath: this.config.agyPath,
+            appDataDir: this.config.appDataDir,
+            cwd: workspace.path,
+            resumeAcpSessionId: session.acpSessionId,
+            loadHistory,
+            autoApprove: this.config.autoApprove,
+            callbacks,
+          });
+      live.handle = handle;
+      live.spawning = null;
+      if (isLoadingHistory) {
+        isLoadingHistory = false;
+        if (historyBuffer.length > 0) {
+          // Compact consecutive agent_message_chunk items before saving & broadcasting
+          const compacted: SessionEventPayload[] = [];
+          for (const ev of historyBuffer) {
+            const prev = compacted[compacted.length - 1];
+            if (
+              ev.type === "agent_message_chunk" &&
+              prev?.type === "agent_message_chunk"
+            ) {
+              prev.text += ev.text;
+            } else if (ev.type === "user_message" && prev?.type === "user_message") {
+              prev.text += ev.text;
+            } else {
+              compacted.push({ ...ev });
+            }
+          }
+          const saved = this.store.replaceEventsBatch(sessionId, compacted);
+          if (saved.length > 0) {
+            this.broadcast({ type: "session_events", sessionId, events: saved, replace: true }, sessionId);
+          }
+        }
+      }
+      this.updateAndBroadcast(sessionId, {
+        acpSessionId: handle.acpSessionId,
+        configOptions: handle.configOptions.length > 0 ? handle.configOptions : undefined,
+      });
+      return handle;
+    })();
+
+    try {
+      return await live.spawning;
+    } catch (err) {
+      live.spawning = null;
+      throw err;
+    }
+  }
+
+  async sendPrompt(sessionId: string, payload: PromptPayload): Promise<SessionSummary> {
+    const session = this.store.getSession(sessionId);
+    if (!session) throw new Error(`Session not found: ${sessionId}`);
+
+    const live = this.getLive(sessionId);
+    if (live.running) {
+      live.queue.push(payload);
+      return this.broadcastSession(session);
+    }
+
+    void this.runTurn(sessionId, payload);
+    return this.getSession(sessionId)!;
+  }
+
+  private async runTurn(sessionId: string, payload: PromptPayload): Promise<void> {
+    const live = this.getLive(sessionId);
+    live.running = true;
+
+    const existing = this.store.getSession(sessionId);
+    const titlePatch =
+      existing && existing.title === "New session" && payload.text.trim()
+        ? { title: deriveTitle(payload.text) }
+        : {};
+
+    this.updateAndBroadcast(sessionId, {
+      ...titlePatch,
+      status: "running",
+      unread: false,
+      touchUpdatedAt: true,
+    });
+
+    this.emitEvent(sessionId, {
+      type: "user_message",
+      text: payload.text,
+      attachments: payload.attachments,
+    });
+    this.emitEvent(sessionId, { type: "turn_start" });
+
+    try {
+      const handle = await this.ensureHandle(sessionId);
+      const res = await handle.prompt(payload);
+      this.emitEvent(sessionId, { type: "turn_end", stopReason: res.stopReason });
+      const finished = this.updateAndBroadcast(sessionId, {
+        status: "idle",
+        unread: true,
+        touchUpdatedAt: true,
+      });
+      if (finished) {
+        this.broadcast({ type: "git_dirty", workspaceId: finished.workspaceId });
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.emitEvent(sessionId, { type: "error", message });
+      this.emitEvent(sessionId, { type: "turn_end", stopReason: "error" });
+      this.updateAndBroadcast(sessionId, { status: "error" });
+    } finally {
+      live.running = false;
+      const next = live.queue.shift();
+      if (next) {
+        void this.runTurn(sessionId, next);
+      }
+    }
+  }
+
+  async cancel(sessionId: string): Promise<void> {
+    const live = this.live.get(sessionId);
+    if (!live) return;
+    live.queue = [];
+    if (live.handle) {
+      await live.handle.cancel();
+    }
+  }
+
+  async setConfigOption(sessionId: string, configId: string, value: string): Promise<ConfigOption[]> {
+    const handle = await this.ensureHandle(sessionId);
+    return handle.setConfigOption(configId, value);
+  }
+
+  resolvePermission(sessionId: string, requestId: string, optionId: string): boolean {
+    const live = this.live.get(sessionId);
+    if (!live?.approvalResolver || live.pendingApproval?.requestId !== requestId) {
+      return false;
+    }
+    live.approvalResolver(optionId);
+    return true;
+  }
+
+  closeAll(): void {
+    for (const [, live] of this.live) {
+      live.handle?.close();
+    }
+    this.live.clear();
+  }
+}

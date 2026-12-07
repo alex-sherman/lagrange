@@ -1,0 +1,433 @@
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import type {
+  AcpListedSession,
+  ConfigOption,
+  PendingApproval,
+  PromptPayload,
+  SessionEventPayload,
+  ToolCallLocation,
+} from "@lagrange/shared";
+
+interface JsonRpcRequest {
+  jsonrpc: "2.0";
+  id?: number | string;
+  method?: string;
+  params?: Record<string, unknown>;
+  result?: unknown;
+  error?: { code: number; message: string; data?: unknown };
+}
+
+export interface AcpClientCallbacks {
+  onEvent: (event: SessionEventPayload) => void;
+  onConfigOptions: (options: ConfigOption[]) => void;
+  onPermissionRequest: (approval: PendingApproval) => Promise<string>;
+  onExit: (code: number | null) => void;
+}
+
+export interface AcpSessionHandle {
+  readonly acpSessionId: string;
+  readonly configOptions: ConfigOption[];
+  prompt(payload: PromptPayload): Promise<{ stopReason?: string }>;
+  cancel(): Promise<void>;
+  setConfigOption(configId: string, value: string): Promise<ConfigOption[]>;
+  close(): void;
+}
+
+function normalizeConfigOptions(raw: unknown): ConfigOption[] {
+  if (!Array.isArray(raw)) return [];
+  const result: ConfigOption[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Record<string, unknown>;
+    if (typeof obj.id !== "string" || !Array.isArray(obj.options)) continue;
+    result.push({
+      id: obj.id,
+      name: typeof obj.name === "string" ? obj.name : obj.id,
+      category: typeof obj.category === "string" ? obj.category : undefined,
+      currentValue: typeof obj.currentValue === "string" ? obj.currentValue : "",
+      options: obj.options
+        .filter((o): o is Record<string, unknown> => Boolean(o && typeof o === "object"))
+        .map((o) => ({
+          value: String(o.value ?? ""),
+          name: String(o.name ?? o.value ?? ""),
+          description: typeof o.description === "string" ? o.description : undefined,
+        })),
+    });
+  }
+  return result;
+}
+
+function extractTextContent(content: unknown): string {
+  if (!content) return "";
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((item) => extractTextContent(item))
+      .filter(Boolean)
+      .join("\n");
+  }
+  if (typeof content === "object") {
+    const obj = content as Record<string, unknown>;
+    if (typeof obj.text === "string") return obj.text;
+    if (obj.content) return extractTextContent(obj.content);
+    if (typeof obj.path === "string" && typeof obj.newText === "string") {
+      return `Updated ${obj.path}`;
+    }
+  }
+  return "";
+}
+
+function extractLocations(raw: unknown): ToolCallLocation[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const locs = raw
+    .filter((l): l is Record<string, unknown> => Boolean(l && typeof l === "object" && typeof (l as Record<string, unknown>).path === "string"))
+    .map((l) => ({
+      path: String(l.path),
+      line: typeof l.line === "number" ? l.line : undefined,
+    }));
+  return locs.length > 0 ? locs : undefined;
+}
+
+export class AcpClient implements AcpSessionHandle {
+  private proc: ChildProcessWithoutNullStreams;
+  private nextId = 1;
+  private pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
+  private closed = false;
+  public acpSessionId = "";
+  public configOptions: ConfigOption[] = [];
+
+  private constructor(
+    proc: ChildProcessWithoutNullStreams,
+    private callbacks: AcpClientCallbacks,
+    private autoApprove: boolean,
+  ) {
+    this.proc = proc;
+    this.attachStreams();
+    this.proc.on("exit", (code) => {
+      if (!this.closed) {
+        for (const [, p] of this.pending) {
+          p.reject(new Error(`agy acp exited unexpectedly (code ${code})`));
+        }
+        this.pending.clear();
+        this.callbacks.onExit(code);
+      }
+    });
+  }
+
+  private static async launchAndInitialize(options: {
+    agyPath: string;
+    appDataDir?: string;
+    cwd: string;
+    autoApprove: boolean;
+    callbacks: AcpClientCallbacks;
+  }): Promise<AcpClient> {
+    const args = ["acp", "--stdio"];
+    if (options.autoApprove) {
+      args.push("--dangerously-skip-permissions");
+    }
+    if (options.appDataDir) {
+      args.push("--app-data-dir", options.appDataDir);
+    }
+
+    const proc = spawn(options.agyPath, args, {
+      cwd: options.cwd,
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+    });
+
+    const client = new AcpClient(proc, options.callbacks, options.autoApprove);
+    try {
+      await client.request("initialize", {
+        protocolVersion: 1,
+        clientCapabilities: {},
+        clientInfo: { name: "lagrange", version: "0.1.0" },
+      });
+      return client;
+    } catch (err) {
+      client.close();
+      throw err;
+    }
+  }
+
+  static async spawn(options: {
+    agyPath: string;
+    appDataDir?: string;
+    cwd: string;
+    resumeAcpSessionId?: string | null;
+    loadHistory?: boolean;
+    autoApprove: boolean;
+    callbacks: AcpClientCallbacks;
+  }): Promise<AcpClient> {
+    const client = await AcpClient.launchAndInitialize(options);
+
+    let sessionRes: Record<string, unknown> | undefined;
+    if (options.resumeAcpSessionId) {
+      const method = options.loadHistory ? "session/load" : "session/resume";
+      sessionRes = (await client
+        .request(method, {
+          sessionId: options.resumeAcpSessionId,
+          cwd: options.cwd,
+          mcpServers: [],
+        })
+        .catch(() => undefined)) as Record<string, unknown> | undefined;
+    }
+    sessionRes ??= (await client.request("session/new", {
+      cwd: options.cwd,
+      mcpServers: [],
+    })) as Record<string, unknown>;
+
+    client.acpSessionId = String(sessionRes.sessionId ?? options.resumeAcpSessionId ?? "");
+    client.configOptions = normalizeConfigOptions(sessionRes.configOptions);
+
+    // Default thinking level to medium (agy acp defaults to high even on resumed sessions)
+    const thoughtOpt = client.configOptions.find((o) => o.id === "thought_level");
+    if (
+      thoughtOpt &&
+      thoughtOpt.currentValue !== "medium" &&
+      thoughtOpt.options.some((c) => c.value === "medium")
+    ) {
+      try {
+        await client.setConfigOption("thought_level", "medium");
+      } catch {
+        // Keep server default if unsupported
+      }
+    }
+
+    if (client.configOptions.length > 0) {
+      options.callbacks.onConfigOptions(client.configOptions);
+    }
+
+    return client;
+  }
+
+  static async listSessions(options: {
+    agyPath: string;
+    appDataDir?: string;
+    cwd: string;
+  }): Promise<AcpListedSession[]> {
+    const noopCallbacks: AcpClientCallbacks = {
+      onEvent: () => {},
+      onConfigOptions: () => {},
+      onPermissionRequest: async () => "",
+      onExit: () => {},
+    };
+    const client = await AcpClient.launchAndInitialize({
+      ...options,
+      autoApprove: true,
+      callbacks: noopCallbacks,
+    });
+    try {
+      const res = (await client.request("session/list", {})) as { sessions?: unknown[] } | undefined;
+      if (!Array.isArray(res?.sessions)) return [];
+      return res.sessions
+        .filter((s): s is Record<string, unknown> => Boolean(s && typeof s === "object"))
+        .map((s) => ({
+          sessionId: String(s.sessionId ?? ""),
+          cwd: String(s.cwd ?? ""),
+          title: String(s.title ?? "Untitled"),
+          updatedAt: String(s.updatedAt ?? ""),
+        }))
+        .filter((s) => Boolean(s.sessionId));
+    } finally {
+      client.close();
+    }
+  }
+
+  private sendRaw(msg: unknown): void {
+    if (this.closed || this.proc.stdin.destroyed) return;
+    this.proc.stdin.write(JSON.stringify(msg) + "\n");
+  }
+
+  private request(method: string, params: Record<string, unknown>): Promise<unknown> {
+    const id = this.nextId++;
+    return new Promise((resolve, reject) => {
+      this.pending.set(id, { resolve, reject });
+      this.sendRaw({ jsonrpc: "2.0", id, method, params });
+    });
+  }
+
+  private attachStreams(): void {
+    let buf = "";
+    this.proc.stdout.setEncoding("utf8");
+    this.proc.stdout.on("data", (chunk: string) => {
+      buf += chunk;
+      let nl: number;
+      while ((nl = buf.indexOf("\n")) !== -1) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!line) continue;
+        let msg: JsonRpcRequest;
+        try {
+          msg = JSON.parse(line) as JsonRpcRequest;
+        } catch {
+          continue;
+        }
+        this.handleMessage(msg);
+      }
+    });
+  }
+
+  private handleMessage(msg: JsonRpcRequest): void {
+    // Response to our outgoing request
+    if (msg.id !== undefined && !msg.method) {
+      const waiter = this.pending.get(Number(msg.id));
+      if (!waiter) return;
+      this.pending.delete(Number(msg.id));
+      if (msg.error) {
+        waiter.reject(new Error(msg.error.message || "ACP request error"));
+      } else {
+        waiter.resolve(msg.result);
+      }
+      return;
+    }
+
+    // Server -> client request (e.g. permission prompt)
+    if (msg.id !== undefined && msg.method === "session/request_permission") {
+      void this.handlePermissionRequest(msg.id, msg.params ?? {});
+      return;
+    }
+
+    // Server -> client notification
+    if (msg.method === "session/update" && msg.params) {
+      this.handleSessionUpdate(msg.params);
+    }
+  }
+
+  private async handlePermissionRequest(id: number | string, params: Record<string, unknown>): Promise<void> {
+    const toolCall = (params.toolCall ?? {}) as Record<string, unknown>;
+    const rawOptions = Array.isArray(params.options) ? params.options : [];
+    const options = rawOptions
+      .filter((o): o is Record<string, unknown> => Boolean(o && typeof o === "object"))
+      .map((o) => ({
+        optionId: String(o.optionId ?? ""),
+        name: String(o.name ?? o.optionId ?? "Allow"),
+        kind: typeof o.kind === "string" ? o.kind : undefined,
+      }));
+
+    if (this.autoApprove && options.length > 0) {
+      const preferred =
+        options.find((o) => o.kind === "allow_always" || o.kind === "allow_once") ?? options[0]!;
+      this.sendRaw({
+        jsonrpc: "2.0",
+        id,
+        result: { outcome: { outcome: "selected", optionId: preferred.optionId } },
+      });
+      return;
+    }
+
+    const approval: PendingApproval = {
+      requestId: String(id),
+      title: String(toolCall.title ?? "Tool permission requested"),
+      kind: typeof toolCall.kind === "string" ? toolCall.kind : undefined,
+      options,
+    };
+
+    try {
+      const optionId = await this.callbacks.onPermissionRequest(approval);
+      this.sendRaw({
+        jsonrpc: "2.0",
+        id,
+        result: { outcome: { outcome: "selected", optionId } },
+      });
+    } catch {
+      this.sendRaw({
+        jsonrpc: "2.0",
+        id,
+        result: { outcome: { outcome: "cancelled" } },
+      });
+    }
+  }
+
+  private handleSessionUpdate(params: Record<string, unknown>): void {
+    const update = (params.update ?? params) as Record<string, unknown>;
+    const kind = String(update.sessionUpdate ?? "");
+
+    if (kind === "user_message_chunk") {
+      const text = extractTextContent(update.content);
+      if (text) this.callbacks.onEvent({ type: "user_message", text });
+    } else if (kind === "agent_message_chunk") {
+      const text = extractTextContent(update.content);
+      if (text) this.callbacks.onEvent({ type: "agent_message_chunk", text });
+    } else if (kind === "agent_thought_chunk") {
+      const text = extractTextContent(update.content);
+      if (text) this.callbacks.onEvent({ type: "agent_thought_chunk", text });
+    } else if (kind === "tool_call") {
+      this.callbacks.onEvent({
+        type: "tool_call",
+        toolCallId: String(update.toolCallId ?? crypto.randomUUID()),
+        title: String(update.title ?? "Tool call"),
+        kind: typeof update.kind === "string" ? update.kind : undefined,
+        status: String(update.status ?? "in_progress"),
+        rawInput: update.rawInput,
+        locations: extractLocations(update.locations),
+      });
+    } else if (kind === "tool_call_update") {
+      this.callbacks.onEvent({
+        type: "tool_call_update",
+        toolCallId: String(update.toolCallId ?? ""),
+        title: typeof update.title === "string" ? update.title : undefined,
+        status: typeof update.status === "string" ? update.status : undefined,
+        rawOutput: update.rawOutput,
+        content: extractTextContent(update.content) || undefined,
+        locations: extractLocations(update.locations),
+      });
+    } else if (kind === "config_option_update") {
+      const next = normalizeConfigOptions(update.configOptions);
+      if (next.length > 0) {
+        this.configOptions = next;
+        this.callbacks.onConfigOptions(next);
+      }
+    }
+  }
+
+  async prompt(payload: PromptPayload): Promise<{ stopReason?: string }> {
+    const blocks: Record<string, unknown>[] = [];
+    if (payload.text) {
+      blocks.push({ type: "text", text: payload.text });
+    }
+    for (const att of payload.attachments ?? []) {
+      if (att.type === "image") {
+        blocks.push({ type: "image", data: att.data, mimeType: att.mimeType });
+      }
+    }
+
+    const res = (await this.request("session/prompt", {
+      sessionId: this.acpSessionId,
+      prompt: blocks,
+    })) as Record<string, unknown> | undefined;
+
+    return { stopReason: typeof res?.stopReason === "string" ? res.stopReason : undefined };
+  }
+
+  async cancel(): Promise<void> {
+    this.sendRaw({
+      jsonrpc: "2.0",
+      method: "session/cancel",
+      params: { sessionId: this.acpSessionId },
+    });
+  }
+
+  async setConfigOption(configId: string, value: string): Promise<ConfigOption[]> {
+    const res = (await this.request("session/set_config_option", {
+      sessionId: this.acpSessionId,
+      configId,
+      value,
+    })) as Record<string, unknown> | undefined;
+    const next = normalizeConfigOptions(res?.configOptions);
+    this.configOptions =
+      next.length > 0
+        ? next
+        : this.configOptions.map((c) => (c.id === configId ? { ...c, currentValue: value } : c));
+    this.callbacks.onConfigOptions(this.configOptions);
+    return this.configOptions;
+  }
+
+  close(): void {
+    this.closed = true;
+    try {
+      this.proc.kill();
+    } catch {
+      // Already exited
+    }
+  }
+}

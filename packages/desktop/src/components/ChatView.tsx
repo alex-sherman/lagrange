@@ -1,0 +1,316 @@
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import type {
+  ConfigOption,
+  PromptAttachment,
+  PromptPayload,
+  SessionEvent,
+  SessionSummary,
+} from "@lagrange/shared";
+import { Markdown } from "./Markdown";
+
+function ConfigDropdown({
+  option,
+  onSelect,
+}: {
+  option: ConfigOption;
+  onSelect: (value: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", onDocClick);
+    return () => window.removeEventListener("mousedown", onDocClick);
+  }, [open]);
+
+  const current = option.options.find((o) => o.value === option.currentValue) ?? option.options[0];
+
+  return (
+    <div className="config-dropdown" ref={wrapRef}>
+      <button
+        type="button"
+        className={`config-trigger${open ? " open" : ""}`}
+        onClick={() => setOpen((o) => !o)}
+        title={option.name}
+      >
+        <span>{current?.name ?? option.currentValue}</span>
+        <span className="config-caret">▾</span>
+      </button>
+
+      {open && (
+        <div className="config-menu">
+          {option.options.map((choice) => {
+            const active = choice.value === option.currentValue;
+            return (
+              <button
+                key={choice.value}
+                type="button"
+                className={`config-menu-item${active ? " active" : ""}`}
+                onClick={() => {
+                  onSelect(choice.value);
+                  setOpen(false);
+                }}
+              >
+                <span>{choice.name}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function AttachmentRow({
+  attachments,
+  onRemove,
+  style,
+}: {
+  attachments: PromptAttachment[];
+  onRemove?: (idx: number) => void;
+  style?: React.CSSProperties;
+}) {
+  if (attachments.length === 0) return null;
+  return (
+    <div className="attachment-row" style={style}>
+      {attachments.map((att, idx) => (
+        <div key={idx} className="attachment-chip">
+          <img src={`data:${att.mimeType};base64,${att.data}`} alt={att.name ?? "img"} />
+          <span>{att.name ?? "image"}</span>
+          {onRemove && (
+            <button type="button" className="icon-btn" onClick={() => onRemove(idx)}>
+              ×
+            </button>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+interface ChatViewProps {
+  session: SessionSummary;
+  events: SessionEvent[];
+  composerRef: React.RefObject<HTMLTextAreaElement | null>;
+  onSendPrompt: (payload: PromptPayload) => Promise<void>;
+  onCancel: () => Promise<void>;
+  onSetConfig: (configId: string, value: string) => Promise<void>;
+  onResolvePermission: (requestId: string, optionId: string) => Promise<void>;
+}
+
+type TimelineItem =
+  | { kind: "user"; key: number; text: string; attachments?: PromptAttachment[] }
+  | { kind: "assistant"; key: number; text: string }
+  | { kind: "error"; key: number; message: string };
+
+function buildTimeline(events: SessionEvent[]): TimelineItem[] {
+  const items: TimelineItem[] = [];
+
+  for (const ev of events) {
+    if (ev.type === "user_message") {
+      items.push({ kind: "user", key: ev.seq, text: ev.text, attachments: ev.attachments });
+    } else if (ev.type === "agent_message_chunk") {
+      const prev = items[items.length - 1];
+      if (prev && prev.kind === "assistant") {
+        prev.text += ev.text;
+      } else {
+        items.push({ kind: "assistant", key: ev.seq, text: ev.text });
+      }
+    } else if (ev.type === "error") {
+      items.push({ kind: "error", key: ev.seq, message: ev.message });
+    }
+  }
+  return items;
+}
+
+export function ChatView({
+  session,
+  events,
+  composerRef,
+  onSendPrompt,
+  onCancel,
+  onSetConfig,
+  onResolvePermission,
+}: ChatViewProps) {
+  const [text, setText] = useState("");
+  const [attachments, setAttachments] = useState<PromptAttachment[]>([]);
+  const streamRef = useRef<HTMLDivElement | null>(null);
+  const timeline = useMemo(() => buildTimeline(events), [events]);
+  const lastSeq = events[events.length - 1]?.seq ?? 0;
+
+  useEffect(() => {
+    const el = streamRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+  }, [session.id, lastSeq]);
+
+  const submit = async () => {
+    if (!text.trim() && attachments.length === 0) return;
+    const payload: PromptPayload = {
+      text: text.trim(),
+      attachments: attachments.length > 0 ? attachments : undefined,
+    };
+    setText("");
+    setAttachments([]);
+    await onSendPrompt(payload);
+  };
+
+  const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    for (const item of items) {
+      if (!item.type.startsWith("image/")) continue;
+      const file = item.getAsFile();
+      if (!file) continue;
+      const reader = new FileReader();
+      reader.onload = () => {
+        const result = String(reader.result ?? "");
+        const comma = result.indexOf(",");
+        if (comma === -1) return;
+        setAttachments((prev) => [
+          ...prev,
+          {
+            type: "image",
+            mimeType: file.type,
+            data: result.slice(comma + 1),
+            name: file.name || "pasted-image.png",
+          },
+        ]);
+      };
+      reader.readAsDataURL(file);
+    }
+  };
+
+  return (
+    <div className="chat-view">
+      {session.pendingApproval && (
+        <div className="approval-banner">
+          <div>
+            <strong>Approval requested:</strong> {session.pendingApproval.title}
+          </div>
+          <div style={{ display: "flex", gap: 6 }}>
+            {session.pendingApproval.options.map((opt) => (
+              <button
+                key={opt.optionId}
+                type="button"
+                className="secondary-btn"
+                onClick={() =>
+                  void onResolvePermission(session.pendingApproval!.requestId, opt.optionId)
+                }
+              >
+                {opt.name}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <div className="chat-stream" ref={streamRef}>
+        {timeline.length === 0 && (
+          <div className="empty-state">
+            <div style={{ color: "var(--text-heading)", fontWeight: 600 }}>{session.title}</div>
+            <div style={{ fontSize: 12.5 }}>
+              Press <span className="kbd">Ctrl+L</span> to prompt, <span className="kbd">Ctrl+G</span>{" "}
+              for multi-repo diffs, or <span className="kbd">Ctrl+K</span> to switch sessions.
+            </div>
+          </div>
+        )}
+
+        {timeline.map((item) => {
+          if (item.kind === "user") {
+            return (
+              <div key={item.key} className="msg-card user">
+                <div style={{ whiteSpace: "pre-wrap" }}>{item.text}</div>
+                {item.attachments && (
+                  <AttachmentRow attachments={item.attachments} style={{ marginTop: 8 }} />
+                )}
+              </div>
+            );
+          }
+
+          if (item.kind === "assistant") {
+            return (
+              <div key={item.key} className="msg-card">
+                <Markdown text={item.text} />
+              </div>
+            );
+          }
+
+          return (
+            <div key={item.key} className="msg-card error">
+              <div>{item.message}</div>
+            </div>
+          );
+        })}
+
+        {session.status === "running" && (
+          <div style={{ color: "var(--green-neon)", fontFamily: "var(--font-mono)", fontSize: 12 }}>
+            ● Agent is working... (<span className="kbd">Ctrl+.</span> to cancel)
+          </div>
+        )}
+      </div>
+
+      <div className="composer-wrap">
+        <div className="composer-inner">
+          <AttachmentRow
+            attachments={attachments}
+            onRemove={(idx) => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
+          />
+
+          <textarea
+            ref={composerRef}
+            className="composer-textarea"
+            placeholder={
+              session.status === "running"
+                ? "Queue a follow-up prompt (Enter to queue, Shift+Enter for newline)..."
+                : "Ask Antigravity... (Enter to send, Shift+Enter for newline, Ctrl+V to paste image)"
+            }
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            onPaste={handlePaste}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey) {
+                e.preventDefault();
+                void submit();
+              }
+            }}
+          />
+
+          <div className="composer-bar">
+            <div className="composer-controls">
+              {session.configOptions
+                .filter((opt) => opt.id !== "mode")
+                .map((opt) => (
+                  <ConfigDropdown
+                    key={opt.id}
+                    option={opt}
+                    onSelect={(val) => void onSetConfig(opt.id, val)}
+                  />
+                ))}
+              {session.queuedCount > 0 && (
+                <span className="pill green">{session.queuedCount} queued</span>
+              )}
+            </div>
+
+            <div style={{ display: "flex", gap: 8 }}>
+              {session.status === "running" && (
+                <button type="button" className="secondary-btn" onClick={() => void onCancel()}>
+                  Stop <span className="kbd">Ctrl+.</span>
+                </button>
+              )}
+              <button type="button" className="primary-btn" onClick={() => void submit()}>
+                {session.status === "running" ? "Queue" : "Send"}
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
