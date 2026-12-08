@@ -13,7 +13,6 @@ interface ReviewViewProps {
   client: LagrangeClient;
   workspace: Workspace;
   activeSessionId: string | null;
-  refreshTick: number;
   compact?: boolean;
 }
 
@@ -88,7 +87,6 @@ export function ReviewView({
   client,
   workspace,
   activeSessionId,
-  refreshTick,
   compact = false,
 }: ReviewViewProps) {
   const platform = usePlatform();
@@ -126,7 +124,7 @@ export function ReviewView({
 
   useEffect(() => {
     void loadRepos();
-  }, [loadRepos, refreshTick]);
+  }, [loadRepos]);
 
   const visibleRepos = useMemo(() => repos.filter((r) => r.isDirty), [repos]);
 

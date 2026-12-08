@@ -89,7 +89,6 @@ function AppInner({ platform }: AppProps) {
   const [modalMode, setModalMode] = useState<ModalMode>(null);
   const [externalSessions, setExternalSessions] = useState<AcpListedSession[]>([]);
   const [loadingExternal, setLoadingExternal] = useState(false);
-  const [gitRefreshTick, setGitRefreshTick] = useState(0);
   const [draftWorkspaceId, setDraftWorkspaceId] = useState<string | null>(null);
   const [draftConfig, setDraftConfig] = useState<Record<string, string>>({});
 
@@ -262,8 +261,6 @@ function AppInner({ platform }: AppProps) {
             setSessions((prev) => prev.filter((s) => s.workspaceId !== msg.workspaceId));
           } else if (msg.type === "workspaces_reordered") {
             setWorkspaces((prev) => sortWorkspacesByIds(prev, msg.workspaceIds));
-          } else if (msg.type === "git_dirty") {
-            setGitRefreshTick((t) => t + 1);
           }
         });
 
@@ -358,14 +355,13 @@ function AppInner({ platform }: AppProps) {
     }
   }, [isMobile, mainMode, activeSessionId, modalMode]);
 
-  // Refresh git review & check for external Antigravity conversation updates on window focus
+  // Check for external Antigravity conversation updates on window focus
   useEffect(() => {
     let lastFocusRefresh = 0;
     const onFocus = () => {
       const now = Date.now();
       if (now - lastFocusRefresh < 2500) return;
       lastFocusRefresh = now;
-      setGitRefreshTick((t) => t + 1);
       if (client && activeSessionId) {
         subscribeWithLastSeq(client, activeSessionId);
       }
@@ -903,7 +899,6 @@ function AppInner({ platform }: AppProps) {
               client={client}
               workspace={activeWorkspace}
               activeSessionId={activeSessionId}
-              refreshTick={gitRefreshTick}
               compact={isCompact}
             />
           )}
