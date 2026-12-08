@@ -447,12 +447,16 @@ button {
   flex: 1;
   display: flex;
   flex-direction: column;
+  min-width: 0;
   min-height: 0;
+  overflow: hidden;
 }
 
 .chat-stream {
   flex: 1;
+  min-width: 0;
   min-height: 0;
+  overflow-x: hidden;
   overflow-y: auto;
   overflow-anchor: none;
   padding: 18px 28px;
@@ -473,6 +477,9 @@ button {
 
 .msg-card {
   flex-shrink: 0;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   background: transparent;
   border: none;
   padding: 2px 4px;
@@ -509,6 +516,13 @@ button {
 }
 
 /* Markdown */
+.md-body {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
 .md-body p {
   margin: 0 0 8px;
 }
@@ -546,7 +560,9 @@ button {
 .md-body table {
   border-collapse: collapse;
   margin: 8px 0;
-  width: 100%;
+  display: block;
+  overflow-x: auto;
+  max-width: 100%;
   font-size: 12.5px;
 }
 
@@ -573,6 +589,7 @@ button {
 }
 
 .md-code-block {
+  max-width: 100%;
   background: var(--bg-canvas);
   border: 1px solid var(--border-hairline);
   border-radius: 8px;
@@ -1369,9 +1386,12 @@ button {
   padding-bottom: max(10px, env(safe-area-inset-bottom));
 }
 
-.app-shell.layout-compact .chat-messages {
-  padding-left: 12px;
-  padding-right: 12px;
+.app-shell.layout-compact .chat-stream {
+  padding: 14px 12px;
+}
+
+.app-shell.layout-compact .msg-card.user {
+  max-width: 88%;
 }
 
 .app-shell.layout-compact .composer-wrap {
@@ -1420,4 +1440,217 @@ button {
   padding: 0 2px;
   user-select: none;
   font-weight: 700;
+}
+
+/* QR Code Pairing */
+.scan-qr-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  padding: 11px 14px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.connect-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.connect-divider::before,
+.connect-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--border-hairline);
+}
+
+.qr-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 14px;
+  border-radius: 10px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-hairline);
+}
+
+.qr-image {
+  width: 204px;
+  height: 204px;
+  border-radius: 8px;
+  display: block;
+}
+
+.qr-caption {
+  font-size: 12px;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+.mobile-info-row.selected {
+  border-color: rgba(12, 206, 97, 0.55);
+  background: rgba(12, 206, 97, 0.08);
+}
+
+.topbar-pair-btn {
+  opacity: 0.85;
+}
+
+.topbar-pair-btn:hover {
+  opacity: 1;
+}
+
+/* All-Diffs Scrollable Review Feed */
+.review-view {
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.review-toolbar {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 14px;
+  background: var(--bg-canvas);
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.review-toolbar-summary {
+  font-size: 12.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.review-toolbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.review-feed {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  padding: 12px 14px 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.review-view.compact .review-feed {
+  padding: 10px 8px 24px;
+  gap: 12px;
+}
+
+.review-repo-group {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.review-repo-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 4px 2px;
+}
+
+.diff-file-card {
+  border: 1px solid var(--border-hairline);
+  border-radius: 10px;
+  background: var(--bg-card);
+  overflow: hidden;
+  min-width: 0;
+}
+
+.diff-file-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  background: var(--bg-card);
+  border-bottom: 1px solid var(--border-hairline);
+  min-width: 0;
+}
+
+.diff-file-card.collapsed .diff-file-card-head {
+  border-bottom: none;
+}
+
+.diff-file-toggle {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  background: transparent;
+  border: none;
+  padding: 4px 2px;
+  text-align: left;
+  font-size: 13px;
+  color: var(--text-heading);
+}
+
+.diff-chevron {
+  flex-shrink: 0;
+  width: 14px;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.diff-file-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.diff-file-card-body {
+  background: var(--bg-main);
+  min-width: 0;
+}
+
+.diff-card-placeholder {
+  padding: 12px 14px;
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.diff-table-scroll {
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.diff-file-card-body .diff-hunk {
+  margin: 0;
+  border: none;
+  border-radius: 0;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.diff-file-card-body .diff-hunk:first-child {
+  border-top: none;
 }

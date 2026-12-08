@@ -616,7 +616,7 @@ function AppInner({ platform }: AppProps) {
     if (!isMobile) {
       list.push({
         id: "mobile-lan-info",
-        label: "Mobile LAN Connection Info",
+        label: "Pair Mobile App (QR / LAN)",
         run: () => setModalMode("mobile-info"),
       });
     } else {
@@ -804,6 +804,24 @@ function AppInner({ platform }: AppProps) {
                 </button>
               )}
             </div>
+          )}
+
+          {!isMobile && client && (
+            <button
+              type="button"
+              className="win-btn topbar-pair-btn"
+              aria-label="Pair Mobile App (QR)"
+              title="Pair Mobile App (QR)"
+              onClick={() => setModalMode("mobile-info")}
+            >
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <rect x="2" y="2" width="4.5" height="4.5" rx="0.6" stroke="currentColor" strokeWidth="1.3" />
+                <rect x="9.5" y="2" width="4.5" height="4.5" rx="0.6" stroke="currentColor" strokeWidth="1.3" />
+                <rect x="2" y="9.5" width="4.5" height="4.5" rx="0.6" stroke="currentColor" strokeWidth="1.3" />
+                <rect x="9.5" y="9.5" width="2" height="2" fill="currentColor" />
+                <rect x="12" y="12" width="2" height="2" fill="currentColor" />
+              </svg>
+            </button>
           )}
 
           {platform.windowControls && (

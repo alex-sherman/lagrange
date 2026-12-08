@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import type { LanInfo } from "@lagrange/shared";
+import QRCode from "qrcode";
 import type { LagrangeClient } from "../api";
-import { usePlatform } from "../platform";
+import { encodePairingPayload, usePlatform } from "../platform";
 
 interface MobileConnectModalProps {
   client: LagrangeClient;
@@ -11,6 +12,8 @@ interface MobileConnectModalProps {
 export function MobileConnectModal({ client, onClose }: MobileConnectModalProps) {
   const platform = usePlatform();
   const [info, setInfo] = useState<LanInfo | null>(null);
+  const [selectedUrl, setSelectedUrl] = useState<string>("");
+  const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
@@ -21,6 +24,7 @@ export function MobileConnectModal({ client, onClose }: MobileConnectModalProps)
         const res = await client.getLanInfo();
         if (!cancelled) {
           setInfo(res);
+          setSelectedUrl(res.urls[0] ?? "");
         }
       } catch (err) {
         if (!cancelled) {
@@ -33,6 +37,37 @@ export function MobileConnectModal({ client, onClose }: MobileConnectModalProps)
     };
   }, [client]);
 
+  useEffect(() => {
+    if (!info || !selectedUrl) {
+      setQrDataUrl(null);
+      return;
+    }
+    let cancelled = false;
+    const payload = encodePairingPayload({ baseUrl: selectedUrl, token: info.token });
+    void QRCode.toDataURL(payload, {
+      width: 220,
+      margin: 2,
+      errorCorrectionLevel: "M",
+      color: {
+        dark: "#161819",
+        light: "#f1f3f5",
+      },
+    })
+      .then((url) => {
+        if (!cancelled) {
+          setQrDataUrl(url);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setQrDataUrl(null);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [info, selectedUrl]);
+
   const copy = async (key: string, value: string) => {
     await platform.copyText(value);
     setCopiedKey(key);
@@ -43,7 +78,7 @@ export function MobileConnectModal({ client, onClose }: MobileConnectModalProps)
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal-panel mobile-info-modal" onClick={(e) => e.stopPropagation()}>
         <div className="mobile-info-head">
-          <div className="mobile-info-title">Mobile LAN Connection Info</div>
+          <div className="mobile-info-title">Pair Mobile App (LAN)</div>
           <button type="button" className="icon-btn" onClick={onClose} aria-label="Close">
             ×
           </button>
@@ -51,7 +86,9 @@ export function MobileConnectModal({ client, onClose }: MobileConnectModalProps)
 
         <div className="mobile-info-body">
           {error && <div className="connect-error">{error}</div>}
-          {!info && !error && <div style={{ color: "var(--text-muted)" }}>Loading daemon network info...</div>}
+          {!info && !error && (
+            <div style={{ color: "var(--text-muted)" }}>Loading daemon network info...</div>
+          )}
 
           {info && (
             <>
@@ -64,22 +101,53 @@ export function MobileConnectModal({ client, onClose }: MobileConnectModalProps)
                 </div>
               )}
 
+              {qrDataUrl && (
+                <div className="qr-box">
+                  <img
+                    src={qrDataUrl}
+                    alt="Lagrange mobile pairing QR code"
+                    className="qr-image"
+                  />
+                  <div className="qr-caption">
+                    Scan with the Lagrange mobile app on the same Wi-Fi
+                  </div>
+                </div>
+              )}
+
               <div className="mobile-info-section">
                 <div className="mobile-info-label">
-                  {info.lanEnabled ? "LAN URLs" : "Current Bind URL"}
+                  {info.lanEnabled ? "LAN URLs (click to select for QR)" : "Current Bind URL"}
                 </div>
-                {info.urls.map((url) => (
-                  <div key={url} className="mobile-info-row">
-                    <code>{url}</code>
-                    <button
-                      type="button"
-                      className="secondary-btn"
-                      onClick={() => void copy(url, url)}
+                {info.urls.map((url) => {
+                  const isSelected = url === selectedUrl;
+                  return (
+                    <div
+                      key={url}
+                      className={`mobile-info-row${isSelected ? " selected" : ""}`}
+                      onClick={() => setSelectedUrl(url)}
+                      role="button"
+                      tabIndex={0}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          setSelectedUrl(url);
+                        }
+                      }}
                     >
-                      {copiedKey === url ? "Copied" : "Copy"}
-                    </button>
-                  </div>
-                ))}
+                      <code>{url}</code>
+                      <button
+                        type="button"
+                        className="secondary-btn"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void copy(url, url);
+                        }}
+                      >
+                        {copiedKey === url ? "Copied" : "Copy"}
+                      </button>
+                    </div>
+                  );
+                })}
               </div>
 
               <div className="mobile-info-section">

@@ -21,6 +21,7 @@ export interface PlatformAdapter {
   openFolder?: (absPath: string) => Promise<boolean>;
   openInEditor?: (absPath: string, line?: number) => Promise<boolean>;
   copyText: (text: string) => Promise<boolean>;
+  scanPairingQr?: () => Promise<string | null>;
   windowControls?: WindowControls;
 }
 
@@ -53,4 +54,63 @@ export function daemonInfoToConnection(info: { host: string; port: number; token
     baseUrl: `http://${host}:${info.port}`,
     token: info.token,
   };
+}
+
+export function encodePairingPayload(conn: DaemonConnection): string {
+  const baseUrl = normalizeBaseUrl(conn.baseUrl);
+  const token = conn.token.trim();
+  const params = new URLSearchParams({ u: baseUrl, t: token });
+  return `lagrange://pair?${params.toString()}`;
+}
+
+export function parsePairingPayload(raw: string): DaemonConnection | null {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return null;
+  }
+
+  // 1. lagrange://pair?u=<baseUrl>&t=<token>
+  if (/^lagrange:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      const u = parsed.searchParams.get("u") ?? parsed.searchParams.get("url") ?? "";
+      const t = parsed.searchParams.get("t") ?? parsed.searchParams.get("token") ?? "";
+      const baseUrl = normalizeBaseUrl(u);
+      const token = t.trim();
+      if (baseUrl && token) {
+        return { baseUrl, token };
+      }
+    } catch {
+      return null;
+    }
+  }
+
+  // 2. JSON payload { baseUrl/url, token }
+  if (trimmed.startsWith("{")) {
+    try {
+      const obj = JSON.parse(trimmed) as { baseUrl?: string; url?: string; token?: string };
+      const baseUrl = normalizeBaseUrl(obj.baseUrl ?? obj.url ?? "");
+      const token = (obj.token ?? "").trim();
+      if (baseUrl && token) {
+        return { baseUrl, token };
+      }
+    } catch {
+      return null;
+    }
+  }
+
+  // 3. Direct http(s)://host:port?token=...
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      const token = (parsed.searchParams.get("token") ?? parsed.searchParams.get("t") ?? "").trim();
+      if (token) {
+        return { baseUrl: `${parsed.protocol}//${parsed.host}`, token };
+      }
+    } catch {
+      return null;
+    }
+  }
+
+  return null;
 }

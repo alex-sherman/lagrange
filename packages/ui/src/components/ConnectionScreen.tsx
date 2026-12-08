@@ -1,5 +1,10 @@
-import { useState } from "react";
-import { normalizeBaseUrl, type DaemonConnection } from "../platform";
+import { useCallback, useState } from "react";
+import {
+  normalizeBaseUrl,
+  parsePairingPayload,
+  usePlatform,
+  type DaemonConnection,
+} from "../platform";
 
 interface ConnectionScreenProps {
   initialConnection?: DaemonConnection | null;
@@ -16,49 +21,85 @@ export function ConnectionScreen({
   onConnected,
   onCancel,
 }: ConnectionScreenProps) {
+  const platform = usePlatform();
   const [urlInput, setUrlInput] = useState(
     initialConnection?.baseUrl.replace(/^http:\/\//i, "") ?? "",
   );
   const [tokenInput, setTokenInput] = useState(initialConnection?.token ?? "");
   const [testing, setTesting] = useState(false);
+  const [scanning, setScanning] = useState(false);
   const [error, setError] = useState<string | null>(initialError ?? null);
+
+  const testAndConnect = useCallback(
+    async (rawUrl: string, rawToken: string) => {
+      const baseUrl = normalizeBaseUrl(rawUrl);
+      const token = rawToken.trim();
+      if (!baseUrl) {
+        setError("Enter your desktop's LAN IP and port (e.g. 192.168.1.42:4555).");
+        return;
+      }
+      if (!token) {
+        setError("Enter the daemon bearer token.");
+        return;
+      }
+
+      setTesting(true);
+      setError(null);
+      try {
+        const res = await fetch(`${baseUrl}/workspaces`, {
+          headers: { Authorization: `Bearer ${token}` },
+          signal: AbortSignal.timeout(6000),
+        });
+        if (res.status === 401) {
+          setError("Unauthorized — double-check the bearer token.");
+          return;
+        }
+        if (!res.ok) {
+          setError(`Daemon responded with HTTP ${res.status}.`);
+          return;
+        }
+        onConnected({ baseUrl, token });
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : String(err);
+        setError(
+          `Could not reach ${baseUrl}. Make sure the daemon is running with LAN enabled (bun run daemon:lan) and your phone is on the same Wi-Fi. (${detail})`,
+        );
+      } finally {
+        setTesting(false);
+      }
+    },
+    [onConnected],
+  );
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const baseUrl = normalizeBaseUrl(urlInput);
-    const token = tokenInput.trim();
-    if (!baseUrl) {
-      setError("Enter your desktop's LAN IP and port (e.g. 192.168.1.42:4555).");
-      return;
-    }
-    if (!token) {
-      setError("Enter the daemon bearer token.");
-      return;
-    }
+    await testAndConnect(urlInput, tokenInput);
+  };
 
-    setTesting(true);
+  const handleScanQr = async () => {
+    if (!platform.scanPairingQr || scanning || testing) {
+      return;
+    }
+    setScanning(true);
     setError(null);
     try {
-      const res = await fetch(`${baseUrl}/workspaces`, {
-        headers: { Authorization: `Bearer ${token}` },
-        signal: AbortSignal.timeout(6000),
-      });
-      if (res.status === 401) {
-        setError("Unauthorized — double-check the bearer token.");
+      const raw = await platform.scanPairingQr();
+      if (!raw) {
         return;
       }
-      if (!res.ok) {
-        setError(`Daemon responded with HTTP ${res.status}.`);
+      const parsed = parsePairingPayload(raw);
+      if (!parsed) {
+        setError("Scanned QR code is not a valid Lagrange pairing code.");
         return;
       }
-      onConnected({ baseUrl, token });
+      setUrlInput(parsed.baseUrl.replace(/^http:\/\//i, ""));
+      setTokenInput(parsed.token);
+      await testAndConnect(parsed.baseUrl, parsed.token);
     } catch (err) {
       const detail = err instanceof Error ? err.message : String(err);
-      setError(
-        `Could not reach ${baseUrl}. Make sure the daemon is running with LAN enabled (bun run daemon:lan) and your phone is on the same Wi-Fi. (${detail})`,
-      );
+      setError(`QR scan failed: ${detail}`);
     } finally {
-      setTesting(false);
+      setScanning(false);
     }
   };
 
@@ -69,6 +110,35 @@ export function ConnectionScreen({
           <span className="brand-badge">Lagrange</span>
           <span className="connect-subtitle">Connect to Desktop Daemon (LAN)</span>
         </div>
+
+        {platform.scanPairingQr && (
+          <>
+            <button
+              type="button"
+              className="primary-btn scan-qr-btn"
+              onClick={() => void handleScanQr()}
+              disabled={testing || scanning}
+            >
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path
+                  d="M2 5.5V3a1 1 0 0 1 1-1h2.5M10.5 2H13a1 1 0 0 1 1 1v2.5M14 10.5V13a1 1 0 0 1-1 1h-2.5M5.5 14H3a1 1 0 0 1-1-1v-2.5"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                />
+                <rect x="4.75" y="4.75" width="2.5" height="2.5" rx="0.4" fill="currentColor" />
+                <rect x="8.75" y="4.75" width="2.5" height="2.5" rx="0.4" fill="currentColor" />
+                <rect x="4.75" y="8.75" width="2.5" height="2.5" rx="0.4" fill="currentColor" />
+                <rect x="9.5" y="9.5" width="1.75" height="1.75" rx="0.3" fill="currentColor" />
+              </svg>
+              <span>{scanning ? "Opening Camera..." : "Scan Desktop QR Code"}</span>
+            </button>
+
+            <div className="connect-divider">
+              <span>or enter manually</span>
+            </div>
+          </>
+        )}
 
         <form className="connect-form" onSubmit={(e) => void handleSubmit(e)}>
           <label className="connect-field">
@@ -102,11 +172,16 @@ export function ConnectionScreen({
 
           <div className="connect-actions">
             {canCancel && onCancel && (
-              <button type="button" className="secondary-btn" onClick={onCancel} disabled={testing}>
+              <button
+                type="button"
+                className="secondary-btn"
+                onClick={onCancel}
+                disabled={testing || scanning}
+              >
                 Cancel
               </button>
             )}
-            <button type="submit" className="primary-btn" disabled={testing}>
+            <button type="submit" className="primary-btn" disabled={testing || scanning}>
               {testing ? "Connecting..." : "Connect"}
             </button>
           </div>
@@ -114,8 +189,8 @@ export function ConnectionScreen({
 
         <div className="connect-hint">
           On your desktop, run <code>bun run daemon:lan</code> and open{" "}
-          <strong>Mobile LAN Connection Info</strong> from the command palette (
-          <span className="kbd">Ctrl+Shift+P</span>) to view your IP and token.
+          <strong>Pair Mobile App (LAN)</strong> from the top bar or command palette (
+          <span className="kbd">Ctrl+Shift+P</span>).
         </div>
       </div>
     </div>

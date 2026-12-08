@@ -1,3 +1,7 @@
+import {
+  CapacitorBarcodeScanner,
+  CapacitorBarcodeScannerTypeHint,
+} from "@capacitor/barcode-scanner";
 import { createRoot } from "react-dom/client";
 import { App, type DaemonConnection, type PlatformAdapter } from "@lagrange/ui";
 
@@ -34,6 +38,22 @@ const mobilePlatform: PlatformAdapter = {
       return true;
     } catch {
       return false;
+    }
+  },
+  async scanPairingQr() {
+    try {
+      const result = await CapacitorBarcodeScanner.scanBarcode({
+        hint: CapacitorBarcodeScannerTypeHint.QR_CODE,
+        scanInstructions: "Point camera at the Lagrange desktop QR code",
+      });
+      return result.ScanResult || null;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      // Treat user cancellation as a normal no-op.
+      if (/cancel/i.test(msg)) {
+        return null;
+      }
+      throw err;
     }
   },
 };
