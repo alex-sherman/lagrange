@@ -130,6 +130,14 @@ export interface GitRepoSummary {
   files: GitFileEntry[];
 }
 
+export interface WorkspaceWorktree {
+  path: string;
+  name: string;
+  branch: string;
+  isMain: boolean;
+  vcs: VcsKind;
+}
+
 export type DiffLineKind = "context" | "add" | "del" | "empty";
 
 export interface SideBySideCell {

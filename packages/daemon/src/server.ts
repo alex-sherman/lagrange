@@ -21,9 +21,15 @@ import {
   saveConfigPatch,
   writeDaemonInfo,
 } from "./config";
-import { getGitFileDiff, getWorkspaceGitRepos } from "./git";
+import {
+  createWorkspaceWorktree,
+  getGitFileDiff,
+  getWorkspaceGitRepos,
+  listWorkspaceWorktrees,
+} from "./git";
 import { SessionManager } from "./session-manager";
 import { Store } from "./store";
+import { generateTitleForPrompt, toWorktreeSlug } from "./title-generator";
 
 interface WsClientData {
   subscriptions: Set<string>;
@@ -224,6 +230,21 @@ export function startDaemonServer(options: {
           }
         }
 
+        // /workspaces/:id/worktrees
+        if (
+          parts[0] === "workspaces" &&
+          parts[2] === "worktrees" &&
+          parts.length === 3 &&
+          req.method === "GET"
+        ) {
+          const workspace = store.getWorkspace(parts[1]!);
+          if (!workspace) {
+            return json({ error: "Workspace not found" }, 404);
+          }
+          const worktrees = await listWorkspaceWorktrees(workspace.path);
+          return json({ worktrees });
+        }
+
         // /workspaces/:id/git/repos
         if (parts[0] === "workspaces" && parts[2] === "git" && parts[3] === "repos" && req.method === "GET") {
           const workspace = store.getWorkspace(parts[1]!);
@@ -301,17 +322,59 @@ export function startDaemonServer(options: {
               workspaceId?: string | null;
               title?: string;
               initialConfig?: Record<string, string>;
+              cwd?: string | null;
+              createWorktree?: boolean;
+              promptText?: string;
             };
             let targetWorkspaceId = body.workspaceId ?? null;
+            let targetWorkspace: Workspace | null = null;
             if (!targetWorkspaceId) {
-              const generalWs = store.upsertWorkspace(os.homedir(), "General");
-              broadcast({ type: "workspace_updated", workspace: generalWs });
-              targetWorkspaceId = generalWs.id;
-            } else if (!store.getWorkspace(targetWorkspaceId)) {
-              return json({ error: "Workspace not found" }, 404);
+              targetWorkspace = store.upsertWorkspace(os.homedir(), "General");
+              broadcast({ type: "workspace_updated", workspace: targetWorkspace });
+              targetWorkspaceId = targetWorkspace.id;
+            } else {
+              targetWorkspace = store.getWorkspace(targetWorkspaceId);
+              if (!targetWorkspace) {
+                return json({ error: "Workspace not found" }, 404);
+              }
             }
-            const session = sessions.createSession(targetWorkspaceId, body.title, body.initialConfig);
-            return json({ session }, 201);
+
+            let sessionTitle = body.title;
+            let sessionCwd = body.cwd ?? null;
+            let createdWorktree = null;
+
+            if (body.createWorktree && targetWorkspace) {
+              const promptText = body.promptText?.trim() ?? "";
+              const generated = promptText
+                ? await generateTitleForPrompt({
+                    agyPath: options.config.agyPath,
+                    promptText,
+                    mock: options.config.mock,
+                  })
+                : null;
+              const fallbackLine = promptText.split(/\r?\n/)[0]?.trim() ?? "";
+              const fallbackTitle =
+                fallbackLine.length > 52
+                  ? `${fallbackLine.slice(0, 49)}...`
+                  : fallbackLine || undefined;
+              const slug = generated?.slug ?? toWorktreeSlug(fallbackLine || "worktree");
+              createdWorktree = await createWorkspaceWorktree(targetWorkspace.path, slug);
+              sessionCwd = createdWorktree.path;
+              if (!sessionTitle && (generated?.title || fallbackTitle)) {
+                sessionTitle = generated?.title ?? fallbackTitle;
+              }
+            }
+
+            const session = sessions.createSession(
+              targetWorkspaceId,
+              sessionTitle,
+              body.initialConfig,
+              sessionCwd,
+            );
+            return json(
+              createdWorktree ? { session, worktree: createdWorktree } : { session },
+              201,
+            );
           }
         }
 

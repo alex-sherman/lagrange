@@ -9,6 +9,7 @@ import type {
   SessionEventsPage,
   SessionSummary,
   Workspace,
+  WorkspaceWorktree,
   WsClientMessage,
   WsServerMessage,
 } from "@lagrange/shared";
@@ -164,6 +165,13 @@ export class LagrangeClient {
     return res.workspaces;
   }
 
+  async listWorktrees(workspaceId: string): Promise<WorkspaceWorktree[]> {
+    const res = await this.request<{ worktrees: WorkspaceWorktree[] }>(
+      `/workspaces/${workspaceId}/worktrees`,
+    );
+    return res.worktrees;
+  }
+
   async listSessions(): Promise<SessionSummary[]> {
     const res = await this.request<{ sessions: SessionSummary[] }>("/sessions");
     return res.sessions;
@@ -173,10 +181,19 @@ export class LagrangeClient {
     workspaceId: string | null,
     title?: string,
     initialConfig?: Record<string, string>,
+    options?: { cwd?: string | null; createWorktree?: boolean; promptText?: string },
   ): Promise<SessionSummary> {
     const res = await this.request<{ session: SessionSummary }>("/sessions", {
       method: "POST",
-      body: JSON.stringify({ workspaceId, title, initialConfig }),
+      signal: options?.createWorktree ? AbortSignal.timeout(35_000) : undefined,
+      body: JSON.stringify({
+        workspaceId,
+        title,
+        initialConfig,
+        cwd: options?.cwd,
+        createWorktree: options?.createWorktree,
+        promptText: options?.promptText,
+      }),
     });
     return res.session;
   }

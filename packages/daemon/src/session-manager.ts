@@ -100,8 +100,9 @@ export class SessionManager {
     workspaceId: string,
     title?: string,
     initialConfig?: Record<string, string>,
+    cwd?: string | null,
   ): SessionSummary {
-    const created = this.store.createSession(workspaceId, title);
+    const created = this.store.createSession(workspaceId, title, cwd);
     if (initialConfig && Object.keys(initialConfig).length > 0) {
       this.getLive(created.id).pendingConfig = { ...initialConfig };
     }

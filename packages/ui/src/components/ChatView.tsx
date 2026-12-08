@@ -6,6 +6,7 @@ import type {
   SessionEvent,
   SessionSummary,
   Workspace,
+  WorkspaceWorktree,
 } from "@lagrange/shared";
 import { Markdown } from "./Markdown";
 
@@ -188,6 +189,111 @@ function ProjectDropdown({
   );
 }
 
+export type DraftWorktreeSelection =
+  | { mode: "main" }
+  | { mode: "new" }
+  | { mode: "existing"; path: string; label: string };
+
+export interface WorktreePickerProps {
+  worktrees: WorkspaceWorktree[];
+  selection: DraftWorktreeSelection;
+  onSelect: (next: DraftWorktreeSelection) => void;
+}
+
+function WorktreeDropdown({ worktrees, selection, onSelect }: WorktreePickerProps) {
+  const [open, setOpen] = useState(false);
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    const onDocClick = (e: MouseEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", onDocClick);
+    return () => window.removeEventListener("mousedown", onDocClick);
+  }, [open]);
+
+  const mainWt = worktrees.find((w) => w.isMain) ?? worktrees[0] ?? null;
+  const extraWorktrees = worktrees.filter((w) => !w.isMain);
+
+  const label =
+    selection.mode === "new"
+      ? "New worktree"
+      : selection.mode === "existing"
+        ? selection.label
+        : "Main tree";
+
+  const title =
+    selection.mode === "new"
+      ? "Create a new worktree named from your first prompt"
+      : selection.mode === "existing"
+        ? selection.path
+        : mainWt?.path ?? "Main repository tree";
+
+  return (
+    <div className="config-dropdown" ref={wrapRef}>
+      <button
+        type="button"
+        className={`config-trigger${open ? " open" : ""}`}
+        onClick={() => setOpen((o) => !o)}
+        title={title}
+      >
+        <span>{label}</span>
+        <span className="config-caret">▾</span>
+      </button>
+
+      {open && (
+        <div className="config-menu">
+          <button
+            type="button"
+            className={`config-menu-item${selection.mode === "main" ? " active" : ""}`}
+            title={mainWt?.path}
+            onClick={() => {
+              onSelect({ mode: "main" });
+              setOpen(false);
+            }}
+          >
+            <span>Main tree</span>
+          </button>
+          <button
+            type="button"
+            className={`config-menu-item${selection.mode === "new" ? " active" : ""}`}
+            title="Create a new worktree named from your first prompt"
+            onClick={() => {
+              onSelect({ mode: "new" });
+              setOpen(false);
+            }}
+          >
+            <span>+ New worktree</span>
+          </button>
+          {extraWorktrees.length > 0 && <div className="context-menu-sep" />}
+          {extraWorktrees.map((wt) => {
+            const active = selection.mode === "existing" && selection.path === wt.path;
+            return (
+              <button
+                key={wt.path}
+                type="button"
+                className={`config-menu-item${active ? " active" : ""}`}
+                title={wt.path}
+                onClick={() => {
+                  onSelect({ mode: "existing", path: wt.path, label: wt.name });
+                  setOpen(false);
+                }}
+              >
+                <span>{wt.name}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
 interface ChatViewProps {
   hidden?: boolean;
   session: SessionSummary;
@@ -197,6 +303,7 @@ interface ChatViewProps {
   composerRef: React.RefObject<HTMLTextAreaElement | null>;
   scrollKeysEnabled?: boolean;
   projectPicker?: ProjectPickerProps;
+  worktreePicker?: WorktreePickerProps;
   onLoadOlder?: () => Promise<void>;
   onSendPrompt: (payload: PromptPayload) => Promise<void>;
   onCancel: () => Promise<void>;
@@ -250,6 +357,7 @@ export function ChatView({
   composerRef,
   scrollKeysEnabled = true,
   projectPicker,
+  worktreePicker,
   onLoadOlder,
   onSendPrompt,
   onCancel,
@@ -544,6 +652,7 @@ export function ChatView({
             <div className="composer-bar">
               <div className="composer-controls">
                 {projectPicker && <ProjectDropdown {...projectPicker} />}
+                {worktreePicker && <WorktreeDropdown {...worktreePicker} />}
                 {session.configOptions
                   .filter((opt) => opt.id !== "mode")
                   .map((opt) => (
@@ -564,8 +673,17 @@ export function ChatView({
                     Stop <span className="kbd">Ctrl+.</span>
                   </button>
                 )}
-                <button type="button" className="primary-btn" onClick={() => void submit()}>
-                  {session.status === "running" ? "Queue" : "Send"}
+                <button
+                  type="button"
+                  className="primary-btn"
+                  disabled={sending}
+                  onClick={() => void submit()}
+                >
+                  {sending && worktreePicker?.selection.mode === "new"
+                    ? "Creating..."
+                    : session.status === "running"
+                      ? "Queue"
+                      : "Send"}
                 </button>
               </div>
             </div>

@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { existsSync, readdirSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -10,6 +10,7 @@ import {
   type GitFileSection,
   type GitRepoSummary,
   type VcsKind,
+  type WorkspaceWorktree,
 } from "@lagrange/shared";
 
 const SKIP_DIRS = new Set([
@@ -493,4 +494,149 @@ export async function getGitFileDiff(
   const res = await runGit(absRepo, args);
   const parsed = parseUnifiedDiffToSideBySide(res.stdout);
   return { ...base, ...parsed };
+}
+
+export function parseGitWorktreePorcelain(
+  raw: string,
+  mainRootPath: string,
+): WorkspaceWorktree[] {
+  const mainKey = normKey(mainRootPath);
+  const blocks = raw.replace(/\r\n/g, "\n").split(/\n\n+/);
+  const out: WorkspaceWorktree[] = [];
+
+  for (const block of blocks) {
+    const lines = block
+      .split("\n")
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (lines.length === 0) {
+      continue;
+    }
+
+    let wtPath = "";
+    let branch = "";
+    let bare = false;
+    for (const line of lines) {
+      if (line.startsWith("worktree ")) {
+        wtPath = path.resolve(line.slice("worktree ".length).trim());
+      } else if (line.startsWith("branch ")) {
+        branch = line.slice("branch ".length).trim().replace(/^refs\/heads\//, "");
+      } else if (line === "bare") {
+        bare = true;
+      }
+    }
+
+    if (!wtPath || bare || !existsSync(wtPath)) {
+      continue;
+    }
+
+    const isMain = normKey(wtPath) === mainKey || out.length === 0;
+    const vcs: VcsKind = existsSync(path.join(wtPath, ".jj")) ? "jj" : "git";
+    const name = isMain ? path.basename(wtPath) : branch || path.basename(wtPath);
+    out.push({
+      path: wtPath,
+      name,
+      branch: branch || (vcs === "jj" ? "@" : "HEAD"),
+      isMain,
+      vcs,
+    });
+  }
+
+  return out;
+}
+
+export async function listWorkspaceWorktrees(workspacePath: string): Promise<WorkspaceWorktree[]> {
+  const root = path.resolve(workspacePath);
+  if (!existsSync(root) || normKey(root) === normKey(os.homedir())) {
+    return [];
+  }
+
+  const hasGit = existsSync(path.join(root, ".git"));
+  const hasJj = existsSync(path.join(root, ".jj"));
+  if (!hasGit && !hasJj) {
+    return [];
+  }
+
+  if (hasGit) {
+    const res = await runGit(root, ["worktree", "list", "--porcelain"]);
+    if (res.code === 0 && res.stdout.trim()) {
+      return parseGitWorktreePorcelain(res.stdout, root);
+    }
+  }
+
+  return [
+    {
+      path: root,
+      name: path.basename(root),
+      branch: hasJj ? "@" : "HEAD",
+      isMain: true,
+      vcs: hasJj ? "jj" : "git",
+    },
+  ];
+}
+
+export async function createWorkspaceWorktree(
+  workspacePath: string,
+  slug: string,
+  worktreeBaseDir = path.join(os.homedir(), ".gemini", "antigravity", "worktrees"),
+): Promise<WorkspaceWorktree> {
+  const root = path.resolve(workspacePath);
+  const hasGit = existsSync(path.join(root, ".git"));
+  const hasJj = existsSync(path.join(root, ".jj"));
+  if (!hasGit && !hasJj) {
+    throw new Error(`Workspace is not a git or jj repository: ${root}`);
+  }
+
+  const projectName = path.basename(root) || "workspace";
+  const parentDir = path.join(worktreeBaseDir, projectName);
+  mkdirSync(parentDir, { recursive: true });
+
+  const baseSlug = slug.replace(/[^a-zA-Z0-9._-]+/g, "_").replace(/^_+|_+$/g, "") || "worktree";
+  let candidateName = baseSlug;
+  let targetDir = path.join(parentDir, candidateName);
+
+  for (let suffix = 2; suffix < 100; suffix++) {
+    const dirExists = existsSync(targetDir);
+    let branchExists = false;
+    if (hasGit) {
+      const refCheck = await runGit(root, [
+        "show-ref",
+        "--verify",
+        "--quiet",
+        `refs/heads/${candidateName}`,
+      ]);
+      branchExists = refCheck.code === 0;
+    }
+    if (!dirExists && !branchExists) {
+      break;
+    }
+    candidateName = `${baseSlug}_${suffix}`;
+    targetDir = path.join(parentDir, candidateName);
+  }
+
+  if (hasGit) {
+    const res = await runGit(root, ["worktree", "add", "-b", candidateName, targetDir, "HEAD"]);
+    if (res.code !== 0) {
+      throw new Error(`git worktree add failed: ${res.stderr.trim() || res.stdout.trim()}`);
+    }
+    return {
+      path: path.resolve(targetDir),
+      name: candidateName,
+      branch: candidateName,
+      isMain: false,
+      vcs: "git",
+    };
+  }
+
+  const res = await runJj(root, ["workspace", "add", "--name", candidateName, targetDir]);
+  if (res.code !== 0) {
+    throw new Error(`jj workspace add failed: ${res.stderr.trim() || res.stdout.trim()}`);
+  }
+  return {
+    path: path.resolve(targetDir),
+    name: candidateName,
+    branch: candidateName,
+    isMain: false,
+    vcs: "jj",
+  };
 }

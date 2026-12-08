@@ -2,10 +2,12 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import {
+  createWorkspaceWorktree,
   discoverGitRepos,
   formatJjFileset,
   getGitFileDiff,
   getWorkspaceGitRepos,
+  listWorkspaceWorktrees,
   parseJjSummary,
 } from "../src/git";
 
@@ -316,5 +318,23 @@ describe("git worktree discovery & diffs", () => {
 
     const mainRepos = await getWorkspaceGitRepos(mainRepo, [], 3);
     expect(mainRepos[0]?.isDirty).toBe(false);
+  });
+
+  test("lists worktrees and creates deduplicated worktrees under a custom base dir", async () => {
+    const listed = await listWorkspaceWorktrees(mainRepo);
+    expect(listed.length).toBeGreaterThanOrEqual(2);
+    expect(listed.some((w) => w.isMain)).toBe(true);
+    expect(listed.some((w) => !w.isMain && w.branch === "feature-wt")).toBe(true);
+
+    const customBase = path.join(wtRoot, "created-worktrees");
+    const wt1 = await createWorkspaceWorktree(mainRepo, "add_dark_mode", customBase);
+    expect(wt1.isMain).toBe(false);
+    expect(wt1.branch).toBe("add_dark_mode");
+    expect(wt1.path).toBe(path.resolve(customBase, "main-repo", "add_dark_mode"));
+
+    // Creating with the same slug should auto-deduplicate to _2
+    const wt2 = await createWorkspaceWorktree(mainRepo, "add_dark_mode", customBase);
+    expect(wt2.branch).toBe("add_dark_mode_2");
+    expect(wt2.path).toBe(path.resolve(customBase, "main-repo", "add_dark_mode_2"));
   });
 });

@@ -5,9 +5,10 @@ import type {
   SessionEvent,
   SessionSummary,
   Workspace,
+  WorkspaceWorktree,
 } from "@lagrange/shared";
 import { LagrangeClient } from "./api";
-import { ChatView } from "./components/ChatView";
+import { ChatView, type DraftWorktreeSelection } from "./components/ChatView";
 import { ConnectionScreen } from "./components/ConnectionScreen";
 import { MobileConnectModal } from "./components/MobileConnectModal";
 import { QuickSwitcher, type PaletteCommand } from "./components/QuickSwitcher";
@@ -91,6 +92,8 @@ function AppInner({ platform }: AppProps) {
   const [loadingExternal, setLoadingExternal] = useState(false);
   const [draftWorkspaceId, setDraftWorkspaceId] = useState<string | null>(null);
   const [draftConfig, setDraftConfig] = useState<Record<string, string>>({});
+  const [draftWorktrees, setDraftWorktrees] = useState<WorkspaceWorktree[]>([]);
+  const [draftWorktree, setDraftWorktree] = useState<DraftWorktreeSelection>({ mode: "main" });
 
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const pendingEventsRef = useRef<SessionEvent[]>([]);
@@ -338,6 +341,31 @@ function AppInner({ platform }: AppProps) {
     [client],
   );
 
+  // Load available worktrees whenever a project is selected in draft new-session mode
+  useEffect(() => {
+    setDraftWorktree({ mode: "main" });
+    if (!client || activeSessionId !== null || !draftWorkspaceId) {
+      setDraftWorktrees([]);
+      return;
+    }
+    let cancelled = false;
+    void client
+      .listWorktrees(draftWorkspaceId)
+      .then((list) => {
+        if (!cancelled) {
+          setDraftWorktrees(list);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setDraftWorktrees([]);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [client, activeSessionId, draftWorkspaceId]);
+
   // Subscribe to active session's event stream & mark read (unsubscribe on switch)
   useEffect(() => {
     if (!client || !activeSessionId) return;
@@ -424,7 +452,19 @@ function AppInner({ platform }: AppProps) {
       for (const opt of draftConfigOptions) {
         initialConfig[opt.id] = opt.currentValue;
       }
-      const created = await client.createSession(draftWorkspaceId, undefined, initialConfig);
+      const createOpts =
+        draftWorkspaceId && draftWorktree.mode === "new"
+          ? { createWorktree: true, promptText: payload.text }
+          : draftWorkspaceId && draftWorktree.mode === "existing"
+            ? { cwd: draftWorktree.path }
+            : undefined;
+      const created = await client.createSession(
+        draftWorkspaceId,
+        undefined,
+        initialConfig,
+        createOpts,
+      );
+      setDraftWorktree({ mode: "main" });
       setSessions((prev) => {
         const exists = prev.some((s) => s.id === created.id);
         const next = exists ? prev.map((s) => (s.id === created.id ? created : s)) : [created, ...prev];
@@ -434,7 +474,7 @@ function AppInner({ platform }: AppProps) {
       setActiveSessionId(created.id);
       await client.sendPrompt(created.id, payload);
     },
-    [client, draftWorkspaceId, draftConfigOptions],
+    [client, draftWorkspaceId, draftConfigOptions, draftWorktree],
   );
 
   const handleSelectSession = useCallback(
@@ -941,6 +981,15 @@ function AppInner({ platform }: AppProps) {
                 onSelectWorkspace: setDraftWorkspaceId,
                 onPickNewProject: handlePickNewDraftProject,
               }}
+              worktreePicker={
+                draftWorkspaceId && draftWorktrees.length > 0
+                  ? {
+                      worktrees: draftWorktrees,
+                      selection: draftWorktree,
+                      onSelect: setDraftWorktree,
+                    }
+                  : undefined
+              }
               onSendPrompt={handleSendDraftPrompt}
               onCancel={async () => {}}
               onSetConfig={async (configId, value) => {

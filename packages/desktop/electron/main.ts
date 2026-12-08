@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { DaemonInfo } from "@lagrange/shared";
@@ -43,13 +43,17 @@ async function ensureDaemon(): Promise<DaemonInfo> {
   const args = ["run", daemonEntry];
   if (process.env.LAGRANGE_MOCK === "1") args.push("--mock");
 
+  const dataDir = getDataDir();
+  mkdirSync(dataDir, { recursive: true });
+  const logFd = openSync(path.join(dataDir, "daemon.log"), "a");
   const child = spawn("bun", args, {
     cwd: repoRoot,
     detached: true,
-    stdio: "ignore",
+    stdio: ["ignore", logFd, logFd],
     windowsHide: true,
   });
   child.unref();
+  closeSync(logFd);
 
   const deadline = Date.now() + 8000;
   while (Date.now() < deadline) {
