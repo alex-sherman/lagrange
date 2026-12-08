@@ -5,6 +5,7 @@ import type {
   PromptPayload,
   SessionEvent,
   SessionSummary,
+  Workspace,
 } from "@lagrange/shared";
 import { Markdown } from "./Markdown";
 
@@ -94,6 +95,99 @@ function AttachmentRow({
   );
 }
 
+export interface ProjectPickerProps {
+  workspaces: Workspace[];
+  selectedWorkspaceId: string | null;
+  onSelectWorkspace: (workspaceId: string | null) => void;
+  onPickNewProject: () => Promise<void>;
+}
+
+function ProjectDropdown({
+  workspaces,
+  selectedWorkspaceId,
+  onSelectWorkspace,
+  onPickNewProject,
+}: ProjectPickerProps) {
+  const [open, setOpen] = useState(false);
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    const onDocClick = (e: MouseEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", onDocClick);
+    return () => window.removeEventListener("mousedown", onDocClick);
+  }, [open]);
+
+  const projectWorkspaces = workspaces.filter((w) => w.name !== "General");
+  const current = selectedWorkspaceId
+    ? projectWorkspaces.find((w) => w.id === selectedWorkspaceId) ?? null
+    : null;
+
+  return (
+    <div className="config-dropdown" ref={wrapRef}>
+      <button
+        type="button"
+        className={`config-trigger${open ? " open" : ""}`}
+        onClick={() => setOpen((o) => !o)}
+        title={current ? current.path : "No project (General)"}
+      >
+        <span>{current ? current.name : "No project"}</span>
+        <span className="config-caret">▾</span>
+      </button>
+
+      {open && (
+        <div className="config-menu">
+          {projectWorkspaces.map((ws) => {
+            const active = ws.id === selectedWorkspaceId;
+            return (
+              <button
+                key={ws.id}
+                type="button"
+                className={`config-menu-item${active ? " active" : ""}`}
+                title={ws.path}
+                onClick={() => {
+                  onSelectWorkspace(ws.id);
+                  setOpen(false);
+                }}
+              >
+                <span>{ws.name}</span>
+              </button>
+            );
+          })}
+          {projectWorkspaces.length > 0 && <div className="context-menu-sep" />}
+          <button
+            type="button"
+            className={`config-menu-item${selectedWorkspaceId === null ? " active" : ""}`}
+            onClick={() => {
+              onSelectWorkspace(null);
+              setOpen(false);
+            }}
+          >
+            <span>No project</span>
+          </button>
+          <div className="context-menu-sep" />
+          <button
+            type="button"
+            className="config-menu-item"
+            onClick={() => {
+              setOpen(false);
+              void onPickNewProject();
+            }}
+          >
+            <span>+ New project...</span>
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 interface ChatViewProps {
   hidden?: boolean;
   session: SessionSummary;
@@ -102,6 +196,7 @@ interface ChatViewProps {
   loadingOlder?: boolean;
   composerRef: React.RefObject<HTMLTextAreaElement | null>;
   scrollKeysEnabled?: boolean;
+  projectPicker?: ProjectPickerProps;
   onLoadOlder?: () => Promise<void>;
   onSendPrompt: (payload: PromptPayload) => Promise<void>;
   onCancel: () => Promise<void>;
@@ -154,6 +249,7 @@ export function ChatView({
   loadingOlder = false,
   composerRef,
   scrollKeysEnabled = true,
+  projectPicker,
   onLoadOlder,
   onSendPrompt,
   onCancel,
@@ -163,6 +259,8 @@ export function ChatView({
 }: ChatViewProps) {
   const [text, setText] = useState("");
   const [attachments, setAttachments] = useState<PromptAttachment[]>([]);
+  const [sendError, setSendError] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
   const streamRef = useRef<HTMLDivElement | null>(null);
   const prevSessionIdRef = useRef<string | null>(null);
   const prevFirstSeqRef = useRef<number>(0);
@@ -265,14 +363,28 @@ export function ChatView({
   }, [scrollKeysEnabled, hidden, composerRef]);
 
   const submit = async () => {
-    if (!text.trim() && attachments.length === 0) return;
+    if (sending || (!text.trim() && attachments.length === 0)) {
+      return;
+    }
+    const prevText = text;
+    const prevAttachments = attachments;
     const payload: PromptPayload = {
       text: text.trim(),
       attachments: attachments.length > 0 ? attachments : undefined,
     };
+    setSendError(null);
+    setSending(true);
     setText("");
     setAttachments([]);
-    await onSendPrompt(payload);
+    try {
+      await onSendPrompt(payload);
+    } catch (err) {
+      setText(prevText);
+      setAttachments(prevAttachments);
+      setSendError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSending(false);
+    }
   };
 
   const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
@@ -400,6 +512,11 @@ export function ChatView({
           </div>
         ) : (
           <div className="composer-inner">
+            {sendError && (
+              <div style={{ color: "#ff8a80", fontSize: 12, fontFamily: "var(--font-mono)" }}>
+                {sendError}
+              </div>
+            )}
             <AttachmentRow
               attachments={attachments}
               onRemove={(idx) => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
@@ -426,6 +543,7 @@ export function ChatView({
 
             <div className="composer-bar">
               <div className="composer-controls">
+                {projectPicker && <ProjectDropdown {...projectPicker} />}
                 {session.configOptions
                   .filter((opt) => opt.id !== "mode")
                   .map((opt) => (

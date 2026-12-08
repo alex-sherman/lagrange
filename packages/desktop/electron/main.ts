@@ -134,6 +134,11 @@ ipcMain.handle("lagrange:openInEditor", async (_ev, absPath: string, line?: numb
   }
 });
 
+ipcMain.handle("lagrange:openFolder", async (_ev, absPath: string) => {
+  const err = await shell.openPath(absPath);
+  return err === "";
+});
+
 ipcMain.handle("lagrange:copyText", (_ev, text: string) => {
   clipboard.writeText(text);
   return true;

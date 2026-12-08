@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { existsSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import type {
   DaemonInfo,
@@ -264,12 +265,20 @@ export function startDaemonServer(options: {
             return json({ sessions: sessions.listSessions(workspaceId) });
           }
           if (req.method === "POST") {
-            const body = (await req.json()) as { workspaceId?: string; title?: string };
-            if (!body.workspaceId) return json({ error: "workspaceId is required" }, 400);
-            if (!store.getWorkspace(body.workspaceId)) {
+            const body = (await req.json()) as {
+              workspaceId?: string | null;
+              title?: string;
+              initialConfig?: Record<string, string>;
+            };
+            let targetWorkspaceId = body.workspaceId ?? null;
+            if (!targetWorkspaceId) {
+              const generalWs = store.upsertWorkspace(os.homedir(), "General");
+              broadcast({ type: "workspace_updated", workspace: generalWs });
+              targetWorkspaceId = generalWs.id;
+            } else if (!store.getWorkspace(targetWorkspaceId)) {
               return json({ error: "Workspace not found" }, 404);
             }
-            const session = sessions.createSession(body.workspaceId, body.title);
+            const session = sessions.createSession(targetWorkspaceId, body.title, body.initialConfig);
             return json({ session }, 201);
           }
         }
@@ -335,6 +344,17 @@ export function startDaemonServer(options: {
           const body = (await req.json().catch(() => ({}))) as { archived?: boolean };
           const archived = body.archived ?? true;
           const session = sessions.setArchived(parts[1]!, archived);
+          return session ? json({ session }) : json({ error: "Session not found" }, 404);
+        }
+
+        // /sessions/:id/rename
+        if (parts[0] === "sessions" && parts[2] === "rename" && req.method === "POST") {
+          const body = (await req.json().catch(() => ({}))) as { title?: string };
+          const title = body.title?.trim();
+          if (!title) {
+            return json({ error: "title is required" }, 400);
+          }
+          const session = sessions.renameSession(parts[1]!, title);
           return session ? json({ session }) : json({ error: "Session not found" }, 404);
         }
 

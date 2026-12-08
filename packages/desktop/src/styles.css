@@ -289,6 +289,72 @@ button {
   text-overflow: ellipsis;
 }
 
+.session-rename-wrap {
+  padding: 2px 4px;
+}
+
+.session-rename-input {
+  width: 100%;
+  background: var(--bg-canvas);
+  border: 1px solid var(--green-neon);
+  border-radius: 6px;
+  padding: 4px 7px;
+  font-size: 12.5px;
+  color: var(--text-heading);
+  outline: none;
+}
+
+.context-menu {
+  position: fixed;
+  z-index: 120;
+  min-width: 184px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-strong);
+  border-top: 2px solid var(--green-neon);
+  border-radius: 10px;
+  padding: 4px;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.6);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.context-menu-item {
+  width: 100%;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  padding: 6px 10px;
+  font-size: 12.5px;
+  color: var(--text-body);
+  text-align: left;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.context-menu-item:hover {
+  background: var(--bg-hover);
+  color: var(--text-heading);
+}
+
+.context-menu-item.danger {
+  color: #ff8a80;
+}
+
+.context-menu-item.danger:hover,
+.context-menu-item.danger.confirm {
+  background: rgba(239, 83, 80, 0.16);
+  border-color: rgba(239, 83, 80, 0.4);
+  color: #ff9e96;
+}
+
+.context-menu-sep {
+  height: 1px;
+  background: var(--border-hairline);
+  margin: 3px 4px;
+}
+
 .status-dot {
   width: 7px;
   height: 7px;

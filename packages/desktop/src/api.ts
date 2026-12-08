@@ -157,10 +157,14 @@ export class LagrangeClient {
     return res.sessions;
   }
 
-  async createSession(workspaceId: string, title?: string): Promise<SessionSummary> {
+  async createSession(
+    workspaceId: string | null,
+    title?: string,
+    initialConfig?: Record<string, string>,
+  ): Promise<SessionSummary> {
     const res = await this.request<{ session: SessionSummary }>("/sessions", {
       method: "POST",
-      body: JSON.stringify({ workspaceId, title }),
+      body: JSON.stringify({ workspaceId, title, initialConfig }),
     });
     return res.session;
   }
@@ -228,6 +232,18 @@ export class LagrangeClient {
       body: JSON.stringify({ archived }),
     });
     return res.session;
+  }
+
+  async renameSession(sessionId: string, title: string): Promise<SessionSummary> {
+    const res = await this.request<{ session: SessionSummary }>(`/sessions/${sessionId}/rename`, {
+      method: "POST",
+      body: JSON.stringify({ title }),
+    });
+    return res.session;
+  }
+
+  async deleteSession(sessionId: string): Promise<void> {
+    await this.request(`/sessions/${sessionId}`, { method: "DELETE" });
   }
 
   async setConfigOption(sessionId: string, configId: string, value: string): Promise<ConfigOption[]> {

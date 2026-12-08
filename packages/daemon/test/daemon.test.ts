@@ -225,4 +225,29 @@ describe("daemon HTTP + WebSocket + mock ACP", () => {
     }
     expect(page3.events[page3.events.length - 1]!.seq).toBeLessThan(page2.events[0]!.seq);
   });
+
+  test("renames, deletes, and creates sessions in General workspace when workspaceId is null", async () => {
+    const { session } = await api<{ session: { id: string; workspaceId: string; title: string } }>(
+      "/sessions",
+      {
+        method: "POST",
+        body: JSON.stringify({ workspaceId: null, title: "Draft prompt" }),
+      },
+    );
+    expect(session.title).toBe("Draft prompt");
+
+    const { workspaces } = await api<{ workspaces: Array<{ id: string; name: string }> }>("/workspaces");
+    const ws = workspaces.find((w) => w.id === session.workspaceId);
+    expect(ws?.name).toBe("General");
+
+    const { session: renamed } = await api<{ session: { id: string; title: string } }>(
+      `/sessions/${session.id}/rename`,
+      { method: "POST", body: JSON.stringify({ title: "Custom Name" }) },
+    );
+    expect(renamed.title).toBe("Custom Name");
+
+    await api(`/sessions/${session.id}`, { method: "DELETE" });
+    const { sessions } = await api<{ sessions: Array<{ id: string }> }>("/sessions");
+    expect(sessions.some((s) => s.id === session.id)).toBe(false);
+  });
 });

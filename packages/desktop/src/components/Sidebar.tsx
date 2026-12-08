@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { SessionSummary, Workspace } from "@lagrange/shared";
 
 interface SidebarProps {
@@ -9,6 +9,18 @@ interface SidebarProps {
   onSelectSession: (session: SessionSummary) => void;
   onNewSession: (workspaceId: string) => void;
   onReorderWorkspaces: (orderedIds: string[]) => void;
+  onRenameSession: (session: SessionSummary, title: string) => Promise<void>;
+  onArchiveSession: (session: SessionSummary) => Promise<void>;
+  onOpenSessionFolder: (session: SessionSummary, workspace: Workspace) => void;
+  onDeleteSession: (session: SessionSummary) => Promise<void>;
+}
+
+interface ContextMenuState {
+  session: SessionSummary;
+  workspace: Workspace;
+  x: number;
+  y: number;
+  confirmDelete: boolean;
 }
 
 function dotClass(s: SessionSummary): string | null {
@@ -27,10 +39,59 @@ export function Sidebar({
   onSelectSession,
   onNewSession,
   onReorderWorkspaces,
+  onRenameSession,
+  onArchiveSession,
+  onOpenSessionFolder,
+  onDeleteSession,
 }: SidebarProps) {
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [dragOverId, setDragOverId] = useState<string | null>(null);
   const [dropAfter, setDropAfter] = useState(false);
+  const [menu, setMenu] = useState<ContextMenuState | null>(null);
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [renameText, setRenameText] = useState("");
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const renameInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!menu) {
+      return;
+    }
+    const onMouseDown = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setMenu(null);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setMenu(null);
+      }
+    };
+    const onClose = () => setMenu(null);
+    window.addEventListener("mousedown", onMouseDown);
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("blur", onClose);
+    return () => {
+      window.removeEventListener("mousedown", onMouseDown);
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("blur", onClose);
+    };
+  }, [menu]);
+
+  useEffect(() => {
+    if (renamingId) {
+      renameInputRef.current?.focus();
+      renameInputRef.current?.select();
+    }
+  }, [renamingId]);
+
+  const commitRename = async (session: SessionSummary) => {
+    const next = renameText.trim();
+    setRenamingId(null);
+    if (next && next !== session.title) {
+      await onRenameSession(session, next);
+    }
+  };
 
   const sessionsByWs = useMemo(() => {
     const map = new Map<string, SessionSummary[]>();
@@ -63,9 +124,19 @@ export function Sidebar({
     onReorderWorkspaces(ids);
   };
 
+  const openContextMenu = (e: React.MouseEvent, session: SessionSummary, workspace: Workspace) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const menuWidth = 196;
+    const menuHeight = 168;
+    const x = Math.min(e.clientX, Math.max(8, window.innerWidth - menuWidth - 8));
+    const y = Math.min(e.clientY, Math.max(8, window.innerHeight - menuHeight - 8));
+    setMenu({ session, workspace, x, y, confirmDelete: false });
+  };
+
   return (
     <aside className="sidebar">
-      <div className="sidebar-list">
+      <div className="sidebar-list" onScroll={() => setMenu(null)}>
         {visibleWorkspaces.length === 0 && (
           <div style={{ padding: "14px 8px", color: "var(--text-muted)", fontSize: 12 }}>
             Press <span className="kbd">Ctrl+Shift+N</span> to add a workspace folder.
@@ -143,12 +214,35 @@ export function Sidebar({
                 )}
                 {wsSessions.map((s) => {
                   const dot = dotClass(s);
+                  if (renamingId === s.id) {
+                    return (
+                      <div key={s.id} className="session-rename-wrap">
+                        <input
+                          ref={renameInputRef}
+                          className="session-rename-input"
+                          value={renameText}
+                          onChange={(e) => setRenameText(e.target.value)}
+                          onBlur={() => void commitRename(s)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              void commitRename(s);
+                            } else if (e.key === "Escape") {
+                              e.preventDefault();
+                              setRenamingId(null);
+                            }
+                          }}
+                        />
+                      </div>
+                    );
+                  }
                   return (
                     <button
                       key={s.id}
                       type="button"
                       className={`session-item${s.id === activeSessionId ? " active" : ""}`}
                       onClick={() => onSelectSession(s)}
+                      onContextMenu={(e) => openContextMenu(e, s, ws)}
                     >
                       <div className="session-item-main">
                         {dot && <span className={dot} />}
@@ -164,6 +258,66 @@ export function Sidebar({
           );
         })}
       </div>
+
+      {menu && (
+        <div
+          ref={menuRef}
+          className="context-menu"
+          style={{ left: menu.x, top: menu.y }}
+          onContextMenu={(e) => e.preventDefault()}
+        >
+          <button
+            type="button"
+            className="context-menu-item"
+            onClick={() => {
+              const target = menu.session;
+              setMenu(null);
+              setRenameText(target.title);
+              setRenamingId(target.id);
+            }}
+          >
+            Rename
+          </button>
+          <button
+            type="button"
+            className="context-menu-item"
+            onClick={() => {
+              const target = menu.session;
+              setMenu(null);
+              void onArchiveSession(target);
+            }}
+          >
+            {menu.session.archived ? "Unarchive" : "Archive"}
+          </button>
+          <button
+            type="button"
+            className="context-menu-item"
+            onClick={() => {
+              const { session: target, workspace: ws } = menu;
+              setMenu(null);
+              onOpenSessionFolder(target, ws);
+            }}
+          >
+            Open Project Folder
+          </button>
+          <div className="context-menu-sep" />
+          <button
+            type="button"
+            className={`context-menu-item danger${menu.confirmDelete ? " confirm" : ""}`}
+            onClick={() => {
+              if (!menu.confirmDelete) {
+                setMenu((prev) => (prev ? { ...prev, confirmDelete: true } : null));
+                return;
+              }
+              const target = menu.session;
+              setMenu(null);
+              void onDeleteSession(target);
+            }}
+          >
+            {menu.confirmDelete ? "Confirm Delete" : "Delete"}
+          </button>
+        </div>
+      )}
     </aside>
   );
 }

@@ -144,6 +144,7 @@ export function readRecentAntigravityConversations(
          FROM conversation_summaries cs
          WHERE cs.parent_conversation_id = ''
            AND cs.agent_name = ''
+           AND cs.project_id != 'default-cli-project'
            AND cs.step_count > 0
            AND NOT EXISTS (
              SELECT 1 FROM conversation_parents cp
@@ -203,6 +204,18 @@ export function readAntigravityProjectOrder(): string[] {
   } catch {
     return [];
   }
+}
+
+export function readAntigravityTitle(appDataDir: string, conversationId: string): string | null {
+  return withSummaryDb(appDataDir, null, (db) => {
+    const row = db
+      .query<{ title: string }, [string]>(
+        "SELECT title FROM conversation_summaries WHERE conversation_id = ?",
+      )
+      .get(conversationId);
+    const title = row?.title?.trim();
+    return title ? title : null;
+  });
 }
 
 export function readAntigravityUpdatedAt(appDataDir: string, conversationId: string): number | null {

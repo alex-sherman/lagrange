@@ -13,6 +13,7 @@ import type {
 import { AcpClient, type AcpClientCallbacks, type AcpSessionHandle } from "./acp-client";
 import {
   readAntigravityProjects,
+  readAntigravityTitle,
   readAntigravityUpdatedAt,
   readAntigravityWorkspaceMap,
   readHiddenAntigravityIds,
@@ -21,6 +22,7 @@ import {
 import type { DaemonConfig } from "./config";
 import { MockAcpSession } from "./mock-acp";
 import type { Store } from "./store";
+import { generateTitleForPrompt } from "./title-generator";
 
 interface LiveSession {
   handle: AcpSessionHandle | null;
@@ -29,6 +31,7 @@ interface LiveSession {
   queue: PromptPayload[];
   pendingApproval: PendingApproval | null;
   approvalResolver: ((optionId: string) => void) | null;
+  pendingConfig: Record<string, string> | null;
 }
 
 function deriveTitle(text: string): string {
@@ -55,6 +58,7 @@ export class SessionManager {
         queue: [],
         pendingApproval: null,
         approvalResolver: null,
+        pendingConfig: null,
       };
       this.live.set(sessionId, entry);
     }
@@ -80,8 +84,15 @@ export class SessionManager {
     return s ? this.hydrateSummary(s) : null;
   }
 
-  createSession(workspaceId: string, title?: string): SessionSummary {
+  createSession(
+    workspaceId: string,
+    title?: string,
+    initialConfig?: Record<string, string>,
+  ): SessionSummary {
     const created = this.store.createSession(workspaceId, title);
+    if (initialConfig && Object.keys(initialConfig).length > 0) {
+      this.getLive(created.id).pendingConfig = { ...initialConfig };
+    }
     this.broadcast({ type: "session_updated", session: created });
     return created;
   }
@@ -115,7 +126,7 @@ export class SessionManager {
     if (hiddenIds.size > 0) {
       for (const existing of this.store.listSessions()) {
         if (existing.acpSessionId && hiddenIds.has(existing.acpSessionId)) {
-          this.deleteSession(existing.id);
+          this.deleteSession(existing.id, false);
         }
       }
     }
@@ -130,6 +141,9 @@ export class SessionManager {
     const synced: SessionSummary[] = [];
 
     for (const meta of recent) {
+      if (this.store.isAcpSessionDeleted(meta.conversationId)) {
+        continue;
+      }
       const targetWs = meta.workspacePath
         ? this.store.upsertWorkspace(meta.workspacePath, meta.workspaceName ?? undefined)
         : this.store.upsertWorkspace(os.homedir(), "General");
@@ -171,6 +185,9 @@ export class SessionManager {
     const synced: SessionSummary[] = [];
 
     for (const item of listed.slice(0, limit)) {
+      if (this.store.isAcpSessionDeleted(item.sessionId)) {
+        continue;
+      }
       const meta = metaMap.get(item.sessionId);
       const targetWs = meta?.workspacePath
         ? this.store.upsertWorkspace(meta.workspacePath)
@@ -192,9 +209,24 @@ export class SessionManager {
     return synced;
   }
 
+  private syncTitleFromAntigravity(sessionId: string): void {
+    if (this.config.mock || this.store.isTitleLocked(sessionId)) {
+      return;
+    }
+    const session = this.store.getSession(sessionId);
+    if (!session?.acpSessionId) {
+      return;
+    }
+    const title = readAntigravityTitle(this.config.appDataDir, session.acpSessionId);
+    if (title && title !== session.title) {
+      this.updateAndBroadcast(sessionId, { title });
+    }
+  }
+
   ensureHydrated(sessionId: string): void {
     const session = this.store.getSession(sessionId);
     if (!session?.acpSessionId || this.config.mock) return;
+    this.syncTitleFromAntigravity(sessionId);
     const live = this.live.get(sessionId);
     if (live?.running || live?.spawning) return;
 
@@ -246,13 +278,21 @@ export class SessionManager {
     });
   }
 
-  deleteSession(sessionId: string): boolean {
+  renameSession(sessionId: string, title: string): SessionSummary | null {
+    const trimmed = title.trim();
+    if (!trimmed) {
+      return null;
+    }
+    return this.updateAndBroadcast(sessionId, { title: trimmed, lockTitle: true });
+  }
+
+  deleteSession(sessionId: string, rememberDeletedAcp = true): boolean {
     const live = this.live.get(sessionId);
     if (live) {
       live.handle?.close();
       this.live.delete(sessionId);
     }
-    const deleted = this.store.deleteSession(sessionId);
+    const deleted = this.store.deleteSession(sessionId, rememberDeletedAcp);
     if (deleted) {
       this.broadcast({ type: "session_deleted", sessionId });
     }
@@ -399,9 +439,24 @@ export class SessionManager {
           }
         }
       }
+      let effectiveOptions = handle.configOptions;
+      if (live.pendingConfig) {
+        const overrides = live.pendingConfig;
+        live.pendingConfig = null;
+        for (const [configId, value] of Object.entries(overrides)) {
+          const current = effectiveOptions.find((o) => o.id === configId);
+          if (current && current.currentValue !== value) {
+            try {
+              effectiveOptions = await handle.setConfigOption(configId, value);
+            } catch {
+              // Ignore unsupported option values
+            }
+          }
+        }
+      }
       this.updateAndBroadcast(sessionId, {
         acpSessionId: handle.acpSessionId,
-        configOptions: handle.configOptions.length > 0 ? handle.configOptions : undefined,
+        configOptions: effectiveOptions.length > 0 ? effectiveOptions : undefined,
       });
       return handle;
     })();
@@ -428,15 +483,30 @@ export class SessionManager {
     return this.getSession(sessionId)!;
   }
 
+  private async autoNameSession(sessionId: string, promptText: string): Promise<void> {
+    const generated = await generateTitleForPrompt({
+      agyPath: this.config.agyPath,
+      promptText,
+      mock: this.config.mock,
+    });
+    if (!generated || this.store.isTitleLocked(sessionId)) {
+      return;
+    }
+    const current = this.store.getSession(sessionId);
+    if (current && current.title !== generated.title) {
+      this.updateAndBroadcast(sessionId, { title: generated.title });
+    }
+  }
+
   private async runTurn(sessionId: string, payload: PromptPayload): Promise<void> {
     const live = this.getLive(sessionId);
     live.running = true;
 
     const existing = this.store.getSession(sessionId);
-    const titlePatch =
-      existing && existing.title === "New session" && payload.text.trim()
-        ? { title: deriveTitle(payload.text) }
-        : {};
+    const shouldAutoName = Boolean(
+      existing && existing.title === "New session" && payload.text.trim(),
+    );
+    const titlePatch = shouldAutoName ? { title: deriveTitle(payload.text) } : {};
 
     this.updateAndBroadcast(sessionId, {
       ...titlePatch,
@@ -464,6 +534,10 @@ export class SessionManager {
       });
       if (finished) {
         this.broadcast({ type: "git_dirty", workspaceId: finished.workspaceId });
+      }
+      this.syncTitleFromAntigravity(sessionId);
+      if (shouldAutoName) {
+        void this.autoNameSession(sessionId, payload.text);
       }
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);

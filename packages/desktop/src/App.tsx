@@ -48,6 +48,8 @@ export function App() {
   const [externalSessions, setExternalSessions] = useState<AcpListedSession[]>([]);
   const [loadingExternal, setLoadingExternal] = useState(false);
   const [gitRefreshTick, setGitRefreshTick] = useState(0);
+  const [draftWorkspaceId, setDraftWorkspaceId] = useState<string | null>(null);
+  const [draftConfig, setDraftConfig] = useState<Record<string, string>>({});
 
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const pendingEventsRef = useRef<SessionEvent[]>([]);
@@ -62,8 +64,39 @@ export function App() {
   );
   const activeWorkspace = useMemo(
     () =>
-      workspaces.find((w) => w.id === activeSession?.workspaceId) ?? workspaces[0] ?? null,
-    [workspaces, activeSession],
+      workspaces.find((w) => w.id === activeSession?.workspaceId) ??
+      (draftWorkspaceId ? workspaces.find((w) => w.id === draftWorkspaceId) : null) ??
+      workspaces[0] ??
+      null,
+    [workspaces, activeSession, draftWorkspaceId],
+  );
+  const draftConfigOptions = useMemo(() => {
+    const source = sessions.find((s) => s.configOptions.length > 0)?.configOptions ?? [];
+    return source
+      .filter((opt) => opt.id !== "mode")
+      .map((opt) => ({
+        ...opt,
+        currentValue: draftConfig[opt.id] ?? opt.currentValue,
+      }));
+  }, [sessions, draftConfig]);
+  const draftSession = useMemo<SessionSummary>(
+    () => ({
+      id: "__draft__",
+      workspaceId: draftWorkspaceId ?? "",
+      acpSessionId: null,
+      cwd: null,
+      title: "New conversation",
+      status: "idle",
+      unread: false,
+      archived: false,
+      queuedCount: 0,
+      configOptions: draftConfigOptions,
+      touchedFiles: [],
+      pendingApproval: null,
+      createdAt: 0,
+      updatedAt: 0,
+    }),
+    [draftWorkspaceId, draftConfigOptions],
   );
 
   // Boot: connect to background daemon
@@ -130,8 +163,17 @@ export function App() {
               return next.sort((a, b) => b.updatedAt - a.updatedAt);
             });
           } else if (msg.type === "session_deleted") {
-            setSessions((prev) => prev.filter((s) => s.id !== msg.sessionId));
-            setActiveSessionId((cur) => (cur === msg.sessionId ? null : cur));
+            setSessions((prev) => {
+              const remaining = prev.filter((s) => s.id !== msg.sessionId);
+              setActiveSessionId((cur) => {
+                if (cur !== msg.sessionId) {
+                  return cur;
+                }
+                const next = remaining.find((s) => !s.archived) ?? null;
+                return next?.id ?? null;
+              });
+              return remaining;
+            });
           } else if (msg.type === "workspace_updated") {
             setWorkspaces((prev) => {
               const exists = prev.some((w) => w.id === msg.workspace.id);
@@ -256,45 +298,114 @@ export function App() {
     const folder = await window.lagrange.pickWorkspaceFolder();
     if (!folder) return;
     const ws = await client.addWorkspace(folder);
-    const session = await client.createSession(ws.id);
-    setActiveSessionId(session.id);
+    setDraftWorkspaceId(ws.id);
+    setActiveSessionId(null);
     setMainMode("chat");
+    setTimeout(() => composerRef.current?.focus(), 30);
   }, [client]);
 
   const handleNewSession = useCallback(
     async (workspaceId?: string) => {
       if (!client) return;
-      const targetWsId = workspaceId ?? activeWorkspace?.id;
-      if (!targetWsId) {
-        await handleAddWorkspace();
-        return;
-      }
-      const session = await client.createSession(targetWsId);
-      setActiveSessionId(session.id);
+      const targetWs = workspaceId
+        ? workspaces.find((w) => w.id === workspaceId) ?? null
+        : activeWorkspace;
+      const nextDraftWsId = targetWs && targetWs.name !== "General" ? targetWs.id : null;
+      setDraftWorkspaceId(nextDraftWsId);
+      setActiveSessionId(null);
       setMainMode("chat");
       setTimeout(() => composerRef.current?.focus(), 30);
     },
-    [client, activeWorkspace, handleAddWorkspace],
+    [client, workspaces, activeWorkspace],
+  );
+
+  const handlePickNewDraftProject = useCallback(async () => {
+    if (!client) return;
+    const folder = await window.lagrange.pickWorkspaceFolder();
+    if (!folder) return;
+    const ws = await client.addWorkspace(folder);
+    setDraftWorkspaceId(ws.id);
+    setTimeout(() => composerRef.current?.focus(), 30);
+  }, [client]);
+
+  const handleSendDraftPrompt = useCallback(
+    async (payload: PromptPayload) => {
+      if (!client) {
+        throw new Error("Not connected to Lagrange daemon.");
+      }
+      const initialConfig: Record<string, string> = {};
+      for (const opt of draftConfigOptions) {
+        initialConfig[opt.id] = opt.currentValue;
+      }
+      const created = await client.createSession(draftWorkspaceId, undefined, initialConfig);
+      setSessions((prev) => {
+        const exists = prev.some((s) => s.id === created.id);
+        const next = exists ? prev.map((s) => (s.id === created.id ? created : s)) : [created, ...prev];
+        return next.sort((a, b) => b.updatedAt - a.updatedAt);
+      });
+      client.subscribeSession(created.id, 0, INITIAL_MESSAGE_LIMIT);
+      setActiveSessionId(created.id);
+      await client.sendPrompt(created.id, payload);
+    },
+    [client, draftWorkspaceId, draftConfigOptions],
   );
 
   const handleSelectSession = useCallback((session: SessionSummary) => {
     setActiveSessionId(session.id);
   }, []);
 
-  const handleToggleArchiveActive = useCallback(async () => {
-    if (!client || !activeSession) return;
-    const nextArchived = !activeSession.archived;
-    await client.setSessionArchived(activeSession.id, nextArchived);
-    if (nextArchived) {
-      const nextSession =
+  const pickNextActiveSession = useCallback(
+    (excludeId: string, preferredWorkspaceId: string): string | null => {
+      const next =
         sessions.find(
-          (s) => s.id !== activeSession.id && !s.archived && s.workspaceId === activeSession.workspaceId,
+          (s) => s.id !== excludeId && !s.archived && s.workspaceId === preferredWorkspaceId,
         ) ??
-        sessions.find((s) => s.id !== activeSession.id && !s.archived) ??
+        sessions.find((s) => s.id !== excludeId && !s.archived) ??
         null;
-      setActiveSessionId(nextSession?.id ?? null);
-    }
-  }, [client, activeSession, sessions]);
+      return next?.id ?? null;
+    },
+    [sessions],
+  );
+
+  const handleArchiveSession = useCallback(
+    async (session: SessionSummary) => {
+      if (!client) return;
+      const nextArchived = !session.archived;
+      await client.setSessionArchived(session.id, nextArchived);
+      if (nextArchived && session.id === activeSessionId) {
+        setActiveSessionId(pickNextActiveSession(session.id, session.workspaceId));
+      }
+    },
+    [client, activeSessionId, pickNextActiveSession],
+  );
+
+  const handleToggleArchiveActive = useCallback(async () => {
+    if (!activeSession) return;
+    await handleArchiveSession(activeSession);
+  }, [activeSession, handleArchiveSession]);
+
+  const handleRenameSession = useCallback(
+    async (session: SessionSummary, title: string) => {
+      if (!client) return;
+      await client.renameSession(session.id, title);
+    },
+    [client],
+  );
+
+  const handleOpenSessionFolder = useCallback((session: SessionSummary, workspace: Workspace) => {
+    void window.lagrange?.openFolder(session.cwd || workspace.path);
+  }, []);
+
+  const handleDeleteSession = useCallback(
+    async (session: SessionSummary) => {
+      if (!client) return;
+      if (session.id === activeSessionId) {
+        setActiveSessionId(pickNextActiveSession(session.id, session.workspaceId));
+      }
+      await client.deleteSession(session.id);
+    },
+    [client, activeSessionId, pickNextActiveSession],
+  );
 
   const handleReorderWorkspaces = useCallback(
     async (orderedIds: string[]) => {
@@ -528,6 +639,10 @@ export function App() {
             onSelectSession={handleSelectSession}
             onNewSession={(wsId) => void handleNewSession(wsId)}
             onReorderWorkspaces={(ids) => void handleReorderWorkspaces(ids)}
+            onRenameSession={handleRenameSession}
+            onArchiveSession={handleArchiveSession}
+            onOpenSessionFolder={handleOpenSessionFolder}
+            onDeleteSession={handleDeleteSession}
           />
         )}
 
@@ -566,16 +681,27 @@ export function App() {
                 await handleToggleArchiveActive();
               }}
             />
-          ) : !(mainMode === "review" && client && activeWorkspace) ? (
-            <div className="empty-state">
-              <div style={{ color: "var(--text-heading)", fontWeight: 600, fontSize: 16 }}>
-                Welcome to Lagrange
-              </div>
-              <div>Add a workspace folder to start an Antigravity session or inspect multi-repo diffs.</div>
-              <button type="button" className="primary-btn" onClick={() => void handleAddWorkspace()}>
-                + Add Workspace Folder
-              </button>
-            </div>
+          ) : client ? (
+            <ChatView
+              hidden={mainMode === "review" && Boolean(activeWorkspace)}
+              session={draftSession}
+              events={[]}
+              composerRef={composerRef}
+              scrollKeysEnabled={!modalMode}
+              projectPicker={{
+                workspaces,
+                selectedWorkspaceId: draftWorkspaceId,
+                onSelectWorkspace: setDraftWorkspaceId,
+                onPickNewProject: handlePickNewDraftProject,
+              }}
+              onSendPrompt={handleSendDraftPrompt}
+              onCancel={async () => {}}
+              onSetConfig={async (configId, value) => {
+                setDraftConfig((prev) => ({ ...prev, [configId]: value }));
+              }}
+              onResolvePermission={async () => {}}
+              onToggleArchive={async () => {}}
+            />
           ) : null}
         </main>
       </div>

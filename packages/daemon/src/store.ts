@@ -25,6 +25,7 @@ interface SessionRow {
   acp_session_id: string | null;
   cwd: string | null;
   title: string;
+  title_locked: number;
   status: string;
   unread: number;
   archived: number;
@@ -72,6 +73,7 @@ export class Store {
         acp_session_id TEXT,
         cwd TEXT,
         title TEXT NOT NULL,
+        title_locked INTEGER NOT NULL DEFAULT 0,
         status TEXT NOT NULL DEFAULT 'idle',
         unread INTEGER NOT NULL DEFAULT 0,
         archived INTEGER NOT NULL DEFAULT 0,
@@ -79,6 +81,11 @@ export class Store {
         touched_files TEXT NOT NULL DEFAULT '[]',
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS deleted_acp_sessions (
+        acp_session_id TEXT PRIMARY KEY,
+        deleted_at INTEGER NOT NULL
       );
 
       CREATE TABLE IF NOT EXISTS events (
@@ -102,6 +109,9 @@ export class Store {
     }
     if (!cols.includes("archived")) {
       this.db.run("ALTER TABLE sessions ADD COLUMN archived INTEGER NOT NULL DEFAULT 0");
+    }
+    if (!cols.includes("title_locked")) {
+      this.db.run("ALTER TABLE sessions ADD COLUMN title_locked INTEGER NOT NULL DEFAULT 0");
     }
 
     // Any session left in "running" or "needs_approval" from a previous daemon crash resets to idle.
@@ -197,6 +207,13 @@ export class Store {
     return rows.map((r) => this.toSession(r));
   }
 
+  isTitleLocked(id: string): boolean {
+    const row = this.db
+      .query<{ title_locked: number }, [string]>("SELECT title_locked FROM sessions WHERE id = ?")
+      .get(id);
+    return row?.title_locked === 1;
+  }
+
   getSession(id: string): SessionSummary | null {
     const row = this.db
       .query<SessionRow, [string]>("SELECT * FROM sessions WHERE id = ?")
@@ -211,6 +228,22 @@ export class Store {
     return row ? this.toSession(row) : null;
   }
 
+  isAcpSessionDeleted(acpSessionId: string): boolean {
+    const row = this.db
+      .query<{ acp_session_id: string }, [string]>(
+        "SELECT acp_session_id FROM deleted_acp_sessions WHERE acp_session_id = ?",
+      )
+      .get(acpSessionId);
+    return Boolean(row);
+  }
+
+  markAcpSessionDeleted(acpSessionId: string): void {
+    this.db.run(
+      "INSERT OR REPLACE INTO deleted_acp_sessions (acp_session_id, deleted_at) VALUES (?, ?)",
+      [acpSessionId, Date.now()],
+    );
+  }
+
   importSession(
     workspaceId: string,
     acpSessionId: string,
@@ -221,9 +254,17 @@ export class Store {
   ): SessionSummary {
     const ts = updatedAt && Number.isFinite(updatedAt) ? updatedAt : Date.now();
     const nextCwd = cwd ? normalizePath(cwd) : null;
-    const existing = this.findSessionByAcpId(acpSessionId);
-    if (existing) {
-      const nextTitle = title && title !== "Untitled" ? title : existing.title;
+    const existingRow = this.db
+      .query<SessionRow, [string]>("SELECT * FROM sessions WHERE acp_session_id = ?")
+      .get(acpSessionId);
+    if (existingRow) {
+      const existing = this.toSession(existingRow);
+      const nextTitle =
+        existingRow.title_locked === 1
+          ? existing.title
+          : title && title !== "Untitled"
+            ? title
+            : existing.title;
       const nextUpdatedAt = updatedAt && Number.isFinite(updatedAt) ? updatedAt : existing.updatedAt;
       const resolvedCwd = nextCwd ?? existing.cwd;
       const nextArchived = existing.archived || archived;
@@ -243,8 +284,8 @@ export class Store {
     }
     const id = crypto.randomUUID();
     this.db.run(
-      `INSERT INTO sessions (id, workspace_id, acp_session_id, cwd, title, status, unread, archived, config_options, touched_files, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, 'idle', 0, ?, '[]', '[]', ?, ?)`,
+      `INSERT INTO sessions (id, workspace_id, acp_session_id, cwd, title, title_locked, status, unread, archived, config_options, touched_files, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, 0, 'idle', 0, ?, '[]', '[]', ?, ?)`,
       [id, workspaceId, acpSessionId, nextCwd, title || "Imported session", archived ? 1 : 0, ts, ts],
     );
     return this.getSession(id)!;
@@ -255,8 +296,8 @@ export class Store {
     const now = Date.now();
     const resolvedCwd = cwd ? normalizePath(cwd) : null;
     this.db.run(
-      `INSERT INTO sessions (id, workspace_id, acp_session_id, cwd, title, status, unread, archived, config_options, touched_files, created_at, updated_at)
-       VALUES (?, ?, NULL, ?, ?, 'idle', 0, 0, '[]', '[]', ?, ?)`,
+      `INSERT INTO sessions (id, workspace_id, acp_session_id, cwd, title, title_locked, status, unread, archived, config_options, touched_files, created_at, updated_at)
+       VALUES (?, ?, NULL, ?, ?, 0, 'idle', 0, 0, '[]', '[]', ?, ?)`,
       [id, workspaceId, resolvedCwd, title, now, now],
     );
     this.db.run("UPDATE workspaces SET updated_at = ? WHERE id = ?", [now, workspaceId]);
@@ -268,6 +309,7 @@ export class Store {
     patch: Partial<{
       acpSessionId: string | null;
       title: string;
+      lockTitle: boolean;
       status: SessionStatus;
       unread: boolean;
       archived: boolean;
@@ -292,11 +334,12 @@ export class Store {
     };
     this.db.run(
       `UPDATE sessions
-       SET acp_session_id = ?, title = ?, status = ?, unread = ?, archived = ?, config_options = ?, touched_files = ?, updated_at = ?
+       SET acp_session_id = ?, title = ?, title_locked = CASE WHEN ? = 1 THEN 1 ELSE title_locked END, status = ?, unread = ?, archived = ?, config_options = ?, touched_files = ?, updated_at = ?
        WHERE id = ?`,
       [
         next.acpSessionId,
         next.title,
+        patch.lockTitle ? 1 : 0,
         next.status,
         next.unread ? 1 : 0,
         next.archived ? 1 : 0,
@@ -309,7 +352,13 @@ export class Store {
     return next;
   }
 
-  deleteSession(id: string): boolean {
+  deleteSession(id: string, rememberDeletedAcp = true): boolean {
+    if (rememberDeletedAcp) {
+      const existing = this.getSession(id);
+      if (existing?.acpSessionId) {
+        this.markAcpSessionDeleted(existing.acpSessionId);
+      }
+    }
     const res = this.db.run("DELETE FROM sessions WHERE id = ?", [id]);
     return res.changes > 0;
   }
