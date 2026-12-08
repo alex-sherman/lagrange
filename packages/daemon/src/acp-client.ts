@@ -17,6 +17,13 @@ interface JsonRpcRequest {
   error?: { code: number; message: string; data?: unknown };
 }
 
+export interface AcpMcpServerConfig {
+  name: string;
+  command: string;
+  args: string[];
+  env: Array<{ name: string; value: string }>;
+}
+
 export interface AcpClientCallbacks {
   onEvent: (event: SessionEventPayload) => void;
   onConfigOptions: (options: ConfigOption[]) => void;
@@ -156,9 +163,23 @@ export class AcpClient implements AcpSessionHandle {
     resumeAcpSessionId?: string | null;
     loadHistory?: boolean;
     autoApprove: boolean;
+    mcpServers?: AcpMcpServerConfig[];
+    systemPromptAppend?: string;
     callbacks: AcpClientCallbacks;
   }): Promise<AcpClient> {
     const client = await AcpClient.launchAndInitialize(options);
+    const mcpServers = options.mcpServers ?? [];
+    const meta = options.systemPromptAppend
+      ? {
+          _meta: {
+            antigravity: {
+              systemPrompt: {
+                append: options.systemPromptAppend,
+              },
+            },
+          },
+        }
+      : {};
 
     let sessionRes: Record<string, unknown> | undefined;
     if (options.resumeAcpSessionId) {
@@ -167,13 +188,15 @@ export class AcpClient implements AcpSessionHandle {
         .request(method, {
           sessionId: options.resumeAcpSessionId,
           cwd: options.cwd,
-          mcpServers: [],
+          mcpServers,
+          ...meta,
         })
         .catch(() => undefined)) as Record<string, unknown> | undefined;
     }
     sessionRes ??= (await client.request("session/new", {
       cwd: options.cwd,
-      mcpServers: [],
+      mcpServers,
+      ...meta,
     })) as Record<string, unknown>;
 
     client.acpSessionId = String(sessionRes.sessionId ?? options.resumeAcpSessionId ?? "");

@@ -76,7 +76,19 @@ export function startDaemonServer(options: {
     }
   };
 
-  const sessions = new SessionManager(store, options.config, broadcast);
+  let boundPort = options.config.port;
+  const getDaemonConnection = () => {
+    const loopbackHost =
+      options.config.host === "0.0.0.0" || options.config.host === "::"
+        ? "127.0.0.1"
+        : options.config.host;
+    return {
+      url: `http://${loopbackHost}:${boundPort}`,
+      token,
+    };
+  };
+
+  const sessions = new SessionManager(store, options.config, broadcast, getDaemonConnection);
   sessions.syncFromAntigravityIndex();
 
   const sortWorkspaces = (list: Workspace[]): Workspace[] => {
@@ -450,9 +462,11 @@ export function startDaemonServer(options: {
     },
   });
 
+  boundPort = server.port ?? options.config.port;
+
   const info: DaemonInfo = {
     host: options.config.host,
-    port: server.port ?? options.config.port,
+    port: boundPort,
     token,
     pid: process.pid,
     mock: options.config.mock,

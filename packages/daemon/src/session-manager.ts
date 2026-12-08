@@ -10,7 +10,12 @@ import type {
   SessionSummary,
   WsServerMessage,
 } from "@lagrange/shared";
-import { AcpClient, type AcpClientCallbacks, type AcpSessionHandle } from "./acp-client";
+import {
+  AcpClient,
+  type AcpClientCallbacks,
+  type AcpMcpServerConfig,
+  type AcpSessionHandle,
+} from "./acp-client";
 import {
   readAntigravityProjects,
   readAntigravityTitle,
@@ -20,6 +25,7 @@ import {
   readRecentAntigravityConversations,
 } from "./antigravity-index";
 import type { DaemonConfig } from "./config";
+import { LAGRANGE_SYSTEM_PROMPT_APPEND } from "./mcp-server";
 import { MockAcpSession } from "./mock-acp";
 import type { Store } from "./store";
 import { generateTitleForPrompt } from "./title-generator";
@@ -39,6 +45,11 @@ function deriveTitle(text: string): string {
   return line.length > 52 ? `${line.slice(0, 49)}...` : line || "New session";
 }
 
+export interface DaemonConnectionInfo {
+  url: string;
+  token: string;
+}
+
 export class SessionManager {
   private live = new Map<string, LiveSession>();
 
@@ -46,6 +57,7 @@ export class SessionManager {
     private store: Store,
     private config: DaemonConfig,
     private broadcast: (msg: WsServerMessage, sessionId?: string) => void,
+    private getDaemonConnection?: () => DaemonConnectionInfo | null,
   ) {}
 
   private getLive(sessionId: string): LiveSession {
@@ -391,6 +403,21 @@ export class SessionManager {
       },
     };
 
+    const mcpServers: AcpMcpServerConfig[] = [];
+    const daemonConn = this.getDaemonConnection?.();
+    if (daemonConn) {
+      mcpServers.push({
+        name: "lagrange",
+        command: process.execPath,
+        args: ["run", path.join(import.meta.dir, "mcp-server.ts")],
+        env: [
+          { name: "LAGRANGE_DAEMON_URL", value: daemonConn.url },
+          { name: "LAGRANGE_DAEMON_TOKEN", value: daemonConn.token },
+          { name: "LAGRANGE_SESSION_ID", value: sessionId },
+        ],
+      });
+    }
+
     live.spawning = (async () => {
       const handle: AcpSessionHandle = this.config.mock
         ? new MockAcpSession(sessionCwd, callbacks, session.acpSessionId)
@@ -401,6 +428,8 @@ export class SessionManager {
             resumeAcpSessionId: session.acpSessionId,
             loadHistory,
             autoApprove: this.config.autoApprove,
+            mcpServers,
+            systemPromptAppend: daemonConn ? LAGRANGE_SYSTEM_PROMPT_APPEND : undefined,
             callbacks,
           });
       live.handle = handle;
