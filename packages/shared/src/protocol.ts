@@ -196,6 +196,14 @@ export interface DaemonInfo {
   mock: boolean;
 }
 
+export interface LanInfo {
+  bindHost: string;
+  port: number;
+  lanEnabled: boolean;
+  urls: string[];
+  token: string;
+}
+
 export interface AcpListedSession {
   sessionId: string;
   cwd: string;

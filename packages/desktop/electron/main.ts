@@ -21,8 +21,9 @@ function readDaemonInfo(): DaemonInfo | null {
 
 async function isDaemonAlive(info: DaemonInfo | null): Promise<boolean> {
   if (!info) return false;
+  const host = info.host === "0.0.0.0" || info.host === "::" ? "127.0.0.1" : info.host;
   try {
-    const res = await fetch(`http://${info.host}:${info.port}/health`, {
+    const res = await fetch(`http://${host}:${info.port}/health`, {
       signal: AbortSignal.timeout(800),
     });
     return res.ok;

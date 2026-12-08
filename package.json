@@ -7,8 +7,11 @@
   ],
   "scripts": {
     "daemon": "bun run packages/daemon/src/index.ts",
+    "daemon:lan": "bun run packages/daemon/src/index.ts --lan",
     "daemon:mock": "bun run packages/daemon/src/index.ts --mock",
     "build:desktop": "bun run packages/desktop/scripts/build.ts",
+    "build:mobile": "bun run packages/mobile/scripts/build.ts",
+    "mobile:sync": "bun run --cwd packages/mobile cap:sync",
     "desktop": "bun run build:desktop && bun run --cwd packages/desktop start",
     "dev": "bun run desktop",
     "test": "bun test packages/daemon/test",

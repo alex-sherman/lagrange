@@ -41,11 +41,38 @@ function readJsonFile<T>(filePath: string): T | null {
   }
 }
 
-export function loadConfig(dataDir: string, overrides?: Partial<DaemonConfig>): DaemonConfig {
+export function getLanAddresses(): string[] {
+  const nets = os.networkInterfaces();
+  const addrs: string[] = [];
+  for (const entries of Object.values(nets)) {
+    if (!entries) {
+      continue;
+    }
+    for (const info of entries) {
+      if (info.family === "IPv4" && !info.internal && !info.address.startsWith("169.254.")) {
+        addrs.push(info.address);
+      }
+    }
+  }
+  const rank = (ip: string): number => {
+    if (ip.startsWith("192.168.")) return 0;
+    if (ip.startsWith("10.")) return 1;
+    if (/^172\.(1[6-9]|2\d|3[0-1])\./.test(ip)) return 2;
+    return 3;
+  };
+  return [...new Set(addrs)].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+}
+
+export function loadConfig(
+  dataDir: string,
+  overrides?: Partial<DaemonConfig> & { lan?: boolean },
+): DaemonConfig {
   const fileCfg = readJsonFile<Partial<DaemonConfig>>(path.join(dataDir, "config.json")) ?? {};
+  const lanMode = Boolean(overrides?.lan || process.env.LAGRANGE_LAN === "1");
+  const defaultHost = lanMode ? "0.0.0.0" : "127.0.0.1";
 
   return {
-    host: overrides?.host ?? process.env.LAGRANGE_HOST ?? fileCfg.host ?? "127.0.0.1",
+    host: overrides?.host ?? process.env.LAGRANGE_HOST ?? fileCfg.host ?? defaultHost,
     port: overrides?.port ?? (process.env.LAGRANGE_PORT ? Number(process.env.LAGRANGE_PORT) : fileCfg.port ?? 4555),
     agyPath: resolveAgyPath(overrides?.agyPath ?? process.env.LAGRANGE_AGY_PATH ?? fileCfg.agyPath),
     appDataDir: overrides?.appDataDir ?? process.env.LAGRANGE_APP_DATA_DIR ?? fileCfg.appDataDir ?? "antigravity",

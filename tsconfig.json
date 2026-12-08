@@ -12,16 +12,22 @@
     "isolatedModules": true,
     "noEmit": true,
     "paths": {
-      "@lagrange/shared": ["./packages/shared/src/index.ts"]
+      "@lagrange/shared": ["./packages/shared/src/index.ts"],
+      "@lagrange/ui": ["./packages/ui/src/index.ts"]
     }
   },
   "include": [
     "packages/shared/src/**/*.ts",
     "packages/daemon/src/**/*.ts",
     "packages/daemon/test/**/*.ts",
+    "packages/ui/src/**/*.ts",
+    "packages/ui/src/**/*.tsx",
     "packages/desktop/src/**/*.ts",
     "packages/desktop/src/**/*.tsx",
     "packages/desktop/electron/**/*.ts",
-    "packages/desktop/scripts/**/*.ts"
+    "packages/desktop/scripts/**/*.ts",
+    "packages/mobile/src/**/*.ts",
+    "packages/mobile/src/**/*.tsx",
+    "packages/mobile/scripts/**/*.ts"
   ]
 }

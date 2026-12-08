@@ -6,3 +6,10 @@ Thumbs.db
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm
+
+packages/mobile/android/.gradle/
+packages/mobile/android/build/
+packages/mobile/android/app/build/
+packages/mobile/android/local.properties
+packages/mobile/android/capacitor-cordova-android-plugins/
+packages/mobile/android/app/src/main/assets/public/

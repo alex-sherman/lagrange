@@ -5,6 +5,7 @@ import path from "node:path";
 import type {
   DaemonInfo,
   GitFileSection,
+  LanInfo,
   PromptPayload,
   Workspace,
   WsClientMessage,
@@ -15,6 +16,7 @@ import { readAntigravityProjectOrder } from "./antigravity-index";
 import {
   clearDaemonInfo,
   type DaemonConfig,
+  getLanAddresses,
   readDaemonInfo,
   saveConfigPatch,
   writeDaemonInfo,
@@ -129,6 +131,24 @@ export function startDaemonServer(options: {
 
       if (!isAuthorized(req, url)) {
         return json({ error: "Unauthorized" }, 401);
+      }
+
+      if (url.pathname === "/lan-info" && req.method === "GET") {
+        const port = server.port ?? options.config.port;
+        const bindHost = options.config.host;
+        const lanEnabled = bindHost === "0.0.0.0" || bindHost === "::" || (bindHost !== "127.0.0.1" && bindHost !== "localhost");
+        const urls =
+          bindHost === "0.0.0.0" || bindHost === "::"
+            ? getLanAddresses().map((ip) => `http://${ip}:${port}`)
+            : [`http://${bindHost}:${port}`];
+        const lanInfo: LanInfo = {
+          bindHost,
+          port,
+          lanEnabled,
+          urls,
+          token,
+        };
+        return json(lanInfo);
       }
 
       if (url.pathname === "/ws") {

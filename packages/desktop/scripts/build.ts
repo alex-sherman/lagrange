@@ -2,6 +2,7 @@ import { copyFileSync, mkdirSync } from "node:fs";
 import path from "node:path";
 
 const desktopDir = path.resolve(import.meta.dir, "..");
+const uiDir = path.resolve(desktopDir, "../ui");
 const distElectron = path.join(desktopDir, "dist/electron");
 const distRenderer = path.join(desktopDir, "dist/renderer");
 
@@ -38,5 +39,5 @@ for (const res of builds) {
 }
 
 copyFileSync(path.join(desktopDir, "src/index.html"), path.join(distRenderer, "index.html"));
-copyFileSync(path.join(desktopDir, "src/styles.css"), path.join(distRenderer, "styles.css"));
+copyFileSync(path.join(uiDir, "src/styles.css"), path.join(distRenderer, "styles.css"));
 console.log("Built @lagrange/desktop cleanly.");

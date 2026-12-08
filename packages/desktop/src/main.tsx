@@ -1,7 +1,24 @@
 import { createRoot } from "react-dom/client";
-import { App } from "./App";
+import { App, daemonInfoToConnection, type PlatformAdapter } from "@lagrange/ui";
+
+const desktopPlatform: PlatformAdapter = {
+  kind: "desktop",
+  async getConnection() {
+    const info = await window.lagrange.getDaemonInfo();
+    return daemonInfoToConnection(info);
+  },
+  pickWorkspaceFolder: () => window.lagrange.pickWorkspaceFolder(),
+  openFolder: (absPath) => window.lagrange.openFolder(absPath),
+  openInEditor: (absPath, line) => window.lagrange.openInEditor(absPath, line),
+  copyText: (text) => window.lagrange.copyText(text),
+  windowControls: {
+    minimize: () => window.lagrange.windowMinimize(),
+    toggleMaximize: () => window.lagrange.windowToggleMaximize(),
+    close: () => window.lagrange.windowClose(),
+  },
+};
 
 const rootEl = document.getElementById("root");
 if (rootEl) {
-  createRoot(rootEl).render(<App />);
+  createRoot(rootEl).render(<App platform={desktopPlatform} />);
 }
