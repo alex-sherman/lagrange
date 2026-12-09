@@ -46,6 +46,7 @@ function json(data: unknown, status = 200): Response {
     status,
     headers: {
       "Content-Type": "application/json",
+      "Connection": "close",
       "Access-Control-Allow-Origin": "*",
       "Access-Control-Allow-Headers": "Authorization, Content-Type",
       "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
@@ -144,6 +145,7 @@ export function startDaemonServer(options: {
   const server = Bun.serve<WsClientData>({
     hostname: options.config.host,
     port: options.config.port,
+    idleTimeout: 120,
     async fetch(req, srv) {
       const url = new URL(req.url);
       if (req.method === "OPTIONS") return json({ ok: true });
