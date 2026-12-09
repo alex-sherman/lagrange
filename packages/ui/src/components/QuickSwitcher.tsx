@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { AcpListedSession, SessionSummary, Workspace } from "@lagrange/shared";
+import { SessionRow } from "./SessionRow";
 
 export interface PaletteCommand {
   id: string;
@@ -12,6 +13,7 @@ interface QuickSwitcherProps {
   mode: "sessions" | "commands" | "import";
   workspaces: Workspace[];
   sessions: SessionSummary[];
+  activeSessionId?: string | null;
   externalSessions?: AcpListedSession[];
   loadingExternal?: boolean;
   commands: PaletteCommand[];
@@ -25,8 +27,7 @@ interface RowItem {
   title: string;
   subtitle?: string;
   badge?: string;
-  archived?: boolean;
-  status?: SessionSummary["status"];
+  session?: SessionSummary;
   run: () => void;
 }
 
@@ -47,6 +48,7 @@ export function QuickSwitcher({
   mode,
   workspaces,
   sessions,
+  activeSessionId = null,
   externalSessions = [],
   loadingExternal = false,
   commands,
@@ -98,18 +100,29 @@ export function QuickSwitcher({
         }));
     }
 
-    // Float needs_approval and running sessions to the top, and place archived sessions below active ones
+    // Float unread sessions to the top, followed by needs_approval and running, with archived at the bottom
     const priority = (s: SessionSummary) => {
-      if (s.status === "needs_approval") return 0;
-      if (s.status === "running") return 1;
-      if (s.archived) return 4;
-      return s.unread ? 2 : 3;
+      if (s.archived) {
+        return 4;
+      }
+      if (s.unread) {
+        return 0;
+      }
+      if (s.status === "needs_approval") {
+        return 1;
+      }
+      if (s.status === "running") {
+        return 2;
+      }
+      return 3;
     };
 
-    const sorted = [...sessions].sort((a, b) => {
-      const p = priority(a) - priority(b);
-      return p !== 0 ? p : b.updatedAt - a.updatedAt;
-    });
+    const sorted = sessions
+      .filter((s) => s.id !== activeSessionId)
+      .sort((a, b) => {
+        const p = priority(a) - priority(b);
+        return p !== 0 ? p : b.updatedAt - a.updatedAt;
+      });
 
     return sorted
       .filter((s) => {
@@ -125,22 +138,26 @@ export function QuickSwitcher({
           id: s.id,
           title: s.title,
           subtitle: ws?.name ?? "",
-          status: s.archived ? undefined : s.status,
-          archived: s.archived,
-          badge: s.archived
-            ? "archived"
-            : s.status === "running"
-              ? "running"
-              : s.status === "needs_approval"
-                ? "approval"
-                : undefined,
+          badge: s.archived ? "archived" : undefined,
+          session: s,
           run: () => {
             onSelectSession(s);
             onClose();
           },
         };
       });
-  }, [mode, commands, sessions, externalSessions, wsMap, query, onSelectSession, onImportSession, onClose]);
+  }, [
+    mode,
+    commands,
+    sessions,
+    activeSessionId,
+    externalSessions,
+    wsMap,
+    query,
+    onSelectSession,
+    onImportSession,
+    onClose,
+  ]);
 
   useEffect(() => {
     navSourceRef.current = "keyboard";
@@ -227,33 +244,55 @@ export function QuickSwitcher({
               No matching {mode === "commands" ? "commands" : "sessions"}.
             </div>
           )}
-          {rows.map((row, idx) => (
-            <button
-              key={row.id}
-              ref={(el) => {
-                rowRefs.current[idx] = el;
-              }}
-              type="button"
-              className={`modal-row${row.archived ? " archived" : ""}${idx === selectedIdx ? " selected" : ""}`}
-              onMouseMove={(e) => {
-                const prev = lastMouseRef.current;
-                if (prev && prev.x === e.clientX && prev.y === e.clientY) return;
-                lastMouseRef.current = { x: e.clientX, y: e.clientY };
-                navSourceRef.current = "mouse";
-                setSelectedIdx(idx);
-              }}
-              onClick={row.run}
-            >
-              <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
-                {row.status && <span className={`status-dot ${row.status}`} />}
-                <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                  {row.title}
-                </span>
-                {row.subtitle && <span className="modal-row-sub">· {row.subtitle}</span>}
-              </div>
-              {row.badge && <span className="kbd">{row.badge}</span>}
-            </button>
-          ))}
+          {rows.map((row, idx) => {
+            const onRowMouseMove = (e: React.MouseEvent<HTMLButtonElement>) => {
+              const prev = lastMouseRef.current;
+              if (prev && prev.x === e.clientX && prev.y === e.clientY) {
+                return;
+              }
+              lastMouseRef.current = { x: e.clientX, y: e.clientY };
+              navSourceRef.current = "mouse";
+              setSelectedIdx(idx);
+            };
+
+            if (row.session) {
+              return (
+                <SessionRow
+                  key={row.id}
+                  ref={(el) => {
+                    rowRefs.current[idx] = el;
+                  }}
+                  session={row.session}
+                  active={idx === selectedIdx}
+                  subtitle={row.subtitle}
+                  badge={row.badge}
+                  onMouseMove={onRowMouseMove}
+                  onClick={row.run}
+                />
+              );
+            }
+
+            return (
+              <button
+                key={row.id}
+                ref={(el) => {
+                  rowRefs.current[idx] = el;
+                }}
+                type="button"
+                className={`modal-row${idx === selectedIdx ? " selected" : ""}`}
+                onMouseMove={onRowMouseMove}
+                onClick={row.run}
+              >
+                <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+                  <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {row.title}
+                  </span>
+                  {row.subtitle && <span className="modal-row-sub">· {row.subtitle}</span>}
+                </div>
+                {row.badge && <span className="kbd">{row.badge}</span>}
+              </button>
+            );
+          })}
         </div>
       </div>
     </div>

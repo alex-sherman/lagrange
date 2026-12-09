@@ -1014,6 +1014,7 @@ function AppInner({ platform }: AppProps) {
           mode={modalMode}
           workspaces={workspaces}
           sessions={sessions}
+          activeSessionId={activeSessionId}
           externalSessions={externalSessions}
           loadingExternal={loadingExternal}
           commands={commands}

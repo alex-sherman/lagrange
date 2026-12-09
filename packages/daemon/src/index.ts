@@ -1,38 +1,11 @@
-import { appendFileSync, existsSync, statSync, truncateSync } from "node:fs";
-import path from "node:path";
 import { getDataDir, getLanAddresses, loadConfig } from "./config";
+import { initLogger, logLine } from "./logger";
 import { startDaemonServer } from "./server";
-
-const MAX_LOG_BYTES = 5 * 1024 * 1024;
 
 const mock = process.argv.includes("--mock");
 const lan = process.argv.includes("--lan");
 const dataDir = getDataDir();
-const logPath = path.join(dataDir, "daemon.log");
-
-if (existsSync(logPath)) {
-  try {
-    if (statSync(logPath).size > MAX_LOG_BYTES) {
-      truncateSync(logPath, 0);
-    }
-  } catch {
-    // Ignore log rotation errors
-  }
-}
-
-function logLine(level: "INFO" | "ERROR", message: string): void {
-  const line = `[${new Date().toISOString()}] [${level}] [pid=${process.pid}] ${message}\n`;
-  try {
-    appendFileSync(logPath, line, "utf8");
-  } catch {
-    // Ignore write errors
-  }
-  if (level === "ERROR") {
-    console.error(message);
-  } else {
-    console.log(message);
-  }
-}
+initLogger(dataDir);
 
 process.on("uncaughtException", (err) => {
   logLine("ERROR", `uncaughtException: ${err.stack ?? err.message}`);

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { SessionSummary, Workspace } from "@lagrange/shared";
+import { SessionRow } from "./SessionRow";
 
 interface SidebarProps {
   workspaces: Workspace[];
@@ -21,14 +22,6 @@ interface ContextMenuState {
   x: number;
   y: number;
   confirmDelete: boolean;
-}
-
-function dotClass(s: SessionSummary): string | null {
-  if (s.status === "needs_approval") return "status-dot needs_approval";
-  if (s.status === "running") return "status-dot running";
-  if (s.status === "error") return "status-dot error";
-  if (s.unread) return "status-dot unread";
-  return null;
 }
 
 export function Sidebar({
@@ -213,7 +206,6 @@ export function Sidebar({
                   </button>
                 )}
                 {wsSessions.map((s) => {
-                  const dot = dotClass(s);
                   if (renamingId === s.id) {
                     return (
                       <div key={s.id} className="session-rename-wrap">
@@ -237,20 +229,13 @@ export function Sidebar({
                     );
                   }
                   return (
-                    <button
+                    <SessionRow
                       key={s.id}
-                      type="button"
-                      className={`session-item${s.id === activeSessionId ? " active" : ""}`}
+                      session={s}
+                      active={s.id === activeSessionId}
                       onClick={() => onSelectSession(s)}
                       onContextMenu={(e) => openContextMenu(e, s, ws)}
-                    >
-                      <div className="session-item-main">
-                        <span className="session-item-title" title={s.title}>
-                          {s.title}
-                        </span>
-                      </div>
-                      {dot && <span className={dot} />}
-                    </button>
+                    />
                   );
                 })}
               </div>

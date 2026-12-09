@@ -13,6 +13,7 @@ import type {
 } from "@lagrange/shared";
 import type { ServerWebSocket } from "bun";
 import { readAntigravityProjectOrder } from "./antigravity-index";
+import { logLine } from "./logger";
 import {
   clearDaemonInfo,
   type DaemonConfig,
@@ -480,6 +481,8 @@ export function startDaemonServer(options: {
         return json({ error: "Not found" }, 404);
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
+        const detail = err instanceof Error ? (err.stack ?? err.message) : String(err);
+        logLine("ERROR", `HTTP ${req.method} ${url.pathname} failed: ${detail}`);
         return json({ error: message }, 500);
       }
     },

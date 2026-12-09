@@ -1,4 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { logLine } from "./logger";
 import type {
   AcpListedSession,
   ConfigOption,
@@ -98,8 +99,12 @@ function extractLocations(raw: unknown): ToolCallLocation[] | undefined {
 export class AcpClient implements AcpSessionHandle {
   private proc: ChildProcessWithoutNullStreams;
   private nextId = 1;
-  private pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
+  private pending = new Map<
+    number,
+    { method: string; resolve: (v: unknown) => void; reject: (e: Error) => void }
+  >();
   private closed = false;
+  private stderrTail = "";
   public acpSessionId = "";
   public configOptions: ConfigOption[] = [];
 
@@ -110,10 +115,28 @@ export class AcpClient implements AcpSessionHandle {
   ) {
     this.proc = proc;
     this.attachStreams();
+    this.proc.on("error", (err) => {
+      if (!this.closed) {
+        logLine("ERROR", `agy acp process error: ${err.stack ?? err.message}`);
+        for (const [, p] of this.pending) {
+          p.reject(new Error(`agy acp process error: ${err.message}`));
+        }
+        this.pending.clear();
+      }
+    });
     this.proc.on("exit", (code) => {
       if (!this.closed) {
+        const pendingMethods = [...this.pending.values()].map((p) => p.method).join(", ");
+        const stderrNote = this.stderrTail.trim();
+        logLine(
+          "ERROR",
+          `agy acp exited unexpectedly (code=${code}, acpSession=${this.acpSessionId || "none"}, pending=[${pendingMethods}])${stderrNote ? `\nstderr: ${stderrNote}` : ""}`,
+        );
+        const errMsg = stderrNote
+          ? `agy acp exited unexpectedly (code ${code}): ${stderrNote.slice(-300)}`
+          : `agy acp exited unexpectedly (code ${code})`;
         for (const [, p] of this.pending) {
-          p.reject(new Error(`agy acp exited unexpectedly (code ${code})`));
+          p.reject(new Error(errMsg));
         }
         this.pending.clear();
         this.callbacks.onExit(code);
@@ -190,13 +213,17 @@ export class AcpClient implements AcpSessionHandle {
         ...meta,
       };
       const primaryMethod = options.loadHistory ? "session/load" : "session/resume";
-      sessionRes = (await client.request(primaryMethod, params).catch(() => undefined)) as
-        | Record<string, unknown>
-        | undefined;
+      sessionRes = (await client.request(primaryMethod, params).catch((err) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        logLine("WARN", `ACP ${primaryMethod} failed for ${options.resumeAcpSessionId}: ${msg}`);
+        return undefined;
+      })) as Record<string, unknown> | undefined;
       if (!sessionRes && primaryMethod === "session/resume") {
-        sessionRes = (await client.request("session/load", params).catch(() => undefined)) as
-          | Record<string, unknown>
-          | undefined;
+        sessionRes = (await client.request("session/load", params).catch((err) => {
+          const msg = err instanceof Error ? err.message : String(err);
+          logLine("WARN", `ACP session/load fallback failed for ${options.resumeAcpSessionId}: ${msg}`);
+          return undefined;
+        })) as Record<string, unknown> | undefined;
       }
     }
     sessionRes ??= (await client.request("session/new", {
@@ -270,7 +297,7 @@ export class AcpClient implements AcpSessionHandle {
   private request(method: string, params: Record<string, unknown>): Promise<unknown> {
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
+      this.pending.set(id, { method, resolve, reject });
       this.sendRaw({ jsonrpc: "2.0", id, method, params });
     });
   }
@@ -294,6 +321,14 @@ export class AcpClient implements AcpSessionHandle {
         this.handleMessage(msg);
       }
     });
+
+    this.proc.stderr.setEncoding("utf8");
+    this.proc.stderr.on("data", (chunk: string) => {
+      this.stderrTail += chunk;
+      if (this.stderrTail.length > 4000) {
+        this.stderrTail = this.stderrTail.slice(-4000);
+      }
+    });
   }
 
   private handleMessage(msg: JsonRpcRequest): void {
@@ -303,6 +338,11 @@ export class AcpClient implements AcpSessionHandle {
       if (!waiter) return;
       this.pending.delete(Number(msg.id));
       if (msg.error) {
+        const detail = msg.error.data !== undefined ? ` data=${JSON.stringify(msg.error.data)}` : "";
+        logLine(
+          "ERROR",
+          `ACP RPC error (method=${waiter.method}, acpSession=${this.acpSessionId || "none"}, code=${msg.error.code}): ${msg.error.message}${detail}`,
+        );
         waiter.reject(new Error(msg.error.message || "ACP request error"));
       } else {
         waiter.resolve(msg.result);

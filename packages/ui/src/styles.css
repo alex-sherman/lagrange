@@ -268,7 +268,12 @@ button {
   background: var(--bg-hover);
 }
 
+.session-item.archived {
+  opacity: 0.68;
+}
+
 .session-item.active {
+  opacity: 1;
   background: var(--green-tile);
   border-color: rgba(12, 206, 97, 0.35);
   color: var(--text-heading);
@@ -280,6 +285,13 @@ button {
   gap: 7px;
   min-width: 0;
   flex: 1;
+}
+
+.session-item-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
 }
 
 .session-item-title {

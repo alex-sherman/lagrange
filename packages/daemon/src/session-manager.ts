@@ -18,6 +18,7 @@ import {
   type AcpSessionHandle,
 } from "./acp-client";
 import { runAgyProjectTurn } from "./agy-print";
+import { logLine } from "./logger";
 import {
   findAntigravityProjectIdForPath,
   getAntigravityIndexSignature,
@@ -330,6 +331,7 @@ export class SessionManager {
 
     void this.ensureHandle(sessionId, true).catch((err) => {
       const message = err instanceof Error ? err.message : String(err);
+      logLine("ERROR", `ensureHydrated failed (session=${sessionId}): ${message}`);
       this.emitEvent(sessionId, { type: "error", message });
     });
   }
@@ -347,6 +349,7 @@ export class SessionManager {
     if (this.store.getLastEventTs(session.id) === 0) {
       void this.ensureHandle(session.id, true).catch((err) => {
         const message = err instanceof Error ? err.message : String(err);
+        logLine("ERROR", `importAcpSession hydration failed (session=${session.id}): ${message}`);
         this.emitEvent(session.id, { type: "error", message });
       });
     }
@@ -487,6 +490,7 @@ export class SessionManager {
         live.handle = null;
         live.running = false;
         if (code && code !== 0) {
+          logLine("ERROR", `Agent process exited (session=${sessionId}, code=${code})`);
           this.emitEvent(sessionId, {
             type: "error",
             message: `Agent process exited with code ${code}`,
@@ -704,6 +708,11 @@ export class SessionManager {
       }
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
+      const detail = err instanceof Error ? (err.stack ?? err.message) : String(err);
+      logLine(
+        "ERROR",
+        `runTurn failed (session=${sessionId}, acp=${existing?.acpSessionId ?? "none"}): ${detail}`,
+      );
       this.emitEvent(sessionId, { type: "error", message });
       this.emitEvent(sessionId, { type: "turn_end", stopReason: "error" });
       this.updateAndBroadcast(sessionId, { status: "error" });
