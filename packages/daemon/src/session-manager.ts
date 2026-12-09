@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -16,7 +17,10 @@ import {
   type AcpMcpServerConfig,
   type AcpSessionHandle,
 } from "./acp-client";
+import { runAgyProjectTurn } from "./agy-print";
 import {
+  findAntigravityProjectIdForPath,
+  getAntigravityIndexSignature,
   readAntigravityProjects,
   readAntigravityTitle,
   readAntigravityUpdatedAt,
@@ -24,6 +28,7 @@ import {
   readHiddenAntigravityIds,
   readRecentAntigravityConversations,
 } from "./antigravity-index";
+import { readAntigravityTranscript } from "./antigravity-transcript";
 import type { DaemonConfig } from "./config";
 import { LAGRANGE_SYSTEM_PROMPT_APPEND } from "./mcp-server";
 import { MockAcpSession } from "./mock-acp";
@@ -38,6 +43,7 @@ interface LiveSession {
   pendingApproval: PendingApproval | null;
   approvalResolver: ((optionId: string) => void) | null;
   pendingConfig: Record<string, string> | null;
+  cancelActiveTurn: (() => void) | null;
 }
 
 function deriveTitle(text: string): string {
@@ -52,6 +58,8 @@ export interface DaemonConnectionInfo {
 
 export class SessionManager {
   private live = new Map<string, LiveSession>();
+  private transcriptMtime = new Map<string, number>();
+  private lastIndexSig = "";
 
   constructor(
     private store: Store,
@@ -71,6 +79,7 @@ export class SessionManager {
         pendingApproval: null,
         approvalResolver: null,
         pendingConfig: null,
+        cancelActiveTurn: null,
       };
       this.live.set(sessionId, entry);
     }
@@ -133,14 +142,34 @@ export class SessionManager {
     return updated ? this.broadcastSession(updated) : null;
   }
 
+  syncFromAntigravityIndexIfChanged(limit = 200): SessionSummary[] {
+    if (this.config.mock) {
+      return [];
+    }
+    const sig = getAntigravityIndexSignature(this.config.appDataDir);
+    if (sig === this.lastIndexSig) {
+      return [];
+    }
+    this.lastIndexSig = sig;
+    return this.syncFromAntigravityIndex(limit);
+  }
+
   syncFromAntigravityIndex(limit = 200): SessionSummary[] {
     if (this.config.mock) return [];
+    this.lastIndexSig = getAntigravityIndexSignature(this.config.appDataDir);
     const hiddenIds = readHiddenAntigravityIds(this.config.appDataDir);
     if (hiddenIds.size > 0) {
+      const now = Date.now();
       for (const existing of this.store.listSessions()) {
-        if (existing.acpSessionId && hiddenIds.has(existing.acpSessionId)) {
-          this.deleteSession(existing.id, false);
+        if (!existing.acpSessionId || !hiddenIds.has(existing.acpSessionId)) {
+          continue;
         }
+        const live = this.live.get(existing.id);
+        // Never prune an in-flight or brand-new session whose step_count is still 0 in Antigravity
+        if (live?.running || live?.spawning || now - existing.createdAt < 60_000) {
+          continue;
+        }
+        this.deleteSession(existing.id, false);
       }
     }
 
@@ -238,16 +267,60 @@ export class SessionManager {
 
   ensureHydrated(sessionId: string): void {
     const session = this.store.getSession(sessionId);
-    if (!session?.acpSessionId || this.config.mock) return;
+    if (!session?.acpSessionId || this.config.mock) {
+      return;
+    }
     this.syncTitleFromAntigravity(sessionId);
     const live = this.live.get(sessionId);
-    if (live?.running || live?.spawning) return;
+    if (live?.running || live?.spawning) {
+      return;
+    }
 
+    // Fast path: read & live-tail Antigravity's transcript_full.jsonl / transcript.jsonl directly
+    // (no agy acp spawn required just to view or watch a conversation running in Antigravity).
+    const prevMtime = this.transcriptMtime.get(sessionId) ?? 0;
     const lastEventTs = this.store.getLastEventTs(sessionId);
+    const transcript = readAntigravityTranscript(
+      this.config.appDataDir,
+      session.acpSessionId,
+      lastEventTs > 0 ? prevMtime : 0,
+    );
+
+    if (transcript) {
+      if (transcript.unchanged) {
+        return;
+      }
+      this.transcriptMtime.set(sessionId, transcript.mtimeMs);
+      if (transcript.events.length > 0) {
+        // Close any idle ACP handle if the conversation advanced externally in Antigravity
+        if (prevMtime > 0 && live?.handle) {
+          live.handle.close();
+          live.handle = null;
+        }
+        const saved = this.store.replaceEventsBatch(sessionId, transcript.events);
+        if (saved.length > 0) {
+          const page = this.store.listEventTail(sessionId, { limit: 20 });
+          this.broadcast(
+            {
+              type: "session_events",
+              sessionId,
+              events: page.events,
+              replace: true,
+              hasMore: page.hasMore,
+            },
+            sessionId,
+          );
+        }
+      }
+      return;
+    }
+
     const externalUpdatedAt = readAntigravityUpdatedAt(this.config.appDataDir, session.acpSessionId);
     const isStale = Boolean(externalUpdatedAt && externalUpdatedAt > lastEventTs + 1500);
 
-    if (lastEventTs > 0 && !isStale) return;
+    if (lastEventTs > 0 && !isStale) {
+      return;
+    }
 
     // Close stale handle if conversation was updated externally in Antigravity Desktop
     if (isStale && live?.handle) {
@@ -300,13 +373,32 @@ export class SessionManager {
   }
 
   deleteSession(sessionId: string, rememberDeletedAcp = true): boolean {
+    const existing = this.store.getSession(sessionId);
     const live = this.live.get(sessionId);
     if (live) {
+      live.cancelActiveTurn?.();
       live.handle?.close();
       this.live.delete(sessionId);
     }
+    this.transcriptMtime.delete(sessionId);
     const deleted = this.store.deleteSession(sessionId, rememberDeletedAcp);
     if (deleted) {
+      if (rememberDeletedAcp && !this.config.mock && existing?.acpSessionId) {
+        try {
+          const proc = spawn(
+            this.config.agyPath,
+            ["conversations", "clean", "--yes", existing.acpSessionId],
+            {
+              cwd: os.homedir(),
+              stdio: "ignore",
+              windowsHide: true,
+            },
+          );
+          proc.unref();
+        } catch {
+          // Ignore cleanup errors if agy binary is unavailable
+        }
+      }
       this.broadcast({ type: "session_deleted", sessionId });
     }
     return deleted;
@@ -524,7 +616,7 @@ export class SessionManager {
     }
     const current = this.store.getSession(sessionId);
     if (current && current.title !== generated.title) {
-      this.updateAndBroadcast(sessionId, { title: generated.title });
+      this.updateAndBroadcast(sessionId, { title: generated.title, lockTitle: true });
     }
   }
 
@@ -554,9 +646,50 @@ export class SessionManager {
     this.emitEvent(sessionId, { type: "turn_start" });
 
     try {
-      const handle = await this.ensureHandle(sessionId);
-      const res = await handle.prompt(payload);
-      this.emitEvent(sessionId, { type: "turn_end", stopReason: res.stopReason });
+      const workspace = existing ? this.store.getWorkspace(existing.workspaceId) : null;
+      const projectId =
+        !this.config.mock &&
+        existing &&
+        !existing.acpSessionId &&
+        !live.handle &&
+        workspace &&
+        (!payload.attachments || payload.attachments.length === 0)
+          ? findAntigravityProjectIdForPath(workspace.path)
+          : null;
+
+      let stopReason: string | undefined = "end_turn";
+      if (projectId && projectId !== "outside-of-project" && workspace) {
+        const sessionCwd =
+          existing?.cwd && existsSync(existing.cwd) ? existing.cwd : workspace.path;
+        const turnRes = await runAgyProjectTurn({
+          agyPath: this.config.agyPath,
+          cwd: sessionCwd,
+          projectId,
+          promptText: payload.text,
+          model: live.pendingConfig?.model,
+          effort: live.pendingConfig?.thought_level ?? "medium",
+          autoApprove: this.config.autoApprove,
+          onConversationId: (convId) => {
+            this.updateAndBroadcast(sessionId, { acpSessionId: convId });
+          },
+          onTextDelta: (text) => {
+            this.emitEvent(sessionId, { type: "agent_message_chunk", text });
+          },
+          onStepDone: () => {
+            this.broadcast({ type: "git_dirty", workspaceId: workspace.id });
+          },
+          onRegisterCancel: (fn) => {
+            live.cancelActiveTurn = fn;
+          },
+        });
+        stopReason = turnRes.stopReason;
+      } else {
+        const handle = await this.ensureHandle(sessionId);
+        const res = await handle.prompt(payload);
+        stopReason = res.stopReason;
+      }
+
+      this.emitEvent(sessionId, { type: "turn_end", stopReason });
       const finished = this.updateAndBroadcast(sessionId, {
         status: "idle",
         unread: true,
@@ -575,6 +708,7 @@ export class SessionManager {
       this.emitEvent(sessionId, { type: "turn_end", stopReason: "error" });
       this.updateAndBroadcast(sessionId, { status: "error" });
     } finally {
+      live.cancelActiveTurn = null;
       live.running = false;
       const next = live.queue.shift();
       if (next) {
@@ -587,6 +721,10 @@ export class SessionManager {
     const live = this.live.get(sessionId);
     if (!live) return;
     live.queue = [];
+    if (live.cancelActiveTurn) {
+      live.cancelActiveTurn();
+      live.cancelActiveTurn = null;
+    }
     if (live.handle) {
       await live.handle.cancel();
     }

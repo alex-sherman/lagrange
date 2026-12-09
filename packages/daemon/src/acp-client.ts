@@ -183,15 +183,21 @@ export class AcpClient implements AcpSessionHandle {
 
     let sessionRes: Record<string, unknown> | undefined;
     if (options.resumeAcpSessionId) {
-      const method = options.loadHistory ? "session/load" : "session/resume";
-      sessionRes = (await client
-        .request(method, {
-          sessionId: options.resumeAcpSessionId,
-          cwd: options.cwd,
-          mcpServers,
-          ...meta,
-        })
-        .catch(() => undefined)) as Record<string, unknown> | undefined;
+      const params = {
+        sessionId: options.resumeAcpSessionId,
+        cwd: options.cwd,
+        mcpServers,
+        ...meta,
+      };
+      const primaryMethod = options.loadHistory ? "session/load" : "session/resume";
+      sessionRes = (await client.request(primaryMethod, params).catch(() => undefined)) as
+        | Record<string, unknown>
+        | undefined;
+      if (!sessionRes && primaryMethod === "session/resume") {
+        sessionRes = (await client.request("session/load", params).catch(() => undefined)) as
+          | Record<string, unknown>
+          | undefined;
+      }
     }
     sessionRes ??= (await client.request("session/new", {
       cwd: options.cwd,

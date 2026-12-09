@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -32,36 +32,63 @@ async function isDaemonAlive(info: DaemonInfo | null): Promise<boolean> {
   }
 }
 
+let ownedDaemonChild: ChildProcess | null = null;
+
+function stopOwnedDaemon(): void {
+  const child = ownedDaemonChild;
+  ownedDaemonChild = null;
+  if (!child || child.killed) {
+    return;
+  }
+  try {
+    child.kill();
+  } catch {
+    // Ignore kill errors on shutdown
+  }
+}
+
 async function ensureDaemon(): Promise<DaemonInfo> {
   const existing = readDaemonInfo();
-  if (await isDaemonAlive(existing)) return existing!;
+  if (await isDaemonAlive(existing)) {
+    return existing!;
+  }
 
-  // Spawn detached Bun daemon so it stays alive when the Electron window closes.
+  // Spawn Bun daemon as a child of the Electron app so it exits when Electron quits.
   const desktopDir = app.getAppPath();
   const repoRoot = path.resolve(desktopDir, "../..");
   const daemonEntry = path.join(repoRoot, "packages/daemon/src/index.ts");
   const args = ["run", daemonEntry];
-  if (process.env.LAGRANGE_MOCK === "1") args.push("--mock");
+  if (process.env.LAGRANGE_MOCK === "1") {
+    args.push("--mock");
+  }
 
   const dataDir = getDataDir();
   mkdirSync(dataDir, { recursive: true });
   const logFd = openSync(path.join(dataDir, "daemon.log"), "a");
   const child = spawn("bun", args, {
     cwd: repoRoot,
-    detached: true,
+    detached: false,
     stdio: ["ignore", logFd, logFd],
     windowsHide: true,
   });
-  child.unref();
   closeSync(logFd);
+  ownedDaemonChild = child;
+  child.once("exit", () => {
+    if (ownedDaemonChild === child) {
+      ownedDaemonChild = null;
+    }
+  });
 
   const deadline = Date.now() + 8000;
   while (Date.now() < deadline) {
     await new Promise((r) => setTimeout(r, 150));
     const info = readDaemonInfo();
-    if (await isDaemonAlive(info)) return info!;
+    if (await isDaemonAlive(info)) {
+      return info!;
+    }
   }
 
+  stopOwnedDaemon();
   throw new Error("Timed out waiting for Lagrange daemon to start.");
 }
 
@@ -170,7 +197,13 @@ app.whenReady().then(() => {
   });
 });
 
+app.on("before-quit", () => {
+  stopOwnedDaemon();
+});
+
 app.on("window-all-closed", () => {
-  // Daemon intentionally remains running in the background.
-  if (process.platform !== "darwin") app.quit();
+  stopOwnedDaemon();
+  if (process.platform !== "darwin") {
+    app.quit();
+  }
 });

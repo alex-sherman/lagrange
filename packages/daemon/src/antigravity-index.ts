@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -98,6 +98,42 @@ export function readAntigravityProjects(): Map<string, AntigravityProjectMeta> {
     // Ignore read errors
   }
   return result;
+}
+
+export function findAntigravityProjectIdForPath(
+  workspacePath: string,
+  projects = readAntigravityProjects(),
+): string | null {
+  const target = path.resolve(workspacePath).toLowerCase();
+  if (target === path.resolve(os.homedir()).toLowerCase()) {
+    return "outside-of-project";
+  }
+  for (const proj of projects.values()) {
+    if (proj.archived || !proj.primaryPath) {
+      continue;
+    }
+    if (path.resolve(proj.primaryPath).toLowerCase() === target) {
+      return proj.id;
+    }
+  }
+  return null;
+}
+
+export function getAntigravityIndexSignature(appDataDir: string): string {
+  const dbPath = path.join(os.homedir(), ".gemini", appDataDir, "conversation_summaries.db");
+  const walPath = `${dbPath}-wal`;
+  const statPart = (p: string): string => {
+    if (!existsSync(p)) {
+      return "0:0";
+    }
+    try {
+      const st = statSync(p);
+      return `${st.mtimeMs}:${st.size}`;
+    } catch {
+      return "0:0";
+    }
+  };
+  return `${statPart(dbPath)}|${statPart(walPath)}`;
 }
 
 function withSummaryDb<T>(appDataDir: string, fallback: T, fn: (db: Database) => T): T {

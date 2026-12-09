@@ -119,11 +119,15 @@ export function startDaemonServer(options: {
     });
   };
 
-  // Lightweight 3s check for external Antigravity Desktop updates on currently viewed sessions
+  // Lightweight 3s sync: pick up new/updated Antigravity conversations (only when DB changed)
+  // and live-tail transcript.jsonl for currently viewed sessions.
   const externalSyncTimer = setInterval(() => {
+    sessions.syncFromAntigravityIndexIfChanged();
     const activeIds = new Set<string>();
     for (const ws of clients) {
-      for (const sid of ws.data.subscriptions) activeIds.add(sid);
+      for (const sid of ws.data.subscriptions) {
+        activeIds.add(sid);
+      }
     }
     for (const sid of activeIds) {
       sessions.ensureHydrated(sid);
