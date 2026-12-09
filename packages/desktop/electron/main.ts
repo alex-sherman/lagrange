@@ -127,10 +127,86 @@ async function createWindow() {
     }
   });
 
-  await mainWindow.loadFile(path.join(app.getAppPath(), "dist/renderer/index.html"));
+  const rendererHtmlPath = path.join(app.getAppPath(), "dist/renderer/index.html");
+  const normalizedRendererPath = rendererHtmlPath.replace(/\\/g, "/").toLowerCase();
+
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    void openExternalOrFileUrl(url);
+    return { action: "deny" };
+  });
+
+  mainWindow.webContents.on("will-navigate", (event, url) => {
+    const parsedFile = parseFileUrl(url);
+    if (parsedFile && parsedFile.filePath.replace(/\\/g, "/").toLowerCase() === normalizedRendererPath) {
+      return;
+    }
+    event.preventDefault();
+    void openExternalOrFileUrl(url);
+  });
+
+  await mainWindow.loadFile(rendererHtmlPath);
   mainWindow.on("closed", () => {
     mainWindow = null;
   });
+}
+
+function parseFileUrl(rawUrl: string): { filePath: string; line?: number } | null {
+  if (!/^file:\/\//i.test(rawUrl)) {
+    return null;
+  }
+  const stripped = rawUrl.replace(/^file:\/\//i, "");
+  const decoded = decodeURIComponent(stripped);
+  const [withoutHash, hash] = decoded.split("#");
+  let filePath = (withoutHash ?? "").replace(/^\/+([A-Za-z]:\/)/, "$1");
+  let line: number | undefined;
+
+  if (hash) {
+    const hashMatch = /^L?(\d+)/i.exec(hash);
+    if (hashMatch) {
+      line = Number(hashMatch[1]);
+    }
+  }
+  if (!line) {
+    const colonMatch = /:(\d+)(?::\d+)?$/.exec(filePath);
+    if (colonMatch) {
+      line = Number(colonMatch[1]);
+      filePath = filePath.slice(0, colonMatch.index);
+    }
+  }
+
+  return filePath ? { filePath, line } : null;
+}
+
+async function openFileInVsCode(absPath: string, line?: number): Promise<boolean> {
+  const normalized = absPath.replace(/\\/g, "/").replace(/^\/+([A-Za-z]:\/)/, "$1");
+  const encoded = normalized
+    .split("/")
+    .map((seg, idx) => (idx === 0 && /^[A-Za-z]:$/.test(seg) ? seg : encodeURIComponent(seg)))
+    .join("/");
+  const prefix = encoded.startsWith("/") ? "vscode://file" : "vscode://file/";
+  const lineSuffix = line && line > 0 ? `:${line}` : "";
+  const vscodeUrl = `${prefix}${encoded}${lineSuffix}`;
+
+  try {
+    await shell.openExternal(vscodeUrl);
+    return true;
+  } catch {
+    await shell.openPath(absPath);
+    return true;
+  }
+}
+
+async function openExternalOrFileUrl(url: string): Promise<boolean> {
+  const parsedFile = parseFileUrl(url);
+  if (parsedFile) {
+    return openFileInVsCode(parsedFile.filePath, parsedFile.line);
+  }
+  try {
+    await shell.openExternal(url);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 ipcMain.handle("lagrange:getDaemonInfo", async () => {
@@ -150,20 +226,11 @@ ipcMain.handle("lagrange:pickWorkspaceFolder", async () => {
 });
 
 ipcMain.handle("lagrange:openInEditor", async (_ev, absPath: string, line?: number) => {
-  const target = line && line > 0 ? `${absPath}:${line}` : absPath;
-  try {
-    const child = spawn("code", ["-g", target], {
-      detached: true,
-      stdio: "ignore",
-      shell: true,
-      windowsHide: true,
-    });
-    child.unref();
-    return true;
-  } catch {
-    await shell.openPath(absPath);
-    return true;
-  }
+  return openFileInVsCode(absPath, line);
+});
+
+ipcMain.handle("lagrange:openExternal", async (_ev, url: string) => {
+  return openExternalOrFileUrl(url);
 });
 
 ipcMain.handle("lagrange:openFolder", async (_ev, absPath: string) => {

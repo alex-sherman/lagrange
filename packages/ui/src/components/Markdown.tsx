@@ -5,6 +5,14 @@ import { usePlatform } from "../platform";
 
 const REMARK_PLUGINS = [remarkGfm];
 
+function allowSafeUrl(url: string): string {
+  const trimmed = url.trim();
+  if (/^(https?:|mailto:|file:|vscode:|obsidian:)/i.test(trimmed)) {
+    return trimmed;
+  }
+  return "";
+}
+
 interface MarkdownProps {
   text: string;
 }
@@ -15,12 +23,24 @@ export const Markdown = React.memo(function Markdown({ text }: MarkdownProps) {
   const components = useMemo<Components>(
     () => ({
       a({ href, children }) {
-        if (href?.startsWith("file:///")) {
-          const rawPath = decodeURIComponent(href.slice("file:///".length));
-          const [filePath, hash] = rawPath.split("#");
-          const lineNum = hash?.startsWith("L")
-            ? Number(hash.slice(1).split("-")[0])
-            : undefined;
+        if (href && /^file:\/\//i.test(href)) {
+          const decoded = decodeURIComponent(href.replace(/^file:\/\//i, ""));
+          const [withoutHash, hash] = decoded.split("#");
+          let filePath = (withoutHash ?? "").replace(/^\/+([A-Za-z]:\/)/, "$1");
+          let lineNum: number | undefined;
+          if (hash) {
+            const hashMatch = /^L?(\d+)/i.exec(hash);
+            if (hashMatch) {
+              lineNum = Number(hashMatch[1]);
+            }
+          }
+          if (!lineNum) {
+            const colonMatch = /:(\d+)(?::\d+)?$/.exec(filePath);
+            if (colonMatch) {
+              lineNum = Number(colonMatch[1]);
+              filePath = filePath.slice(0, colonMatch.index);
+            }
+          }
           return (
             <a
               href={href}
@@ -39,7 +59,22 @@ export const Markdown = React.memo(function Markdown({ text }: MarkdownProps) {
           );
         }
         return (
-          <a href={href} className="md-link" target="_blank" rel="noreferrer">
+          <a
+            href={href || undefined}
+            className="md-link"
+            target="_blank"
+            rel="noreferrer"
+            onClick={(e) => {
+              if (!href) {
+                e.preventDefault();
+                return;
+              }
+              if (platform.openExternal) {
+                e.preventDefault();
+                void platform.openExternal(href);
+              }
+            }}
+          >
             {children}
           </a>
         );
@@ -84,7 +119,11 @@ export const Markdown = React.memo(function Markdown({ text }: MarkdownProps) {
 
   return (
     <div className="md-body">
-      <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={components}>
+      <ReactMarkdown
+        remarkPlugins={REMARK_PLUGINS}
+        urlTransform={allowSafeUrl}
+        components={components}
+      >
         {text}
       </ReactMarkdown>
     </div>

@@ -10,6 +10,7 @@ const desktopPlatform: PlatformAdapter = {
   pickWorkspaceFolder: () => window.lagrange.pickWorkspaceFolder(),
   openFolder: (absPath) => window.lagrange.openFolder(absPath),
   openInEditor: (absPath, line) => window.lagrange.openInEditor(absPath, line),
+  openExternal: (url) => window.lagrange.openExternal(url),
   copyText: (text) => window.lagrange.copyText(text),
   windowControls: {
     minimize: () => window.lagrange.windowMinimize(),

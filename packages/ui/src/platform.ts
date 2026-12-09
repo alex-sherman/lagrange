@@ -20,6 +20,7 @@ export interface PlatformAdapter {
   pickWorkspaceFolder?: () => Promise<string | null>;
   openFolder?: (absPath: string) => Promise<boolean>;
   openInEditor?: (absPath: string, line?: number) => Promise<boolean>;
+  openExternal?: (url: string) => Promise<boolean>;
   copyText: (text: string) => Promise<boolean>;
   scanPairingQr?: () => Promise<string | null>;
   windowControls?: WindowControls;

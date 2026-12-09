@@ -748,7 +748,7 @@ export class SessionManager {
         this.broadcast({ type: "git_dirty", workspaceId: finished.workspaceId });
       }
       this.syncTitleFromAntigravity(sessionId);
-      if (shouldAutoName) {
+      if (shouldAutoName && !createdViaHub) {
         void this.autoNameSession(sessionId, payload.text);
       }
     } catch (err) {
