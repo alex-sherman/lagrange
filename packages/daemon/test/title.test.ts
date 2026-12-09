@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import os from "node:os";
+import path from "node:path";
 import { parseAgyStreamJsonLine } from "../src/agy-print";
+import { discoverAntigravityHub } from "../src/antigravity-hub";
 import { findAntigravityProjectIdForPath, type AntigravityProjectMeta } from "../src/antigravity-index";
 import { extractUserRequestText, parseAntigravityTranscript } from "../src/antigravity-transcript";
 import {
@@ -122,5 +125,39 @@ describe("title & worktree slug generator", () => {
       { type: "user_message", text: "add jj support" },
       { type: "agent_message_chunk", text: "Done! Added jj support." },
     ]);
+  });
+
+  test("discovers newest live Antigravity hub file and skips dead PIDs", () => {
+    const tmpDir = mkdtempSync(path.join(os.tmpdir(), "lagrange-hub-test-"));
+    try {
+      const staleFile = path.join(tmpDir, "hub_50001.json");
+      const liveOlderFile = path.join(tmpDir, "hub_50002.json");
+      const liveNewerFile = path.join(tmpDir, "hub_50003.json");
+
+      writeFileSync(
+        staleFile,
+        JSON.stringify({ pid: 99999999, httpPort: 50001, csrfToken: "stale-tok" }),
+      );
+      writeFileSync(
+        liveOlderFile,
+        JSON.stringify({ pid: process.pid, httpPort: 50002, csrfToken: "older-tok" }),
+      );
+      writeFileSync(
+        liveNewerFile,
+        JSON.stringify({ pid: process.pid, httpPort: 50003, csrfToken: "newer-tok" }),
+      );
+
+      const now = Date.now() / 1000;
+      utimesSync(liveOlderFile, now - 30, now - 30);
+      utimesSync(liveNewerFile, now - 10, now - 10);
+      utimesSync(staleFile, now, now);
+
+      const hub = discoverAntigravityHub("antigravity", tmpDir);
+      expect(hub).not.toBeNull();
+      expect(hub?.httpPort).toBe(50003);
+      expect(hub?.csrfToken).toBe("newer-tok");
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

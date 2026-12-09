@@ -18,6 +18,11 @@ import {
   type AcpSessionHandle,
 } from "./acp-client";
 import { runAgyProjectTurn } from "./agy-print";
+import {
+  createHubConversation,
+  deleteHubConversation,
+  updateHubConversation,
+} from "./antigravity-hub";
 import { logLine } from "./logger";
 import {
   findAntigravityProjectIdForPath,
@@ -361,10 +366,14 @@ export class SessionManager {
   }
 
   setArchived(sessionId: string, archived: boolean): SessionSummary | null {
-    return this.updateAndBroadcast(sessionId, {
+    const updated = this.updateAndBroadcast(sessionId, {
       archived,
       ...(archived ? { unread: false } : {}),
     });
+    if (updated && !this.config.mock && updated.acpSessionId) {
+      void updateHubConversation(this.config.appDataDir, updated.acpSessionId, { archived });
+    }
+    return updated;
   }
 
   renameSession(sessionId: string, title: string): SessionSummary | null {
@@ -372,7 +381,11 @@ export class SessionManager {
     if (!trimmed) {
       return null;
     }
-    return this.updateAndBroadcast(sessionId, { title: trimmed, lockTitle: true });
+    const updated = this.updateAndBroadcast(sessionId, { title: trimmed, lockTitle: true });
+    if (updated && !this.config.mock && updated.acpSessionId) {
+      void updateHubConversation(this.config.appDataDir, updated.acpSessionId, { title: trimmed });
+    }
+    return updated;
   }
 
   deleteSession(sessionId: string, rememberDeletedAcp = true): boolean {
@@ -387,20 +400,26 @@ export class SessionManager {
     const deleted = this.store.deleteSession(sessionId, rememberDeletedAcp);
     if (deleted) {
       if (rememberDeletedAcp && !this.config.mock && existing?.acpSessionId) {
-        try {
-          const proc = spawn(
-            this.config.agyPath,
-            ["conversations", "clean", "--yes", existing.acpSessionId],
-            {
-              cwd: os.homedir(),
-              stdio: "ignore",
-              windowsHide: true,
-            },
-          );
-          proc.unref();
-        } catch {
-          // Ignore cleanup errors if agy binary is unavailable
-        }
+        const acpId = existing.acpSessionId;
+        void deleteHubConversation(this.config.appDataDir, acpId).then((ok) => {
+          if (ok) {
+            return;
+          }
+          try {
+            const proc = spawn(
+              this.config.agyPath,
+              ["conversations", "clean", "--yes", acpId],
+              {
+                cwd: os.homedir(),
+                stdio: "ignore",
+                windowsHide: true,
+              },
+            );
+            proc.unref();
+          } catch {
+            // Ignore cleanup errors if agy binary is unavailable
+          }
+        });
       }
       this.broadcast({ type: "session_deleted", sessionId });
     }
@@ -621,6 +640,11 @@ export class SessionManager {
     const current = this.store.getSession(sessionId);
     if (current && current.title !== generated.title) {
       this.updateAndBroadcast(sessionId, { title: generated.title, lockTitle: true });
+      if (!this.config.mock && current.acpSessionId) {
+        void updateHubConversation(this.config.appDataDir, current.acpSessionId, {
+          title: generated.title,
+        });
+      }
     }
   }
 
@@ -651,24 +675,45 @@ export class SessionManager {
 
     try {
       const workspace = existing ? this.store.getWorkspace(existing.workspaceId) : null;
+      const isNewConversation = Boolean(
+        !this.config.mock && existing && !existing.acpSessionId && !live.handle,
+      );
       const projectId =
-        !this.config.mock &&
-        existing &&
-        !existing.acpSessionId &&
-        !live.handle &&
-        workspace &&
-        (!payload.attachments || payload.attachments.length === 0)
-          ? findAntigravityProjectIdForPath(workspace.path)
-          : null;
+        isNewConversation && workspace ? findAntigravityProjectIdForPath(workspace.path) : null;
+      const resolvedProjectId =
+        projectId && projectId !== "outside-of-project" ? projectId : undefined;
+
+      // Prefer Antigravity Desktop's ConversationService so new conversations appear natively
+      // under the right project in Antigravity Desktop, then drive turn 1 via agy acp resume.
+      let createdViaHub = false;
+      if (isNewConversation) {
+        const presetTitle =
+          existing && existing.title && existing.title !== "New session"
+            ? existing.title
+            : undefined;
+        const created = await createHubConversation(this.config.appDataDir, {
+          projectId: resolvedProjectId,
+          title: presetTitle,
+        });
+        if (created) {
+          this.updateAndBroadcast(sessionId, { acpSessionId: created.id });
+          createdViaHub = true;
+        }
+      }
 
       let stopReason: string | undefined = "end_turn";
-      if (projectId && projectId !== "outside-of-project" && workspace) {
+      if (
+        !createdViaHub &&
+        resolvedProjectId &&
+        workspace &&
+        (!payload.attachments || payload.attachments.length === 0)
+      ) {
         const sessionCwd =
           existing?.cwd && existsSync(existing.cwd) ? existing.cwd : workspace.path;
         const turnRes = await runAgyProjectTurn({
           agyPath: this.config.agyPath,
           cwd: sessionCwd,
-          projectId,
+          projectId: resolvedProjectId,
           promptText: payload.text,
           model: live.pendingConfig?.model,
           effort: live.pendingConfig?.thought_level ?? "medium",
