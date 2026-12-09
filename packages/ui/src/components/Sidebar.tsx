@@ -245,11 +245,11 @@ export function Sidebar({
                       onContextMenu={(e) => openContextMenu(e, s, ws)}
                     >
                       <div className="session-item-main">
-                        {dot && <span className={dot} />}
                         <span className="session-item-title" title={s.title}>
                           {s.title}
                         </span>
                       </div>
+                      {dot && <span className={dot} />}
                     </button>
                   );
                 })}

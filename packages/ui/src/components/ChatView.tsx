@@ -420,6 +420,18 @@ export function ChatView({
     savedScrollTopRef.current = el.scrollTop;
   }, [session.id, firstSeq, lastSeq, hidden]);
 
+  useLayoutEffect(() => {
+    const el = composerRef.current;
+    if (!el || hidden) {
+      return;
+    }
+    el.style.height = "auto";
+    const maxHeight = 240;
+    const nextHeight = Math.min(el.scrollHeight, maxHeight);
+    el.style.height = `${nextHeight}px`;
+    el.style.overflowY = el.scrollHeight > maxHeight ? "auto" : "hidden";
+  }, [text, hidden, composerRef]);
+
   const handleStreamScroll = () => {
     const el = streamRef.current;
     if (!el || hidden || el.clientHeight === 0) {
@@ -632,6 +644,7 @@ export function ChatView({
 
             <textarea
               ref={composerRef}
+              rows={1}
               className="composer-textarea"
               placeholder={
                 session.status === "running"

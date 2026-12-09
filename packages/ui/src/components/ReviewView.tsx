@@ -96,6 +96,11 @@ export function ReviewView({
   const [diffsByKey, setDiffsByKey] = useState<Record<string, DiffEntryState>>({});
   const [collapsedKeys, setCollapsedKeys] = useState<Record<string, boolean>>({});
   const [focusedIdx, setFocusedIdx] = useState(0);
+  const [diffLayout, setDiffLayout] = useState<"split" | "unified">(compact ? "unified" : "split");
+
+  useEffect(() => {
+    setDiffLayout(compact ? "unified" : "split");
+  }, [compact]);
 
   const feedScrollRef = useRef<HTMLDivElement | null>(null);
   const fileCardRefs = useRef<Record<string, HTMLDivElement | null>>({});
@@ -298,13 +303,22 @@ export function ReviewView({
         </div>
         <div className="review-toolbar-actions">
           {flatFiles.length > 0 && (
-            <button
-              type="button"
-              className="secondary-btn"
-              onClick={toggleAllCollapsed}
-            >
-              {allCollapsed ? "Expand All" : "Collapse All"}
-            </button>
+            <>
+              <button
+                type="button"
+                className="secondary-btn"
+                onClick={() => setDiffLayout((m) => (m === "split" ? "unified" : "split"))}
+              >
+                {diffLayout === "split" ? "Unified" : "Side-by-Side"}
+              </button>
+              <button
+                type="button"
+                className="secondary-btn"
+                onClick={toggleAllCollapsed}
+              >
+                {allCollapsed ? "Expand All" : "Collapse All"}
+              </button>
+            </>
           )}
           <button
             type="button"
@@ -440,7 +454,7 @@ export function ReviewView({
                           <div key={hIdx} className="diff-hunk">
                             <div className="diff-hunk-header">{hunk.header}</div>
                             <div className="diff-table-scroll">
-                              {compact ? (
+                              {diffLayout === "unified" ? (
                                 <table className="diff-table diff-table-unified">
                                   <tbody>
                                     {toUnifiedLines(hunk.rows).map((line, rIdx) => (

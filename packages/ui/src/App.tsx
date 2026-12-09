@@ -96,6 +96,8 @@ function AppInner({ platform }: AppProps) {
   const [draftWorktree, setDraftWorktree] = useState<DraftWorktreeSelection>({ mode: "main" });
 
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  const activeSessionIdRef = useRef<string | null>(null);
+  activeSessionIdRef.current = activeSessionId;
   const pendingEventsRef = useRef<SessionEvent[]>([]);
   const rafRef = useRef<number | null>(null);
   const eventsRef = useRef<Record<string, SessionEvent[]>>({});
@@ -233,11 +235,16 @@ function AppInner({ platform }: AppProps) {
               enqueueEvents(msg.events);
             }
           } else if (msg.type === "session_updated") {
+            let incoming = msg.session;
+            if (incoming.unread && incoming.id === activeSessionIdRef.current) {
+              incoming = { ...incoming, unread: false };
+              void instance?.markRead(incoming.id);
+            }
             setSessions((prev) => {
-              const exists = prev.some((s) => s.id === msg.session.id);
+              const exists = prev.some((s) => s.id === incoming.id);
               const next = exists
-                ? prev.map((s) => (s.id === msg.session.id ? msg.session : s))
-                : [msg.session, ...prev];
+                ? prev.map((s) => (s.id === incoming.id ? incoming : s))
+                : [incoming, ...prev];
               return next.sort((a, b) => b.updatedAt - a.updatedAt);
             });
           } else if (msg.type === "session_deleted") {

@@ -365,9 +365,9 @@ button {
 }
 
 .status-dot.running {
-  background: var(--green-neon);
+  background: var(--text-muted);
   opacity: 1;
-  box-shadow: 0 0 8px var(--green-neon);
+  box-shadow: 0 0 8px rgba(154, 160, 166, 0.55);
   animation: pulse 1.3s ease-in-out infinite;
 }
 
@@ -649,9 +649,11 @@ button {
   outline: none;
   resize: none;
   min-height: 44px;
-  max-height: 180px;
+  max-height: 240px;
+  overflow-y: hidden;
   color: var(--text-heading);
   font-size: 13.5px;
+  line-height: 1.45;
 }
 
 .composer-bar {
@@ -781,48 +783,12 @@ button {
   gap: 12px;
 }
 
-/* Review View (Full-width Side-by-Side) */
+/* Review View */
 .review-view {
   flex: 1;
   display: flex;
   flex-direction: column;
   min-height: 0;
-}
-
-.review-split {
-  flex: 1;
-  display: flex;
-  min-height: 0;
-}
-
-.review-rail {
-  width: 290px;
-  flex-shrink: 0;
-  background: var(--bg-canvas);
-  border-right: 1px solid var(--border-hairline);
-  overflow-y: auto;
-  padding: 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.repo-card {
-  flex-shrink: 0;
-  background: var(--bg-card);
-  border: 1px solid var(--border-hairline);
-  border-radius: 10px;
-  overflow: hidden;
-}
-
-.repo-head {
-  padding: 7px 10px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  background: rgba(255, 255, 255, 0.02);
-  border-bottom: 1px solid var(--border-hairline);
 }
 
 .repo-name {
@@ -881,62 +847,6 @@ button {
   border-color: rgba(239, 83, 80, 0.35);
 }
 
-.file-section-label {
-  font-family: var(--font-mono);
-  font-size: 10px;
-  text-transform: uppercase;
-  letter-spacing: 0.07em;
-  color: var(--text-muted);
-  padding: 6px 10px 2px;
-}
-
-.file-row {
-  width: 100%;
-  background: transparent;
-  border: none;
-  padding: 5px 10px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  text-align: left;
-  font-size: 12.5px;
-  color: var(--text-body);
-}
-
-.file-row:hover {
-  background: var(--bg-hover);
-}
-
-.file-row.active {
-  background: var(--green-tile);
-  color: var(--text-heading);
-}
-
-.file-row-path {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.diff-pane {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  background: var(--bg-main);
-}
-
-.diff-file-header {
-  padding: 8px 14px;
-  background: var(--bg-card);
-  border-bottom: 1px solid var(--border-hairline);
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  font-size: 13px;
-}
-
 .diff-file-path {
   color: var(--text-heading);
   overflow: hidden;
@@ -950,27 +860,15 @@ button {
   flex-shrink: 0;
 }
 
-.diff-scroll {
-  flex: 1;
-  overflow: auto;
-  font-family: var(--font-mono);
-  font-size: 12px;
-  line-height: 1.48;
-}
-
 .diff-hunk {
   border-bottom: 1px solid var(--border-hairline);
-}
-
-.diff-hunk.active-hunk .diff-hunk-header {
-  background: var(--green-tile);
-  color: var(--green-neon);
 }
 
 .diff-hunk-header {
   padding: 4px 12px;
   background: var(--bg-card);
   color: var(--text-muted);
+  font-family: var(--font-mono);
   font-size: 11.5px;
   border-bottom: 1px solid var(--border-hairline);
   position: sticky;
@@ -982,6 +880,9 @@ button {
   width: 100%;
   border-collapse: collapse;
   table-layout: fixed;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.48;
 }
 
 .diff-table td {
@@ -1399,30 +1300,7 @@ button {
   padding-right: 10px;
 }
 
-/* Compact / Unified Review Diff */
-.review-view.compact .review-split {
-  display: flex;
-  flex-direction: column;
-}
-
-.review-view.compact .review-rail {
-  width: 100%;
-  max-width: none;
-  flex: 1;
-  border-right: none;
-}
-
-.review-view.compact .diff-pane {
-  flex: 1;
-  min-width: 0;
-}
-
-.diff-back-btn {
-  padding: 4px 9px;
-  font-size: 12px;
-  flex-shrink: 0;
-}
-
+/* Unified Diff Table */
 .diff-table-unified {
   width: 100%;
   table-layout: auto;
