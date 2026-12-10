@@ -117,6 +117,23 @@ describe("title & worktree slug generator", () => {
         content: "Done! Added jj support.",
       }),
       JSON.stringify({
+        type: "PLANNER_RESPONSE",
+        tool_calls: [
+          {
+            name: "ask_question",
+            args: {
+              questions: [
+                {
+                  question: "Which repo?",
+                  options: ["Plugin only", "Both"],
+                  is_multi_select: false,
+                },
+              ],
+            },
+          },
+        ],
+      }),
+      JSON.stringify({
         type: "SYSTEM_MESSAGE",
         content: "The following is a <SYSTEM_MESSAGE>...",
       }),
@@ -125,6 +142,10 @@ describe("title & worktree slug generator", () => {
     expect(parseAntigravityTranscript(jsonl)).toEqual([
       { type: "user_message", text: "add jj support" },
       { type: "agent_message_chunk", text: "Done! Added jj support." },
+      {
+        type: "agent_question",
+        questions: [{ question: "Which repo?", options: ["Plugin only", "Both"], isMultiSelect: false }],
+      },
     ]);
   });
 

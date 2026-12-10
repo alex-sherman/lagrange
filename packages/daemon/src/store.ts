@@ -372,6 +372,7 @@ export class Store {
     if (
       payload.type === "user_message" ||
       payload.type === "agent_message_chunk" ||
+      payload.type === "agent_question" ||
       payload.type === "turn_end"
     ) {
       this.db.run("UPDATE sessions SET updated_at = ? WHERE id = ?", [ts, sessionId]);
@@ -443,7 +444,7 @@ export class Store {
         `SELECT seq, session_id, ts, type, payload
          FROM events
          WHERE session_id = ? AND seq < ?
-           AND type IN ('user_message', 'agent_message_chunk', 'error')
+           AND type IN ('user_message', 'agent_message_chunk', 'agent_question', 'error')
          ORDER BY seq DESC`,
       );
       finalize = () => stmt.finalize();
@@ -453,7 +454,7 @@ export class Store {
         `SELECT seq, session_id, ts, type, payload
          FROM events
          WHERE session_id = ?
-           AND type IN ('user_message', 'agent_message_chunk', 'error')
+           AND type IN ('user_message', 'agent_message_chunk', 'agent_question', 'error')
          ORDER BY seq DESC`,
       );
       finalize = () => stmt.finalize();

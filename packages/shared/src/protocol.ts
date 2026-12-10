@@ -69,10 +69,46 @@ export interface ToolCallLocation {
   line?: number;
 }
 
+export interface AgentQuestionItem {
+  question: string;
+  options: string[];
+  isMultiSelect?: boolean;
+}
+
+export function extractQuestionsFromInput(rawInput: unknown): AgentQuestionItem[] | null {
+  if (!rawInput || typeof rawInput !== "object") {
+    return null;
+  }
+  const rawQuestions = (rawInput as { questions?: unknown }).questions;
+  if (!Array.isArray(rawQuestions) || rawQuestions.length === 0) {
+    return null;
+  }
+  const items: AgentQuestionItem[] = [];
+  for (const q of rawQuestions) {
+    if (!q || typeof q !== "object") {
+      continue;
+    }
+    const obj = q as Record<string, unknown>;
+    const question = typeof obj.question === "string" ? obj.question.trim() : "";
+    const options = Array.isArray(obj.options)
+      ? obj.options
+          .filter((o): o is string => typeof o === "string" && o.trim().length > 0)
+          .map((o) => o.trim())
+      : [];
+    if (!question || options.length === 0) {
+      continue;
+    }
+    const isMultiSelect = Boolean(obj.is_multi_select ?? obj.isMultiSelect);
+    items.push({ question, options, isMultiSelect });
+  }
+  return items.length > 0 ? items : null;
+}
+
 export type SessionEventPayload =
   | { type: "user_message"; text: string; attachments?: PromptAttachment[] }
   | { type: "agent_message_chunk"; text: string }
   | { type: "agent_thought_chunk"; text: string }
+  | { type: "agent_question"; questions: AgentQuestionItem[] }
   | {
       type: "tool_call";
       toolCallId: string;

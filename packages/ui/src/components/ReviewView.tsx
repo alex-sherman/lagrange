@@ -94,7 +94,7 @@ export function ReviewView({
   const [loadingRepos, setLoadingRepos] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [diffsByKey, setDiffsByKey] = useState<Record<string, DiffEntryState>>({});
-  const [collapsedKeys, setCollapsedKeys] = useState<Record<string, boolean>>({});
+  const [expandedKeys, setExpandedKeys] = useState<Record<string, boolean>>({});
   const [focusedIdx, setFocusedIdx] = useState(0);
   const [diffLayout, setDiffLayout] = useState<"split" | "unified">(compact ? "unified" : "split");
 
@@ -275,23 +275,23 @@ export function ReviewView({
   }, [client, workspace.id, flatFiles]);
 
   const toggleCollapse = useCallback((key: string) => {
-    setCollapsedKeys((prev) => ({ ...prev, [key]: !prev[key] }));
+    setExpandedKeys((prev) => ({ ...prev, [key]: !prev[key] }));
   }, []);
 
   const allCollapsed = useMemo(
-    () => flatFiles.length > 0 && flatFiles.every((f) => Boolean(collapsedKeys[f.key])),
-    [flatFiles, collapsedKeys],
+    () => flatFiles.length > 0 && flatFiles.every((f) => !expandedKeys[f.key]),
+    [flatFiles, expandedKeys],
   );
 
   const toggleAllCollapsed = useCallback(() => {
     if (allCollapsed) {
-      setCollapsedKeys({});
-    } else {
       const next: Record<string, boolean> = {};
       for (const item of flatFiles) {
         next[item.key] = true;
       }
-      setCollapsedKeys(next);
+      setExpandedKeys(next);
+    } else {
+      setExpandedKeys({});
     }
   }, [allCollapsed, flatFiles]);
 
@@ -312,7 +312,10 @@ export function ReviewView({
         }
         return;
       }
-      const next = (focusedIdx + delta + flatFiles.length) % flatFiles.length;
+      const next = Math.max(0, Math.min(flatFiles.length - 1, focusedIdx + delta));
+      if (next === focusedIdx) {
+        return;
+      }
       setFocusedIdx(next);
       const target = flatFiles[next];
       if (target) {
@@ -326,14 +329,14 @@ export function ReviewView({
   );
 
   // Keyboard navigation in Review mode:
-  // j/k (or ←/→) next/prev file, ↑/↓ & PgUp/PgDn scroll feed, h collapse file, Ctrl+H collapse all, o open focused file, r refresh
+  // j/k (or ←/→) next/prev file, ↑/↓ & PgUp/PgDn scroll feed, Enter collapse file, Ctrl+Enter collapse all, o open focused file, r refresh
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (isTypingTarget(e.target)) {
         return;
       }
 
-      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "h") {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key === "Enter") {
         if (flatFiles.length === 0) {
           return;
         }
@@ -352,7 +355,7 @@ export function ReviewView({
         }
         e.preventDefault();
         jumpFile(e.key === "ArrowRight" || e.key === "j" ? 1 : -1);
-      } else if (e.key === "h") {
+      } else if (e.key === "Enter") {
         if (flatFiles.length === 0) {
           return;
         }
@@ -501,7 +504,7 @@ export function ReviewView({
               const isFocused = fileIdx === focusedIdx;
               const entry = diffsByKey[key];
               const diff = entry?.diff;
-              const isCollapsed = Boolean(collapsedKeys[key]);
+              const isCollapsed = !expandedKeys[key];
 
               return (
                 <div

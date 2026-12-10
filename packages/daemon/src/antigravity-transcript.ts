@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { SessionEventPayload } from "@lagrange/shared";
+import { extractQuestionsFromInput, type SessionEventPayload } from "@lagrange/shared";
 
 const USER_REQUEST_RE = /<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/;
 
@@ -69,12 +69,28 @@ export function parseAntigravityTranscript(raw: string): SessionEventPayload[] {
       continue;
     }
 
-    if (type === "PLANNER_RESPONSE" && content.trim()) {
-      const prev = payloads[payloads.length - 1];
-      if (prev && prev.type === "agent_message_chunk") {
-        prev.text = `${prev.text}\n\n${content}`;
-      } else {
-        payloads.push({ type: "agent_message_chunk", text: content });
+    if (type === "PLANNER_RESPONSE") {
+      if (content.trim()) {
+        const prev = payloads[payloads.length - 1];
+        if (prev && prev.type === "agent_message_chunk") {
+          prev.text = `${prev.text}\n\n${content}`;
+        } else {
+          payloads.push({ type: "agent_message_chunk", text: content });
+        }
+      }
+      if (Array.isArray(entry.tool_calls)) {
+        for (const tc of entry.tool_calls) {
+          if (!tc || typeof tc !== "object") {
+            continue;
+          }
+          const call = tc as { name?: unknown; args?: unknown };
+          if (call.name === "ask_question") {
+            const questions = extractQuestionsFromInput(call.args);
+            if (questions) {
+              payloads.push({ type: "agent_question", questions });
+            }
+          }
+        }
       }
     }
   }

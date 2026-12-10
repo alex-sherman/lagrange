@@ -1,12 +1,13 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { logLine } from "./logger";
-import type {
-  AcpListedSession,
-  ConfigOption,
-  PendingApproval,
-  PromptPayload,
-  SessionEventPayload,
-  ToolCallLocation,
+import {
+  extractQuestionsFromInput,
+  type AcpListedSession,
+  type ConfigOption,
+  type PendingApproval,
+  type PromptPayload,
+  type SessionEventPayload,
+  type ToolCallLocation,
 } from "@lagrange/shared";
 
 interface JsonRpcRequest {
@@ -105,6 +106,7 @@ export class AcpClient implements AcpSessionHandle {
   >();
   private closed = false;
   private stderrTail = "";
+  private suppressTrailingQuestionText = false;
   public acpSessionId = "";
   public configOptions: ConfigOption[] = [];
 
@@ -415,6 +417,9 @@ export class AcpClient implements AcpSessionHandle {
       const text = extractTextContent(update.content);
       if (text) this.callbacks.onEvent({ type: "user_message", text });
     } else if (kind === "agent_message_chunk") {
+      if (this.suppressTrailingQuestionText) {
+        return;
+      }
       const text = extractTextContent(update.content);
       if (text) this.callbacks.onEvent({ type: "agent_message_chunk", text });
     } else if (kind === "agent_thought_chunk") {
@@ -430,6 +435,13 @@ export class AcpClient implements AcpSessionHandle {
         rawInput: update.rawInput,
         locations: extractLocations(update.locations),
       });
+      const questions = extractQuestionsFromInput(update.rawInput);
+      if (questions) {
+        this.suppressTrailingQuestionText = true;
+        this.callbacks.onEvent({ type: "agent_question", questions });
+      } else {
+        this.suppressTrailingQuestionText = false;
+      }
     } else if (kind === "tool_call_update") {
       this.callbacks.onEvent({
         type: "tool_call_update",
@@ -450,6 +462,7 @@ export class AcpClient implements AcpSessionHandle {
   }
 
   async prompt(payload: PromptPayload): Promise<{ stopReason?: string }> {
+    this.suppressTrailingQuestionText = false;
     const blocks: Record<string, unknown>[] = [];
     if (payload.text) {
       blocks.push({ type: "text", text: payload.text });
