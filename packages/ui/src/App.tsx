@@ -104,10 +104,27 @@ function AppInner({ platform }: AppProps) {
   eventsRef.current = eventsBySession;
   const loadingOlderRef = useRef<Set<string>>(new Set());
 
-  const activeSession = useMemo(
-    () => sessions.find((s) => s.id === activeSessionId) ?? null,
-    [sessions, activeSessionId],
-  );
+  const fallbackConfigOptions = useMemo(() => {
+    const source = sessions.find((s) => s.configOptions.length > 0)?.configOptions ?? [];
+    return source
+      .filter((opt) => opt.id !== "mode")
+      .map((opt) => {
+        if (
+          opt.id === "thought_level" &&
+          opt.options.some((choice) => choice.value === "medium")
+        ) {
+          return { ...opt, currentValue: "medium" };
+        }
+        return opt;
+      });
+  }, [sessions]);
+  const activeSession = useMemo(() => {
+    const found = sessions.find((s) => s.id === activeSessionId) ?? null;
+    if (found && found.configOptions.length === 0 && fallbackConfigOptions.length > 0) {
+      return { ...found, configOptions: fallbackConfigOptions };
+    }
+    return found;
+  }, [sessions, activeSessionId, fallbackConfigOptions]);
   const activeWorkspace = useMemo(
     () =>
       workspaces.find((w) => w.id === activeSession?.workspaceId) ??
@@ -117,14 +134,11 @@ function AppInner({ platform }: AppProps) {
     [workspaces, activeSession, draftWorkspaceId],
   );
   const draftConfigOptions = useMemo(() => {
-    const source = sessions.find((s) => s.configOptions.length > 0)?.configOptions ?? [];
-    return source
-      .filter((opt) => opt.id !== "mode")
-      .map((opt) => ({
-        ...opt,
-        currentValue: draftConfig[opt.id] ?? opt.currentValue,
-      }));
-  }, [sessions, draftConfig]);
+    return fallbackConfigOptions.map((opt) => ({
+      ...opt,
+      currentValue: draftConfig[opt.id] ?? opt.currentValue,
+    }));
+  }, [fallbackConfigOptions, draftConfig]);
   const draftSession = useMemo<SessionSummary>(
     () => ({
       id: "__draft__",

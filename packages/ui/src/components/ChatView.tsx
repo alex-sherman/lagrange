@@ -646,11 +646,6 @@ export function ChatView({
               ref={composerRef}
               rows={1}
               className="composer-textarea"
-              placeholder={
-                session.status === "running"
-                  ? "Queue a follow-up prompt (Enter to queue, Shift+Enter for newline)..."
-                  : "Ask Antigravity... (Enter to send, Shift+Enter for newline, Ctrl+V to paste image)"
-              }
               value={text}
               onChange={(e) => setText(e.target.value)}
               onPaste={handlePaste}

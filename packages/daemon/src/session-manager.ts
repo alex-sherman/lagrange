@@ -784,9 +784,42 @@ export class SessionManager {
     }
   }
 
+  private getFallbackConfigOptions(): ConfigOption[] {
+    const template = this.store
+      .listSessions()
+      .find((s) => s.configOptions.length > 0)?.configOptions;
+    if (!template) {
+      return [];
+    }
+    return template.map((opt) => {
+      if (
+        opt.id === "thought_level" &&
+        opt.options.some((choice) => choice.value === "medium")
+      ) {
+        return { ...opt, currentValue: "medium" };
+      }
+      return { ...opt };
+    });
+  }
+
   async setConfigOption(sessionId: string, configId: string, value: string): Promise<ConfigOption[]> {
-    const handle = await this.ensureHandle(sessionId);
-    return handle.setConfigOption(configId, value);
+    const live = this.getLive(sessionId);
+    if (live.handle) {
+      return live.handle.setConfigOption(configId, value);
+    }
+    live.pendingConfig = { ...(live.pendingConfig ?? {}), [configId]: value };
+    const existing = this.store.getSession(sessionId);
+    const base =
+      existing && existing.configOptions.length > 0
+        ? existing.configOptions
+        : this.getFallbackConfigOptions();
+    const updated = base.map((opt) =>
+      opt.id === configId ? { ...opt, currentValue: value } : opt,
+    );
+    if (updated.length > 0) {
+      this.updateAndBroadcast(sessionId, { configOptions: updated });
+    }
+    return updated;
   }
 
   resolvePermission(sessionId: string, requestId: string, optionId: string): boolean {
