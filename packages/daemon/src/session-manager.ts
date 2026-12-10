@@ -40,6 +40,7 @@ import { LAGRANGE_SYSTEM_PROMPT_APPEND } from "./mcp-server";
 import { MockAcpSession } from "./mock-acp";
 import type { Store } from "./store";
 import { generateTitleForPrompt } from "./title-generator";
+import { loadWorkspaceMcpServers } from "./workspace-mcp";
 
 interface LiveSession {
   handle: AcpSessionHandle | null;
@@ -532,6 +533,15 @@ export class SessionManager {
           { name: "LAGRANGE_SESSION_ID", value: sessionId },
         ],
       });
+    }
+    if (!this.config.mock) {
+      const existingNames = new Set(mcpServers.map((s) => s.name));
+      for (const wsMcp of loadWorkspaceMcpServers([sessionCwd, workspace.path])) {
+        if (!existingNames.has(wsMcp.name)) {
+          existingNames.add(wsMcp.name);
+          mcpServers.push(wsMcp);
+        }
+      }
     }
 
     live.spawning = (async () => {

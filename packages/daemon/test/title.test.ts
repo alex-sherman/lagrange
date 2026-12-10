@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { parseAgyStreamJsonLine } from "../src/agy-print";
 import { discoverAntigravityHub } from "../src/antigravity-hub";
+import { loadWorkspaceMcpServers } from "../src/workspace-mcp";
 import { findAntigravityProjectIdForPath, type AntigravityProjectMeta } from "../src/antigravity-index";
 import { extractUserRequestText, parseAntigravityTranscript } from "../src/antigravity-transcript";
 import {
@@ -156,6 +157,58 @@ describe("title & worktree slug generator", () => {
       expect(hub).not.toBeNull();
       expect(hub?.httpPort).toBe(50003);
       expect(hub?.csrfToken).toBe("newer-tok");
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  test("loads workspace-scoped .agents MCP servers and skips disabled plugins", () => {
+    const tmpDir = mkdtempSync(path.join(os.tmpdir(), "lagrange-ws-mcp-"));
+    try {
+      const agentsDir = path.join(tmpDir, ".agents");
+      const activePlugin = path.join(agentsDir, "plugins", "obsidian-issues");
+      const disabledPlugin = path.join(agentsDir, "plugins", "disabled-one");
+      mkdirSync(activePlugin, { recursive: true });
+      mkdirSync(disabledPlugin, { recursive: true });
+
+      writeFileSync(
+        path.join(agentsDir, "mcp_config.json"),
+        JSON.stringify({
+          mcpServers: {
+            "direct-tool": { command: "bun", args: ["direct.ts"], env: { FOO: "bar" } },
+          },
+        }),
+      );
+      writeFileSync(
+        path.join(activePlugin, "plugin.json"),
+        JSON.stringify({ name: "obsidian-issues" }),
+      );
+      writeFileSync(
+        path.join(activePlugin, "mcp_config.json"),
+        JSON.stringify({
+          mcpServers: {
+            "obsidian-issues": { command: "bun", args: ["server.ts", "--project", "Xurb"] },
+          },
+        }),
+      );
+      writeFileSync(
+        path.join(disabledPlugin, "plugin.json"),
+        JSON.stringify({ name: "disabled-one", disabled: true }),
+      );
+      writeFileSync(
+        path.join(disabledPlugin, "mcp_config.json"),
+        JSON.stringify({
+          mcpServers: {
+            "should-skip": { command: "bun", args: ["skip.ts"] },
+          },
+        }),
+      );
+
+      const loaded = loadWorkspaceMcpServers([tmpDir], new Set());
+      expect(loaded.map((s) => s.name)).toEqual(["direct-tool", "obsidian-issues"]);
+      expect(loaded[0]?.env).toEqual([{ name: "FOO", value: "bar" }]);
+      expect(loaded[1]?.args).toEqual(["server.ts", "--project", "Xurb"]);
+      expect(loaded[1]?.env).toEqual([{ name: "PLUGIN_ROOT", value: activePlugin }]);
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }
