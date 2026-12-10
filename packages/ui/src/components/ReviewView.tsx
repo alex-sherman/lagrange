@@ -147,6 +147,71 @@ export function ReviewView({
     return out;
   }, [visibleRepos]);
 
+  const flatIdxByKey = useMemo(() => {
+    const map = new Map<string, number>();
+    flatFiles.forEach((item, idx) => map.set(item.key, idx));
+    return map;
+  }, [flatFiles]);
+
+  useEffect(() => {
+    setFocusedIdx((prev) => {
+      if (flatFiles.length === 0) {
+        return 0;
+      }
+      return Math.min(prev, flatFiles.length - 1);
+    });
+  }, [flatFiles.length]);
+
+  const isCardVisible = useCallback(
+    (idx: number): boolean => {
+      const feedEl = feedScrollRef.current;
+      const item = flatFiles[idx];
+      if (!feedEl || !item) {
+        return false;
+      }
+      const cardEl = fileCardRefs.current[item.key];
+      if (!cardEl) {
+        return false;
+      }
+      const feedRect = feedEl.getBoundingClientRect();
+      const cardRect = cardEl.getBoundingClientRect();
+      return cardRect.bottom > feedRect.top + 4 && cardRect.top < feedRect.bottom - 4;
+    },
+    [flatFiles],
+  );
+
+  const findVisibleFileIndex = useCallback(
+    (edge: "top" | "bottom"): number => {
+      if (flatFiles.length === 0) {
+        return 0;
+      }
+      let firstVisible = -1;
+      let lastVisible = -1;
+      for (let i = 0; i < flatFiles.length; i++) {
+        if (isCardVisible(i)) {
+          if (firstVisible === -1) {
+            firstVisible = i;
+          }
+          lastVisible = i;
+        }
+      }
+      if (edge === "top") {
+        return firstVisible !== -1 ? firstVisible : 0;
+      }
+      return lastVisible !== -1 ? lastVisible : flatFiles.length - 1;
+    },
+    [flatFiles, isCardVisible],
+  );
+
+  const resolveActiveFileIndex = useCallback((): number => {
+    if (isCardVisible(focusedIdx)) {
+      return focusedIdx;
+    }
+    const topIdx = findVisibleFileIndex("top");
+    setFocusedIdx(topIdx);
+    return topIdx;
+  }, [focusedIdx, isCardVisible, findVisibleFileIndex]);
+
   // Fetch all file diffs in bounded parallel batches so every expanded file renders cleanly.
   useEffect(() => {
     if (flatFiles.length === 0) {
@@ -232,32 +297,82 @@ export function ReviewView({
 
   const jumpFile = useCallback(
     (delta: number) => {
-      if (flatFiles.length === 0) return;
-      setFocusedIdx((prev) => {
-        const next = (prev + delta + flatFiles.length) % flatFiles.length;
+      if (flatFiles.length === 0) {
+        return;
+      }
+      if (!isCardVisible(focusedIdx)) {
+        const next = findVisibleFileIndex(delta < 0 ? "top" : "bottom");
+        setFocusedIdx(next);
         const target = flatFiles[next];
         if (target) {
           fileCardRefs.current[target.key]?.scrollIntoView({
-            behavior: "smooth",
-            block: "start",
+            behavior: "auto",
+            block: "nearest",
           });
         }
-        return next;
-      });
+        return;
+      }
+      const next = (focusedIdx + delta + flatFiles.length) % flatFiles.length;
+      setFocusedIdx(next);
+      const target = flatFiles[next];
+      if (target) {
+        fileCardRefs.current[target.key]?.scrollIntoView({
+          behavior: "auto",
+          block: "start",
+        });
+      }
     },
-    [flatFiles],
+    [flatFiles, focusedIdx, isCardVisible, findVisibleFileIndex],
   );
 
   // Keyboard navigation in Review mode:
-  // j/k (or ←/→) next/prev file, ↑/↓ & PgUp/PgDn scroll feed, o open focused file, r refresh
+  // j/k (or ←/→) next/prev file, ↑/↓ & PgUp/PgDn scroll feed, h collapse file, Ctrl+H collapse all, o open focused file, r refresh
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.ctrlKey || e.metaKey || e.altKey || isTypingTarget(e.target)) return;
+      if (isTypingTarget(e.target)) {
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "h") {
+        if (flatFiles.length === 0) {
+          return;
+        }
+        e.preventDefault();
+        toggleAllCollapsed();
+        return;
+      }
+
+      if (e.ctrlKey || e.metaKey || e.altKey) {
+        return;
+      }
 
       if (e.key === "ArrowRight" || e.key === "j" || e.key === "ArrowLeft" || e.key === "k") {
-        if (flatFiles.length === 0) return;
+        if (flatFiles.length === 0) {
+          return;
+        }
         e.preventDefault();
         jumpFile(e.key === "ArrowRight" || e.key === "j" ? 1 : -1);
+      } else if (e.key === "h") {
+        if (flatFiles.length === 0) {
+          return;
+        }
+        const idx = resolveActiveFileIndex();
+        const item = flatFiles[idx];
+        if (!item) {
+          return;
+        }
+        e.preventDefault();
+        const cardEl = fileCardRefs.current[item.key];
+        const feedEl = feedScrollRef.current;
+        const wasScrolledPastHead = Boolean(
+          cardEl && feedEl && cardEl.getBoundingClientRect().top < feedEl.getBoundingClientRect().top,
+        );
+        toggleCollapse(item.key);
+        if (wasScrolledPastHead && cardEl) {
+          requestAnimationFrame(() => {
+            cardEl.scrollIntoView({ behavior: "auto", block: "start" });
+          });
+        }
       } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         const el = feedScrollRef.current;
         if (!el) return;
@@ -278,7 +393,11 @@ export function ReviewView({
         e.preventDefault();
         void loadRepos();
       } else if (e.key === "o") {
-        const item = flatFiles[focusedIdx];
+        if (flatFiles.length === 0) {
+          return;
+        }
+        const idx = resolveActiveFileIndex();
+        const item = flatFiles[idx];
         if (item && platform.openInEditor) {
           e.preventDefault();
           const line = diffsByKey[item.key]?.diff?.hunks[0]?.newStart;
@@ -289,7 +408,16 @@ export function ReviewView({
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [flatFiles, focusedIdx, jumpFile, loadRepos, platform, diffsByKey]);
+  }, [
+    flatFiles,
+    jumpFile,
+    resolveActiveFileIndex,
+    toggleCollapse,
+    toggleAllCollapsed,
+    loadRepos,
+    platform,
+    diffsByKey,
+  ]);
 
   return (
     <div className={`review-view${compact ? " compact" : ""}`}>
@@ -369,6 +497,8 @@ export function ReviewView({
 
             {repo.files.map((file) => {
               const key = `${repo.absPath}::${file.section}::${file.path}`;
+              const fileIdx = flatIdxByKey.get(key) ?? -1;
+              const isFocused = fileIdx === focusedIdx;
               const entry = diffsByKey[key];
               const diff = entry?.diff;
               const isCollapsed = Boolean(collapsedKeys[key]);
@@ -379,14 +509,19 @@ export function ReviewView({
                   ref={(el) => {
                     fileCardRefs.current[key] = el;
                   }}
-                  className={`diff-file-card${isCollapsed ? " collapsed" : ""}`}
+                  className={`diff-file-card${isCollapsed ? " collapsed" : ""}${isFocused ? " focused" : ""}`}
                 >
                   <div className="diff-file-card-head">
                     <button
                       type="button"
                       className="diff-file-toggle"
                       aria-expanded={!isCollapsed}
-                      onClick={() => toggleCollapse(key)}
+                      onClick={() => {
+                        if (fileIdx >= 0) {
+                          setFocusedIdx(fileIdx);
+                        }
+                        toggleCollapse(key);
+                      }}
                       title={file.path}
                     >
                       <span className="diff-chevron">{isCollapsed ? "▸" : "▾"}</span>

@@ -1484,6 +1484,10 @@ button {
   min-width: 0;
 }
 
+.diff-file-card.focused {
+  border-color: rgba(12, 206, 97, 0.45);
+}
+
 .diff-file-card-head {
   display: flex;
   align-items: center;
