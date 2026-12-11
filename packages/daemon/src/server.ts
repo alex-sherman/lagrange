@@ -8,6 +8,7 @@ import type {
   LanInfo,
   PromptPayload,
   Workspace,
+  WorkspaceVcsStatus,
   WsClientMessage,
   WsServerMessage,
 } from "@lagrange/shared";
@@ -26,6 +27,8 @@ import {
   createWorkspaceWorktree,
   getGitFileDiff,
   getWorkspaceGitRepos,
+  getWorkspaceVcsStatus,
+  invalidateRepoDiscoveryCache,
   listWorkspaceWorktrees,
 } from "./git";
 import { SessionManager } from "./session-manager";
@@ -76,11 +79,50 @@ export function startDaemonServer(options: {
     sendRaw(ws, JSON.stringify(msg));
   };
 
+  const vcsStatusByWorkspace = new Map<string, WorkspaceVcsStatus>();
+  const vcsRefreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  const refreshWorkspaceVcs = async (workspaceId: string): Promise<void> => {
+    const ws = store.getWorkspace(workspaceId);
+    if (!ws || ws.name === "General" || !existsSync(ws.path)) {
+      return;
+    }
+    try {
+      const next = await getWorkspaceVcsStatus(ws.id, ws.path, options.config.scanDepth);
+      const prev = vcsStatusByWorkspace.get(ws.id);
+      vcsStatusByWorkspace.set(ws.id, next);
+      if (
+        !prev ||
+        prev.hasUncommitted !== next.hasUncommitted ||
+        prev.hasUnpushed !== next.hasUnpushed
+      ) {
+        broadcast({ type: "workspace_vcs_updated", status: next });
+      }
+    } catch {
+      // Ignore VCS status probe errors
+    }
+  };
+
+  const scheduleWorkspaceVcsRefresh = (workspaceId: string, delayMs = 800): void => {
+    const existing = vcsRefreshTimers.get(workspaceId);
+    if (existing) {
+      clearTimeout(existing);
+    }
+    const timer = setTimeout(() => {
+      vcsRefreshTimers.delete(workspaceId);
+      void refreshWorkspaceVcs(workspaceId);
+    }, delayMs);
+    vcsRefreshTimers.set(workspaceId, timer);
+  };
+
   const broadcast = (msg: WsServerMessage, sessionId?: string) => {
     const raw = JSON.stringify(msg);
     for (const ws of clients) {
       if (sessionId && !ws.data.subscriptions.has(sessionId)) continue;
       sendRaw(ws, raw);
+    }
+    if (msg.type === "git_dirty") {
+      scheduleWorkspaceVcsRefresh(msg.workspaceId);
     }
   };
 
@@ -98,6 +140,13 @@ export function startDaemonServer(options: {
 
   const sessions = new SessionManager(store, options.config, broadcast, getDaemonConnection);
   sessions.syncFromAntigravityIndex();
+
+  // Warm repo discovery cache and initial VCS status indicators on startup
+  if (!options.config.mock) {
+    for (const ws of store.listWorkspaces()) {
+      void refreshWorkspaceVcs(ws.id);
+    }
+  }
 
   const sortWorkspaces = (list: Workspace[]): Workspace[] => {
     const orderSource =
@@ -226,12 +275,27 @@ export function startDaemonServer(options: {
           return json({ workspaces: ordered });
         }
 
+        // /workspaces/vcs-status
+        if (parts[0] === "workspaces" && parts[1] === "vcs-status" && parts.length === 2 && req.method === "GET") {
+          for (const ws of store.listWorkspaces()) {
+            if (!vcsStatusByWorkspace.has(ws.id) && !options.config.mock) {
+              void refreshWorkspaceVcs(ws.id);
+            }
+          }
+          return json({ statuses: [...vcsStatusByWorkspace.values()] });
+        }
+
         // /workspaces/:id
         if (parts[0] === "workspaces" && parts.length === 2) {
           const workspaceId = parts[1]!;
           if (req.method === "DELETE") {
+            const ws = store.getWorkspace(workspaceId);
             const deleted = store.deleteWorkspace(workspaceId);
             if (!deleted) return json({ error: "Workspace not found" }, 404);
+            if (ws) {
+              invalidateRepoDiscoveryCache(ws.path);
+            }
+            vcsStatusByWorkspace.delete(workspaceId);
             broadcast({ type: "workspace_deleted", workspaceId });
             return json({ ok: true });
           }
@@ -259,10 +323,19 @@ export function startDaemonServer(options: {
             return json({ error: "Workspace not found" }, 404);
           }
           const sessionId = url.searchParams.get("sessionId");
+          const forceRefresh = url.searchParams.get("refresh") === "1";
           const session = sessionId ? store.getSession(sessionId) : null;
           const touched = session?.touchedFiles ?? [];
           const scanRoot = session?.cwd && existsSync(session.cwd) ? session.cwd : workspace.path;
-          const repos = await getWorkspaceGitRepos(scanRoot, touched, options.config.scanDepth);
+          const repos = await getWorkspaceGitRepos(
+            scanRoot,
+            touched,
+            options.config.scanDepth,
+            forceRefresh,
+          );
+          if (!options.config.mock) {
+            void refreshWorkspaceVcs(workspace.id);
+          }
           return json({ repos });
         }
 
@@ -547,6 +620,10 @@ export function startDaemonServer(options: {
 
   const stop = () => {
     clearInterval(externalSyncTimer);
+    for (const timer of vcsRefreshTimers.values()) {
+      clearTimeout(timer);
+    }
+    vcsRefreshTimers.clear();
     sessions.closeAll();
     server.stop(true);
     store.close();

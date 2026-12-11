@@ -211,6 +211,30 @@ button {
   border-bottom: 1px solid var(--border-hairline);
 }
 
+.workspace-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.vcs-dot.uncommitted {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--warn);
+  flex-shrink: 0;
+}
+
+.vcs-arrow.unpushed {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--green-neon);
+  flex-shrink: 0;
+}
+
 .workspace-name {
   font-weight: 600;
   color: var(--text-heading);

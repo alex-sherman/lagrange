@@ -10,6 +10,7 @@ import {
   type GitFileSection,
   type GitRepoSummary,
   type VcsKind,
+  type WorkspaceVcsStatus,
   type WorkspaceWorktree,
 } from "@lagrange/shared";
 
@@ -122,7 +123,26 @@ export interface DiscoveredRepo {
   isSubmodule: boolean;
 }
 
-export async function discoverGitRepos(workspacePath: string, maxDepth = 3): Promise<DiscoveredRepo[]> {
+const discoveredReposCache = new Map<string, DiscoveredRepo[]>();
+
+export function invalidateRepoDiscoveryCache(workspacePath?: string): void {
+  if (!workspacePath) {
+    discoveredReposCache.clear();
+    return;
+  }
+  const prefix = `${normKey(path.resolve(workspacePath))}::`;
+  for (const key of discoveredReposCache.keys()) {
+    if (key.startsWith(prefix)) {
+      discoveredReposCache.delete(key);
+    }
+  }
+}
+
+export async function discoverGitRepos(
+  workspacePath: string,
+  maxDepth = 3,
+  forceRefresh = false,
+): Promise<DiscoveredRepo[]> {
   const root = path.resolve(workspacePath);
   if (!existsSync(root)) {
     return [];
@@ -130,6 +150,14 @@ export async function discoverGitRepos(workspacePath: string, maxDepth = 3): Pro
   // Never recursively walk the entire user home directory ("General" pseudo-workspace)
   if (normKey(root) === normKey(os.homedir())) {
     return [];
+  }
+
+  const cacheKey = `${normKey(root)}::${maxDepth}`;
+  if (!forceRefresh) {
+    const cached = discoveredReposCache.get(cacheKey);
+    if (cached) {
+      return cached;
+    }
   }
 
   const found = new Map<string, DiscoveredRepo>();
@@ -163,6 +191,7 @@ export async function discoverGitRepos(workspacePath: string, maxDepth = 3): Pro
       if (hasGit) {
         gitSubmoduleRoots.push(path.resolve(dir));
       }
+      return;
     } else if (hasGit) {
       let isSub = false;
       if (depth > 0) {
@@ -174,6 +203,7 @@ export async function discoverGitRepos(workspacePath: string, maxDepth = 3): Pro
       }
       register(dir, "git", isSub);
       gitSubmoduleRoots.push(path.resolve(dir));
+      return;
     }
 
     if (depth >= maxDepth) {
@@ -214,15 +244,18 @@ export async function discoverGitRepos(workspacePath: string, maxDepth = 3): Pro
           continue;
         }
         const subAbs = path.resolve(repoAbsPath, match[1]);
-        if (existsSync(subAbs)) {
-          const subVcs: VcsKind = existsSync(path.join(subAbs, ".jj")) ? "jj" : "git";
-          register(subAbs, subVcs, true);
+        const subHasJj = existsSync(path.join(subAbs, ".jj"));
+        const subHasGit = existsSync(path.join(subAbs, ".git"));
+        if (subHasJj || subHasGit) {
+          register(subAbs, subHasJj ? "jj" : "git", true);
         }
       }
     }),
   );
 
-  return [...found.values()];
+  const result = [...found.values()];
+  discoveredReposCache.set(cacheKey, result);
+  return result;
 }
 
 function parsePorcelainZ(
@@ -413,8 +446,9 @@ export async function getWorkspaceGitRepos(
   workspacePath: string,
   touchedFiles: string[] = [],
   maxDepth = 3,
+  forceRefresh = false,
 ): Promise<GitRepoSummary[]> {
-  const discovered = await discoverGitRepos(workspacePath, maxDepth);
+  const discovered = await discoverGitRepos(workspacePath, maxDepth, forceRefresh);
   const touchedSet = new Set(touchedFiles.map((p) => normKey(p)));
 
   const summaries = await Promise.all(
@@ -438,6 +472,67 @@ export async function getWorkspaceGitRepos(
   });
 
   return summaries;
+}
+
+async function getSingleRepoVcsFlags(
+  repo: DiscoveredRepo,
+): Promise<{ hasUncommitted: boolean; hasUnpushed: boolean }> {
+  if (repo.vcs === "jj") {
+    const summaryRes = await runJj(repo.absPath, ["diff", "--summary"]);
+    if (summaryRes.notFound && existsSync(path.join(repo.absPath, ".git"))) {
+      return getSingleRepoVcsFlags({ ...repo, vcs: "git" });
+    }
+    const hasUncommitted = summaryRes.code === 0 && summaryRes.stdout.trim().length > 0;
+    const aheadRes = await runJj(repo.absPath, [
+      "log",
+      "--ignore-working-copy",
+      "-r",
+      "remote_bookmarks()..@-",
+      "--no-graph",
+      "-T",
+      'commit_id ++ "\\n"',
+    ]);
+    const hasUnpushed = aheadRes.code === 0 && aheadRes.stdout.trim().length > 0;
+    return { hasUncommitted, hasUnpushed };
+  }
+
+  const res = await runGit(repo.absPath, ["status", "--porcelain=v2", "--branch"]);
+  if (res.code !== 0) {
+    return { hasUncommitted: false, hasUnpushed: false };
+  }
+  let hasUncommitted = false;
+  let hasUnpushed = false;
+  for (const rawLine of res.stdout.split(/\r?\n/)) {
+    if (!rawLine) {
+      continue;
+    }
+    if (rawLine.startsWith("# branch.ab ")) {
+      const match = /\+(\d+)/.exec(rawLine);
+      if (match && Number(match[1]) > 0) {
+        hasUnpushed = true;
+      }
+    } else if (!rawLine.startsWith("# ")) {
+      hasUncommitted = true;
+    }
+  }
+  return { hasUncommitted, hasUnpushed };
+}
+
+export async function getWorkspaceVcsStatus(
+  workspaceId: string,
+  workspacePath: string,
+  maxDepth = 3,
+): Promise<WorkspaceVcsStatus> {
+  const discovered = await discoverGitRepos(workspacePath, maxDepth);
+  if (discovered.length === 0) {
+    return { workspaceId, hasUncommitted: false, hasUnpushed: false };
+  }
+  const results = await Promise.all(discovered.map((repo) => getSingleRepoVcsFlags(repo)));
+  return {
+    workspaceId,
+    hasUncommitted: results.some((r) => r.hasUncommitted),
+    hasUnpushed: results.some((r) => r.hasUnpushed),
+  };
 }
 
 export async function getGitFileDiff(

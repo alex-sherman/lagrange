@@ -174,6 +174,12 @@ export interface WorkspaceWorktree {
   vcs: VcsKind;
 }
 
+export interface WorkspaceVcsStatus {
+  workspaceId: string;
+  hasUncommitted: boolean;
+  hasUnpushed: boolean;
+}
+
 export type DiffLineKind = "context" | "add" | "del" | "empty";
 
 export interface SideBySideCell {
@@ -229,6 +235,7 @@ export type WsServerMessage =
   | { type: "workspace_updated"; workspace: Workspace }
   | { type: "workspace_deleted"; workspaceId: string }
   | { type: "workspaces_reordered"; workspaceIds: string[] }
+  | { type: "workspace_vcs_updated"; status: WorkspaceVcsStatus }
   | { type: "git_dirty"; workspaceId: string }
   | { type: "pong" };
 

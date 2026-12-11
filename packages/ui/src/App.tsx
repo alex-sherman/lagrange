@@ -5,6 +5,7 @@ import type {
   SessionEvent,
   SessionSummary,
   Workspace,
+  WorkspaceVcsStatus,
   WorkspaceWorktree,
 } from "@lagrange/shared";
 import { LagrangeClient } from "./api";
@@ -79,6 +80,7 @@ function AppInner({ platform }: AppProps) {
   const [bootError, setBootError] = useState<string | null>(null);
 
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
+  const [vcsStatusByWs, setVcsStatusByWs] = useState<Record<string, WorkspaceVcsStatus>>({});
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [eventsBySession, setEventsBySession] = useState<Record<string, SessionEvent[]>>({});
@@ -285,6 +287,11 @@ function AppInner({ platform }: AppProps) {
             setSessions((prev) => prev.filter((s) => s.workspaceId !== msg.workspaceId));
           } else if (msg.type === "workspaces_reordered") {
             setWorkspaces((prev) => sortWorkspacesByIds(prev, msg.workspaceIds));
+          } else if (msg.type === "workspace_vcs_updated") {
+            setVcsStatusByWs((prev) => ({
+              ...prev,
+              [msg.status.workspaceId]: msg.status,
+            }));
           }
         });
 
@@ -292,12 +299,18 @@ function AppInner({ platform }: AppProps) {
         if (cancelled) return;
         setClient(instance);
 
-        const [wsList, sessList] = await Promise.all([
+        const [wsList, sessList, vcsList] = await Promise.all([
           instance.listWorkspaces(),
           instance.listSessions(),
+          instance.listWorkspaceVcsStatuses().catch(() => [] as WorkspaceVcsStatus[]),
         ]);
         if (cancelled) return;
         setWorkspaces(wsList);
+        const vcsMap: Record<string, WorkspaceVcsStatus> = {};
+        for (const st of vcsList) {
+          vcsMap[st.workspaceId] = st;
+        }
+        setVcsStatusByWs(vcsMap);
         setSessions(sessList);
         const firstActive = sessList.find((s) => !s.archived) ?? sessList[0];
         if (firstActive) {
@@ -941,6 +954,7 @@ function AppInner({ platform }: AppProps) {
         {sidebarOpen && (
           <Sidebar
             workspaces={workspaces}
+            vcsStatusByWs={vcsStatusByWs}
             sessions={sessions}
             activeSessionId={activeSessionId}
             activeWorkspaceId={activeWorkspace?.id ?? null}

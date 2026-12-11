@@ -9,6 +9,7 @@ import type {
   SessionEventsPage,
   SessionSummary,
   Workspace,
+  WorkspaceVcsStatus,
   WorkspaceWorktree,
   WsClientMessage,
   WsServerMessage,
@@ -290,10 +291,26 @@ export class LagrangeClient {
     });
   }
 
-  async getGitRepos(workspaceId: string, sessionId?: string): Promise<GitRepoSummary[]> {
-    const q = sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : "";
+  async listWorkspaceVcsStatuses(): Promise<WorkspaceVcsStatus[]> {
+    const res = await this.request<{ statuses: WorkspaceVcsStatus[] }>("/workspaces/vcs-status");
+    return res.statuses;
+  }
+
+  async getGitRepos(
+    workspaceId: string,
+    sessionId?: string,
+    forceRefresh = false,
+  ): Promise<GitRepoSummary[]> {
+    const q = new URLSearchParams();
+    if (sessionId) {
+      q.set("sessionId", sessionId);
+    }
+    if (forceRefresh) {
+      q.set("refresh", "1");
+    }
+    const qs = q.toString();
     const res = await this.request<{ repos: GitRepoSummary[] }>(
-      `/workspaces/${workspaceId}/git/repos${q}`,
+      `/workspaces/${workspaceId}/git/repos${qs ? `?${qs}` : ""}`,
     );
     return res.repos;
   }

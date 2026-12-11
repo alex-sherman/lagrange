@@ -106,26 +106,33 @@ export function ReviewView({
   const fileCardRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const reqIdRef = useRef(0);
 
-  const loadRepos = useCallback(async () => {
-    const reqId = ++reqIdRef.current;
-    setLoadingRepos(true);
-    setErrorMsg(null);
-    try {
-      const data = await client.getGitRepos(workspace.id, activeSessionId ?? undefined);
-      if (reqId === reqIdRef.current) {
-        setRepos(data);
-        setDiffsByKey({});
+  const loadRepos = useCallback(
+    async (forceRefresh = false) => {
+      const reqId = ++reqIdRef.current;
+      setLoadingRepos(true);
+      setErrorMsg(null);
+      try {
+        const data = await client.getGitRepos(
+          workspace.id,
+          activeSessionId ?? undefined,
+          forceRefresh,
+        );
+        if (reqId === reqIdRef.current) {
+          setRepos(data);
+          setDiffsByKey({});
+        }
+      } catch (err) {
+        if (reqId === reqIdRef.current) {
+          setErrorMsg(err instanceof Error ? err.message : String(err));
+        }
+      } finally {
+        if (reqId === reqIdRef.current) {
+          setLoadingRepos(false);
+        }
       }
-    } catch (err) {
-      if (reqId === reqIdRef.current) {
-        setErrorMsg(err instanceof Error ? err.message : String(err));
-      }
-    } finally {
-      if (reqId === reqIdRef.current) {
-        setLoadingRepos(false);
-      }
-    }
-  }, [client, workspace.id, activeSessionId]);
+    },
+    [client, workspace.id, activeSessionId],
+  );
 
   useEffect(() => {
     void loadRepos();
@@ -394,7 +401,7 @@ export function ReviewView({
         el.scrollTop = e.key === "Home" ? 0 : el.scrollHeight;
       } else if (e.key === "r") {
         e.preventDefault();
-        void loadRepos();
+        void loadRepos(true);
       } else if (e.key === "o") {
         if (flatFiles.length === 0) {
           return;
@@ -454,7 +461,7 @@ export function ReviewView({
           <button
             type="button"
             className="secondary-btn"
-            onClick={() => void loadRepos()}
+            onClick={() => void loadRepos(true)}
             disabled={loadingRepos}
           >
             Refresh

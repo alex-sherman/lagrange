@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { SessionSummary, Workspace } from "@lagrange/shared";
+import type { SessionSummary, Workspace, WorkspaceVcsStatus } from "@lagrange/shared";
 import { SessionRow } from "./SessionRow";
 
 interface SidebarProps {
   workspaces: Workspace[];
+  vcsStatusByWs?: Record<string, WorkspaceVcsStatus>;
   sessions: SessionSummary[];
   activeSessionId: string | null;
   activeWorkspaceId: string | null;
@@ -26,6 +27,7 @@ interface ContextMenuState {
 
 export function Sidebar({
   workspaces,
+  vcsStatusByWs = {},
   sessions,
   activeSessionId,
   activeWorkspaceId,
@@ -185,14 +187,24 @@ export function Sidebar({
                     {ws.path}
                   </div>
                 </div>
-                <button
-                  type="button"
-                  className="icon-btn"
-                  title="New session (Ctrl+N)"
-                  onClick={() => onNewSession(ws.id)}
-                >
-                  +
-                </button>
+                <div className="workspace-head-actions">
+                  {vcsStatusByWs[ws.id]?.hasUncommitted && (
+                    <span className="vcs-dot uncommitted" title="Uncommitted changes" />
+                  )}
+                  {vcsStatusByWs[ws.id]?.hasUnpushed && (
+                    <span className="vcs-arrow unpushed" title="Unpushed commits">
+                      ↑
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    title="New session (Ctrl+N)"
+                    onClick={() => onNewSession(ws.id)}
+                  >
+                    +
+                  </button>
+                </div>
               </div>
               <div className="session-list">
                 {wsSessions.length === 0 && (
