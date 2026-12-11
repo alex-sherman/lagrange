@@ -769,6 +769,7 @@ button {
 
 /* Composer */
 .composer-wrap {
+  flex-shrink: 0;
   background: transparent;
   padding: 8px 24px 16px;
 }
@@ -1219,7 +1220,7 @@ button {
   align-items: center;
   justify-content: center;
   min-height: 100%;
-  height: 100dvh;
+  height: 100%;
   padding: max(20px, env(safe-area-inset-top)) 16px max(20px, env(safe-area-inset-bottom));
   background: var(--bg-canvas);
   overflow-y: auto;
@@ -1404,7 +1405,7 @@ button {
 
 /* Compact / Mobile Shell & Safe Areas */
 .app-shell.platform-mobile {
-  height: 100dvh;
+  height: 100%;
 }
 
 .app-shell.platform-mobile .topbar {

@@ -659,12 +659,32 @@ export function ChatView({
     if (!el || hidden) {
       return;
     }
-    el.style.height = "auto";
-    const maxHeight = 240;
-    const nextHeight = Math.min(el.scrollHeight, maxHeight);
-    el.style.height = `${nextHeight}px`;
-    el.style.overflowY = el.scrollHeight > maxHeight ? "auto" : "hidden";
+    const resizeComposer = () => {
+      el.style.height = "auto";
+      const maxHeight = Math.min(240, Math.max(88, Math.floor(window.innerHeight * 0.35)));
+      const nextHeight = Math.min(el.scrollHeight, maxHeight);
+      el.style.height = `${nextHeight}px`;
+      el.style.overflowY = el.scrollHeight > maxHeight ? "auto" : "hidden";
+    };
+    resizeComposer();
+    window.addEventListener("resize", resizeComposer);
+    return () => window.removeEventListener("resize", resizeComposer);
   }, [text, hidden, composerRef]);
+
+  useEffect(() => {
+    const el = streamRef.current;
+    if (!el || hidden || typeof ResizeObserver === "undefined") {
+      return;
+    }
+    const observer = new ResizeObserver(() => {
+      if (stickToBottomRef.current) {
+        el.scrollTop = el.scrollHeight;
+        savedScrollTopRef.current = el.scrollTop;
+      }
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [hidden]);
 
   const handleStreamScroll = () => {
     const el = streamRef.current;
