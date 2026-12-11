@@ -2,6 +2,7 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "re
 import type {
   AgentQuestionItem,
   ConfigOption,
+  ContextUsage,
   PromptAttachment,
   PromptPayload,
   SessionEvent,
@@ -10,6 +11,53 @@ import type {
   WorkspaceWorktree,
 } from "@lagrange/shared";
 import { Markdown } from "./Markdown";
+import {
+  formatReviewLineTag,
+  formatReviewPrompt,
+  type ReviewComment,
+} from "./ReviewView";
+
+function formatTokenCount(n: number): string {
+  if (n >= 1_000_000) {
+    return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
+  }
+  if (n >= 1_000) {
+    return `${(n / 1_000).toFixed(n >= 100_000 ? 0 : 1).replace(/\.0$/, "")}k`;
+  }
+  return String(Math.round(n));
+}
+
+function ContextUsageRing({ usage }: { usage: ContextUsage }) {
+  const ratio = Math.max(0, Math.min(1, usage.used / usage.size));
+  const visualRatio = usage.used > 0 ? Math.max(ratio, 0.03) : 0;
+  const r = 7.5;
+  const circumference = 2 * Math.PI * r;
+  const dashOffset = circumference * (1 - visualRatio);
+  const pctLabel =
+    usage.used > 0 && ratio < 0.005 ? "<1%" : `${Math.round(ratio * 100)}%`;
+  const levelClass = ratio >= 0.85 ? " high" : ratio >= 0.6 ? " warn" : "";
+  const tooltip = `Context: ${formatTokenCount(usage.used)} / ${formatTokenCount(usage.size)} (${pctLabel})`;
+
+  return (
+    <span
+      className={`context-ring${levelClass}`}
+      data-tooltip={tooltip}
+      aria-label={tooltip}
+    >
+      <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true">
+        <circle className="context-ring-track" cx="10" cy="10" r={r} />
+        <circle
+          className="context-ring-fill"
+          cx="10"
+          cy="10"
+          r={r}
+          strokeDasharray={circumference}
+          strokeDashoffset={dashOffset}
+        />
+      </svg>
+    </span>
+  );
+}
 
 function ConfigDropdown({
   option,
@@ -305,6 +353,9 @@ interface ChatViewProps {
   scrollKeysEnabled?: boolean;
   projectPicker?: ProjectPickerProps;
   worktreePicker?: WorktreePickerProps;
+  reviewComments?: ReviewComment[];
+  onRemoveReviewComment?: (id: string) => void;
+  onClearReviewComments?: () => void;
   onLoadOlder?: () => Promise<void>;
   onSendPrompt: (payload: PromptPayload) => Promise<void>;
   onCancel: () => Promise<void>;
@@ -592,6 +643,9 @@ export function ChatView({
   scrollKeysEnabled = true,
   projectPicker,
   worktreePicker,
+  reviewComments = [],
+  onRemoveReviewComment,
+  onClearReviewComments,
   onLoadOlder,
   onSendPrompt,
   onCancel,
@@ -737,13 +791,17 @@ export function ChatView({
   }, [scrollKeysEnabled, hidden, composerRef]);
 
   const submit = async () => {
-    if (sending || (!text.trim() && attachments.length === 0)) {
+    const trimmed = text.trim();
+    if (sending || (!trimmed && attachments.length === 0 && reviewComments.length === 0)) {
       return;
     }
     const prevText = text;
     const prevAttachments = attachments;
+    const reviewBlock = reviewComments.length > 0 ? formatReviewPrompt(reviewComments) : "";
+    const combinedText =
+      trimmed && reviewBlock ? `${trimmed}\n\n${reviewBlock}` : trimmed || reviewBlock;
     const payload: PromptPayload = {
-      text: text.trim(),
+      text: combinedText,
       attachments: attachments.length > 0 ? attachments : undefined,
     };
     setSendError(null);
@@ -752,6 +810,9 @@ export function ChatView({
     setAttachments([]);
     try {
       await onSendPrompt(payload);
+      if (reviewComments.length > 0) {
+        onClearReviewComments?.();
+      }
     } catch (err) {
       setText(prevText);
       setAttachments(prevAttachments);
@@ -890,6 +951,44 @@ export function ChatView({
       </div>
 
       <div className="composer-wrap">
+        {!session.archived && reviewComments.length > 0 && (
+          <div className="chat-review-queue">
+            <div className="chat-review-queue-head">
+              <span className="chat-review-queue-title">
+                Queued review comments ({reviewComments.length})
+              </span>
+              {onClearReviewComments && (
+                <button
+                  type="button"
+                  className="diff-comment-action"
+                  onClick={onClearReviewComments}
+                >
+                  Clear all
+                </button>
+              )}
+            </div>
+            <div className="chat-review-queue-list">
+              {reviewComments.map((c) => (
+                <div key={c.id} className="chat-review-queue-item">
+                  <span className="diff-comment-tag">
+                    {formatReviewLineTag(c.displayPath, c.side, c.startLine, c.endLine)}
+                  </span>
+                  <span className="chat-review-queue-text">{c.text}</span>
+                  {onRemoveReviewComment && (
+                    <button
+                      type="button"
+                      className="diff-comment-action"
+                      title="Remove comment"
+                      onClick={() => onRemoveReviewComment(c.id)}
+                    >
+                      ×
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
         {session.archived ? (
           <div className="composer-inner archived-composer">
             <button
@@ -945,7 +1044,10 @@ export function ChatView({
                 )}
               </div>
 
-              <div style={{ display: "flex", gap: 8 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                {session.contextUsage && session.contextUsage.size > 0 && (
+                  <ContextUsageRing usage={session.contextUsage} />
+                )}
                 {session.status === "running" && (
                   <button type="button" className="secondary-btn" onClick={() => void onCancel()}>
                     Stop <span className="kbd">Ctrl+.</span>

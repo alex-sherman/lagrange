@@ -338,3 +338,83 @@ describe("git worktree discovery & diffs", () => {
     expect(wt2.path).toBe(path.resolve(customBase, "main-repo", "add_dark_mode_2"));
   });
 });
+
+describe("branch diff against main", () => {
+  const branchRoot = path.join(tmpRoot, "branch-diff-suite");
+  const repoDir = path.join(branchRoot, "repo");
+
+  beforeAll(async () => {
+    rmSync(branchRoot, { recursive: true, force: true });
+    mkdirSync(repoDir, { recursive: true });
+    await git(repoDir, "init");
+    await git(repoDir, "checkout", "-b", "main");
+    writeFileSync(path.join(repoDir, "shared.ts"), "export const x = 1;\n");
+    writeFileSync(path.join(repoDir, "main-only.ts"), "export const m = 1;\n");
+    await git(repoDir, "add", ".");
+    await git(repoDir, "commit", "-m", "init main");
+
+    // Cut feature branch and commit a change
+    await git(repoDir, "checkout", "-b", "feat/cool");
+    writeFileSync(path.join(repoDir, "shared.ts"), "export const x = 2;\n");
+    writeFileSync(path.join(repoDir, "committed.ts"), "export const c = true;\n");
+    await git(repoDir, "add", ".");
+    await git(repoDir, "commit", "-m", "branch commit");
+
+    // Advance main independently so merge-base differs from main tip
+    await git(repoDir, "checkout", "main");
+    writeFileSync(path.join(repoDir, "main-only.ts"), "export const m = 2;\n");
+    await git(repoDir, "add", ".");
+    await git(repoDir, "commit", "-m", "advance main");
+
+    // Switch back to feature branch and add an untracked file
+    await git(repoDir, "checkout", "feat/cool");
+    writeFileSync(path.join(repoDir, "scratch.ts"), "export const s = 1;\n");
+  });
+
+  afterAll(() => {
+    rmSync(branchRoot, { recursive: true, force: true });
+  });
+
+  test("compares feature branch against merge-base with main and includes untracked files", async () => {
+    const repos = await getWorkspaceGitRepos(branchRoot, [], 3, true);
+    expect(repos).toHaveLength(1);
+    const repo = repos[0]!;
+    expect(repo.branch).toBe("feat/cool");
+    expect(repo.baseBranch).toBe("main");
+    expect(repo.baseRev).toBeTruthy();
+    expect(repo.isDirty).toBe(true);
+
+    const byPath = new Map(repo.files.map((f) => [f.path, f]));
+    // Unrelated commit on main should NOT appear in branch diff
+    expect(byPath.has("main-only.ts")).toBe(false);
+    expect(byPath.get("shared.ts")).toMatchObject({ status: "M", section: "branch" });
+    expect(byPath.get("committed.ts")).toMatchObject({ status: "A", section: "branch" });
+    expect(byPath.get("scratch.ts")).toMatchObject({ status: "??", section: "untracked" });
+
+    const sharedDiff = await getGitFileDiff(
+      repo.absPath,
+      "shared.ts",
+      "branch",
+      undefined,
+      repo.baseRev,
+    );
+    expect(sharedDiff.additions).toBe(1);
+    expect(sharedDiff.deletions).toBe(1);
+
+    const committedDiff = await getGitFileDiff(
+      repo.absPath,
+      "committed.ts",
+      "branch",
+      undefined,
+      repo.baseRev,
+    );
+    expect(committedDiff.additions).toBe(1);
+    expect(committedDiff.deletions).toBe(0);
+
+    // With uncommittedOnly=true, committed branch changes are excluded and only working-tree changes show
+    const uncommittedRepos = await getWorkspaceGitRepos(branchRoot, [], 3, false, true);
+    expect(uncommittedRepos).toHaveLength(1);
+    expect(uncommittedRepos[0]!.baseBranch).toBeUndefined();
+    expect(uncommittedRepos[0]!.files.map((f) => f.path)).toEqual(["scratch.ts"]);
+  });
+});

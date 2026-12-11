@@ -4,6 +4,7 @@ import {
   extractQuestionsFromInput,
   type AcpListedSession,
   type ConfigOption,
+  type ContextUsage,
   type PendingApproval,
   type PromptPayload,
   type SessionEventPayload,
@@ -29,6 +30,7 @@ export interface AcpMcpServerConfig {
 export interface AcpClientCallbacks {
   onEvent: (event: SessionEventPayload) => void;
   onConfigOptions: (options: ConfigOption[]) => void;
+  onUsageUpdate?: (usage: ContextUsage) => void;
   onPermissionRequest: (approval: PendingApproval) => Promise<string>;
   onExit: (code: number | null) => void;
 }
@@ -457,6 +459,12 @@ export class AcpClient implements AcpSessionHandle {
       if (next.length > 0) {
         this.configOptions = next;
         this.callbacks.onConfigOptions(next);
+      }
+    } else if (kind === "usage_update") {
+      const used = typeof update.used === "number" ? update.used : NaN;
+      const size = typeof update.size === "number" ? update.size : NaN;
+      if (Number.isFinite(used) && Number.isFinite(size) && size > 0) {
+        this.callbacks.onUsageUpdate?.({ used, size });
       }
     }
   }

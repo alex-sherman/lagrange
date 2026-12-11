@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   DiffLineKind,
   GitFileDiff,
@@ -9,11 +9,109 @@ import type {
 import type { LagrangeClient } from "../api";
 import { usePlatform } from "../platform";
 
+export interface ReviewComment {
+  id: string;
+  fileKey: string;
+  displayPath: string;
+  side: "old" | "new";
+  startLine: number;
+  endLine: number;
+  text: string;
+}
+
+interface CommentDraftTarget {
+  fileKey: string;
+  displayPath: string;
+  side: "old" | "new";
+  startLine: number;
+  endLine: number;
+}
+
 interface ReviewViewProps {
   client: LagrangeClient;
   workspace: Workspace;
   activeSessionId: string | null;
   compact?: boolean;
+  comments: ReviewComment[];
+  onCommentsChange: (updater: (prev: ReviewComment[]) => ReviewComment[]) => void;
+}
+
+export function formatReviewLineTag(
+  displayPath: string,
+  side: "old" | "new",
+  startLine: number,
+  endLine: number,
+): string {
+  const range = startLine === endLine ? `${startLine}` : `${startLine}-${endLine}`;
+  return side === "old" ? `${displayPath}:${range} (old)` : `${displayPath}:${range}`;
+}
+
+export function formatReviewPrompt(comments: ReviewComment[]): string {
+  const lines = comments.map((c) => {
+    const tag = formatReviewLineTag(c.displayPath, c.side, c.startLine, c.endLine);
+    const body = c.text.trim().replace(/\r?\n/g, "\n  ");
+    return `- \`${tag}\`: ${body}`;
+  });
+  return `Review comments:\n\n${lines.join("\n")}`;
+}
+
+function CommentEditor({
+  initialValue = "",
+  placeholder = "Add review comment...",
+  submitLabel,
+  onSubmit,
+  onCancel,
+}: {
+  initialValue?: string;
+  placeholder?: string;
+  submitLabel: string;
+  onSubmit: (text: string) => void;
+  onCancel: () => void;
+}) {
+  const [value, setValue] = useState(initialValue);
+
+  const commit = () => {
+    const trimmed = value.trim();
+    if (!trimmed) {
+      return;
+    }
+    onSubmit(trimmed);
+  };
+
+  return (
+    <div className="diff-comment-editor">
+      <textarea
+        autoFocus
+        rows={2}
+        className="diff-comment-input"
+        placeholder={placeholder}
+        value={value}
+        onChange={(e) => setValue(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") {
+            e.preventDefault();
+            onCancel();
+          } else if (e.key === "Enter" && !e.shiftKey) {
+            e.preventDefault();
+            commit();
+          }
+        }}
+      />
+      <div className="diff-comment-editor-actions">
+        <button type="button" className="secondary-btn" onClick={onCancel}>
+          Cancel
+        </button>
+        <button
+          type="button"
+          className="primary-btn"
+          disabled={!value.trim()}
+          onClick={commit}
+        >
+          {submitLabel}
+        </button>
+      </div>
+    </div>
+  );
 }
 
 interface FlatFileItem {
@@ -88,15 +186,20 @@ export function ReviewView({
   workspace,
   activeSessionId,
   compact = false,
+  comments,
+  onCommentsChange,
 }: ReviewViewProps) {
   const platform = usePlatform();
   const [repos, setRepos] = useState<GitRepoSummary[]>([]);
   const [loadingRepos, setLoadingRepos] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [diffsByKey, setDiffsByKey] = useState<Record<string, DiffEntryState>>({});
-  const [expandedKeys, setExpandedKeys] = useState<Record<string, boolean>>({});
+  const [collapsedKeys, setCollapsedKeys] = useState<Record<string, boolean>>({});
   const [focusedIdx, setFocusedIdx] = useState(0);
   const [diffLayout, setDiffLayout] = useState<"split" | "unified">(compact ? "unified" : "split");
+  const [uncommittedOnly, setUncommittedOnly] = useState(false);
+  const [draftTarget, setDraftTarget] = useState<CommentDraftTarget | null>(null);
+  const [editingCommentId, setEditingCommentId] = useState<string | null>(null);
 
   useEffect(() => {
     setDiffLayout(compact ? "unified" : "split");
@@ -116,6 +219,7 @@ export function ReviewView({
           workspace.id,
           activeSessionId ?? undefined,
           forceRefresh,
+          uncommittedOnly,
         );
         if (reqId === reqIdRef.current) {
           setRepos(data);
@@ -131,7 +235,7 @@ export function ReviewView({
         }
       }
     },
-    [client, workspace.id, activeSessionId],
+    [client, workspace.id, activeSessionId, uncommittedOnly],
   );
 
   useEffect(() => {
@@ -249,6 +353,7 @@ export function ReviewView({
             item.file.path,
             item.file.section,
             item.file.oldPath,
+            item.repo.baseRev,
           );
           if (!cancelled) {
             setDiffsByKey((prev) => ({
@@ -282,25 +387,97 @@ export function ReviewView({
   }, [client, workspace.id, flatFiles]);
 
   const toggleCollapse = useCallback((key: string) => {
-    setExpandedKeys((prev) => ({ ...prev, [key]: !prev[key] }));
+    setCollapsedKeys((prev) => ({ ...prev, [key]: !prev[key] }));
   }, []);
 
   const allCollapsed = useMemo(
-    () => flatFiles.length > 0 && flatFiles.every((f) => !expandedKeys[f.key]),
-    [flatFiles, expandedKeys],
+    () => flatFiles.length > 0 && flatFiles.every((f) => Boolean(collapsedKeys[f.key])),
+    [flatFiles, collapsedKeys],
   );
 
   const toggleAllCollapsed = useCallback(() => {
     if (allCollapsed) {
+      setCollapsedKeys({});
+    } else {
       const next: Record<string, boolean> = {};
       for (const item of flatFiles) {
         next[item.key] = true;
       }
-      setExpandedKeys(next);
-    } else {
-      setExpandedKeys({});
+      setCollapsedKeys(next);
     }
   }, [allCollapsed, flatFiles]);
+
+  const commentsCountByFile = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const c of comments) {
+      map.set(c.fileKey, (map.get(c.fileKey) ?? 0) + 1);
+    }
+    return map;
+  }, [comments]);
+
+  const handleLineClick = useCallback(
+    (
+      e: React.MouseEvent,
+      fileKey: string,
+      displayPath: string,
+      side: "old" | "new",
+      lineNum: number | null | undefined,
+    ) => {
+      if (!lineNum) {
+        return;
+      }
+      setEditingCommentId(null);
+      if (
+        e.shiftKey &&
+        draftTarget &&
+        draftTarget.fileKey === fileKey &&
+        draftTarget.side === side
+      ) {
+        setDraftTarget({
+          ...draftTarget,
+          startLine: Math.min(draftTarget.startLine, lineNum),
+          endLine: Math.max(draftTarget.endLine, lineNum),
+        });
+        return;
+      }
+      setDraftTarget({
+        fileKey,
+        displayPath,
+        side,
+        startLine: lineNum,
+        endLine: lineNum,
+      });
+    },
+    [draftTarget],
+  );
+
+  const saveDraftComment = useCallback(
+    (trimmed: string) => {
+      if (!draftTarget) {
+        return;
+      }
+      const next: ReviewComment = {
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        fileKey: draftTarget.fileKey,
+        displayPath: draftTarget.displayPath,
+        side: draftTarget.side,
+        startLine: draftTarget.startLine,
+        endLine: draftTarget.endLine,
+        text: trimmed,
+      };
+      onCommentsChange((prev) => [...prev, next]);
+      setDraftTarget(null);
+    },
+    [draftTarget, onCommentsChange],
+  );
+
+  const saveEditedComment = useCallback(
+    (id: string, trimmed: string) => {
+      onCommentsChange((prev) => prev.map((c) => (c.id === id ? { ...c, text: trimmed } : c)));
+      setEditingCommentId(null);
+    },
+    [onCommentsChange],
+  );
 
   const jumpFile = useCallback(
     (delta: number) => {
@@ -402,6 +579,9 @@ export function ReviewView({
       } else if (e.key === "r") {
         e.preventDefault();
         void loadRepos(true);
+      } else if (e.key === "u") {
+        e.preventDefault();
+        setUncommittedOnly((v) => !v);
       } else if (e.key === "o") {
         if (flatFiles.length === 0) {
           return;
@@ -440,6 +620,14 @@ export function ReviewView({
               : `${flatFiles.length} changed ${flatFiles.length === 1 ? "file" : "files"} across ${visibleRepos.length} ${visibleRepos.length === 1 ? "repo" : "repos"}`}
         </div>
         <div className="review-toolbar-actions">
+          <button
+            type="button"
+            className="secondary-btn"
+            title="Toggle uncommitted changes only vs branch diff against main (u)"
+            onClick={() => setUncommittedOnly((v) => !v)}
+          >
+            {uncommittedOnly ? "Diff: Uncommitted" : "Diff: vs Main"}
+          </button>
           {flatFiles.length > 0 && (
             <>
               <button
@@ -500,18 +688,142 @@ export function ReviewView({
               <div className="repo-badges">
                 {repo.vcs === "jj" && <span className="pill jj">jj</span>}
                 {repo.isSubmodule && <span className="pill sub">sub</span>}
-                <span className="pill">{repo.branch}</span>
+                <span className="pill">
+                  {repo.baseBranch ? `${repo.branch} vs ${repo.baseBranch}` : repo.branch}
+                </span>
                 <span className="pill green">{repo.changedCount}</span>
               </div>
             </div>
 
             {repo.files.map((file) => {
               const key = `${repo.absPath}::${file.section}::${file.path}`;
+              const displayPath = repo.relPath === "." ? file.path : `${repo.relPath}/${file.path}`;
               const fileIdx = flatIdxByKey.get(key) ?? -1;
               const isFocused = fileIdx === focusedIdx;
               const entry = diffsByKey[key];
               const diff = entry?.diff;
-              const isCollapsed = !expandedKeys[key];
+              const isCollapsed = Boolean(collapsedKeys[key]);
+              const fileComments = comments.filter((c) => c.fileKey === key);
+              const fileCommentCount = commentsCountByFile.get(key) ?? 0;
+
+              const renderInlineComments = (
+                colSpan: number,
+                oldNum?: number | null,
+                newNum?: number | null,
+              ) => {
+                const matched = fileComments.filter(
+                  (c) =>
+                    (c.side === "new" && newNum != null && c.endLine === newNum) ||
+                    (c.side === "old" && oldNum != null && c.endLine === oldNum),
+                );
+                const showDraft =
+                  draftTarget !== null &&
+                  draftTarget.fileKey === key &&
+                  ((draftTarget.side === "new" &&
+                    newNum != null &&
+                    draftTarget.endLine === newNum) ||
+                    (draftTarget.side === "old" &&
+                      oldNum != null &&
+                      draftTarget.endLine === oldNum));
+
+                if (matched.length === 0 && !showDraft) {
+                  return null;
+                }
+
+                return (
+                  <tr className="diff-comment-row">
+                    <td colSpan={colSpan}>
+                      <div className="diff-comment-stack">
+                        {matched.map((c) => {
+                          const tag = formatReviewLineTag(
+                            c.displayPath,
+                            c.side,
+                            c.startLine,
+                            c.endLine,
+                          );
+                          const isEditing = editingCommentId === c.id;
+                          return (
+                            <div key={c.id} className="diff-comment-card">
+                              <div className="diff-comment-head">
+                                <span className="diff-comment-tag">{tag}</span>
+                                <div className="diff-comment-actions">
+                                  {!isEditing && (
+                                    <button
+                                      type="button"
+                                      className="diff-comment-action"
+                                      onClick={() => {
+                                        setDraftTarget(null);
+                                        setEditingCommentId(c.id);
+                                      }}
+                                    >
+                                      Edit
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    className="diff-comment-action"
+                                    title="Remove comment"
+                                    onClick={() =>
+                                      onCommentsChange((prev) => prev.filter((x) => x.id !== c.id))
+                                    }
+                                  >
+                                    ×
+                                  </button>
+                                </div>
+                              </div>
+                              {isEditing ? (
+                                <CommentEditor
+                                  key={`edit-${c.id}`}
+                                  initialValue={c.text}
+                                  submitLabel="Save"
+                                  onSubmit={(val) => saveEditedComment(c.id, val)}
+                                  onCancel={() => setEditingCommentId(null)}
+                                />
+                              ) : (
+                                <div className="diff-comment-body">{c.text}</div>
+                              )}
+                            </div>
+                          );
+                        })}
+
+                        {showDraft && draftTarget && (
+                          <div className="diff-comment-card draft">
+                            <div className="diff-comment-head">
+                              <span className="diff-comment-tag">
+                                {formatReviewLineTag(
+                                  draftTarget.displayPath,
+                                  draftTarget.side,
+                                  draftTarget.startLine,
+                                  draftTarget.endLine,
+                                )}
+                              </span>
+                              <span className="diff-comment-hint">
+                                Shift+click another line for range
+                              </span>
+                            </div>
+                            <CommentEditor
+                              key={`draft-${draftTarget.fileKey}-${draftTarget.side}-${draftTarget.startLine}-${draftTarget.endLine}`}
+                              submitLabel="Queue Comment"
+                              onSubmit={saveDraftComment}
+                              onCancel={() => setDraftTarget(null)}
+                            />
+                          </div>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              };
+
+              const isLineInDraft = (side: "old" | "new", num?: number | null): boolean =>
+                Boolean(
+                  draftTarget &&
+                    draftTarget.fileKey === key &&
+                    draftTarget.side === side &&
+                    num != null &&
+                    num >= draftTarget.startLine &&
+                    num <= draftTarget.endLine,
+                );
 
               return (
                 <div
@@ -545,6 +857,11 @@ export function ReviewView({
                     </button>
 
                     <div className="diff-file-meta">
+                      {fileCommentCount > 0 && (
+                        <span className="pill green">
+                          {fileCommentCount} {fileCommentCount === 1 ? "comment" : "comments"}
+                        </span>
+                      )}
                       {diff && !diff.isBinary && (
                         <span className="diff-file-stats">
                           <span style={{ color: "var(--green-neon)" }}>+{diff.additions}</span>{" "}
@@ -602,50 +919,130 @@ export function ReviewView({
                               {diffLayout === "unified" ? (
                                 <table className="diff-table diff-table-unified">
                                   <tbody>
-                                    {toUnifiedLines(hunk.rows).map((line, rIdx) => (
-                                      <tr key={rIdx}>
-                                        <td className={cellClass(line.kind, true)}>
-                                          {line.newNum ?? line.oldNum ?? ""}
-                                        </td>
-                                        <td className={cellClass(line.kind, false, "diff-sign")}>
-                                          {line.kind === "add"
-                                            ? "+"
-                                            : line.kind === "del"
-                                              ? "-"
-                                              : " "}
-                                        </td>
-                                        <td className={cellClass(line.kind, false)}>
-                                          {line.text}
-                                        </td>
-                                      </tr>
-                                    ))}
+                                    {toUnifiedLines(hunk.rows).map((line, rIdx) => {
+                                      const side: "old" | "new" =
+                                        line.kind === "del" ? "old" : "new";
+                                      const num = side === "old" ? line.oldNum : line.newNum;
+                                      const selected = isLineInDraft(side, num);
+                                      return (
+                                        <Fragment key={rIdx}>
+                                          <tr className={selected ? "diff-row-selected" : undefined}>
+                                            <td
+                                              className={cellClass(
+                                                line.kind,
+                                                true,
+                                                num ? "diff-num-clickable" : undefined,
+                                              )}
+                                              title={
+                                                num
+                                                  ? "Click to comment (Shift+click for range)"
+                                                  : undefined
+                                              }
+                                              onClick={(e) =>
+                                                handleLineClick(e, key, displayPath, side, num)
+                                              }
+                                            >
+                                              {num ?? ""}
+                                            </td>
+                                            <td className={cellClass(line.kind, false, "diff-sign")}>
+                                              {line.kind === "add"
+                                                ? "+"
+                                                : line.kind === "del"
+                                                  ? "-"
+                                                  : " "}
+                                            </td>
+                                            <td className={cellClass(line.kind, false)}>
+                                              {line.text}
+                                            </td>
+                                          </tr>
+                                          {renderInlineComments(
+                                            3,
+                                            line.kind === "del" ? line.oldNum : null,
+                                            line.kind === "del" ? null : line.newNum,
+                                          )}
+                                        </Fragment>
+                                      );
+                                    })}
                                   </tbody>
                                 </table>
                               ) : (
                                 <table className="diff-table">
                                   <tbody>
-                                    {hunk.rows.map((row, rIdx) => (
-                                      <tr key={rIdx}>
-                                        <td className={cellClass(row.left.kind, true)}>
-                                          {row.left.num ?? ""}
-                                        </td>
-                                        <td
-                                          className={cellClass(
-                                            row.left.kind,
-                                            false,
-                                            "diff-divider",
-                                          )}
-                                        >
-                                          {row.left.text}
-                                        </td>
-                                        <td className={cellClass(row.right.kind, true)}>
-                                          {row.right.num ?? ""}
-                                        </td>
-                                        <td className={cellClass(row.right.kind, false)}>
-                                          {row.right.text}
-                                        </td>
-                                      </tr>
-                                    ))}
+                                    {hunk.rows.map((row, rIdx) => {
+                                      const leftSelected = isLineInDraft("old", row.left.num);
+                                      const rightSelected = isLineInDraft("new", row.right.num);
+                                      return (
+                                        <Fragment key={rIdx}>
+                                          <tr
+                                            className={
+                                              leftSelected || rightSelected
+                                                ? "diff-row-selected"
+                                                : undefined
+                                            }
+                                          >
+                                            <td
+                                              className={cellClass(
+                                                row.left.kind,
+                                                true,
+                                                row.left.num ? "diff-num-clickable" : undefined,
+                                              )}
+                                              title={
+                                                row.left.num
+                                                  ? "Click to comment on old line (Shift+click for range)"
+                                                  : undefined
+                                              }
+                                              onClick={(e) =>
+                                                handleLineClick(
+                                                  e,
+                                                  key,
+                                                  displayPath,
+                                                  "old",
+                                                  row.left.num,
+                                                )
+                                              }
+                                            >
+                                              {row.left.num ?? ""}
+                                            </td>
+                                            <td
+                                              className={cellClass(
+                                                row.left.kind,
+                                                false,
+                                                "diff-divider",
+                                              )}
+                                            >
+                                              {row.left.text}
+                                            </td>
+                                            <td
+                                              className={cellClass(
+                                                row.right.kind,
+                                                true,
+                                                row.right.num ? "diff-num-clickable" : undefined,
+                                              )}
+                                              title={
+                                                row.right.num
+                                                  ? "Click to comment on line (Shift+click for range)"
+                                                  : undefined
+                                              }
+                                              onClick={(e) =>
+                                                handleLineClick(
+                                                  e,
+                                                  key,
+                                                  displayPath,
+                                                  "new",
+                                                  row.right.num,
+                                                )
+                                              }
+                                            >
+                                              {row.right.num ?? ""}
+                                            </td>
+                                            <td className={cellClass(row.right.kind, false)}>
+                                              {row.right.text}
+                                            </td>
+                                          </tr>
+                                          {renderInlineComments(4, row.left.num, row.right.num)}
+                                        </Fragment>
+                                      );
+                                    })}
                                   </tbody>
                                 </table>
                               )}

@@ -376,17 +376,184 @@ export function formatJjFileset(filePath: string): string {
   return `root-file:"${escaped}"`;
 }
 
+function parseNameStatusZ(
+  raw: string,
+  repoPath: string,
+  touchedSet: Set<string>,
+): GitFileEntry[] {
+  const entries: GitFileEntry[] = [];
+  const tokens = raw.split("\0");
+  for (let i = 0; i < tokens.length; i++) {
+    const code = tokens[i];
+    if (!code) {
+      continue;
+    }
+    const status = code[0]!;
+    let filePath: string | undefined;
+    let oldPath: string | undefined;
+    if (status === "R" || status === "C") {
+      oldPath = tokens[++i];
+      filePath = tokens[++i];
+    } else {
+      filePath = tokens[++i];
+    }
+    if (!filePath) {
+      continue;
+    }
+    const absPath = path.resolve(repoPath, filePath);
+    entries.push({
+      path: filePath,
+      absPath,
+      status,
+      section: "branch",
+      oldPath,
+      touchedBySession: touchedSet.has(normKey(absPath)),
+    });
+  }
+  return entries;
+}
+
+function parseUntrackedZ(
+  raw: string,
+  repoPath: string,
+  touchedSet: Set<string>,
+): GitFileEntry[] {
+  const entries: GitFileEntry[] = [];
+  for (const filePath of raw.split("\0")) {
+    if (!filePath) {
+      continue;
+    }
+    const absPath = path.resolve(repoPath, filePath);
+    entries.push({
+      path: filePath,
+      absPath,
+      status: "??",
+      section: "untracked",
+      touchedBySession: touchedSet.has(normKey(absPath)),
+    });
+  }
+  return entries;
+}
+
+const DEFAULT_BASE_BRANCHES = ["main", "master", "origin/main", "origin/master"];
+
+async function resolveGitBaseBranch(
+  repoPath: string,
+  currentBranch: string,
+): Promise<{ baseBranch: string; baseRev: string } | null> {
+  if (!currentBranch || currentBranch === "HEAD" || currentBranch === "main" || currentBranch === "master") {
+    return null;
+  }
+  const refsRes = await runGit(repoPath, [
+    "for-each-ref",
+    "--format=%(refname:short)",
+    "refs/heads/main",
+    "refs/heads/master",
+    "refs/remotes/origin/main",
+    "refs/remotes/origin/master",
+  ]);
+  if (refsRes.code !== 0) {
+    return null;
+  }
+  const available = new Set(
+    refsRes.stdout
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean),
+  );
+  const baseBranch = DEFAULT_BASE_BRANCHES.find((b) => available.has(b));
+  if (!baseBranch) {
+    return null;
+  }
+  const mbRes = await runGit(repoPath, ["merge-base", baseBranch, "HEAD"]);
+  const baseRev = mbRes.code === 0 ? mbRes.stdout.trim() : "";
+  if (!baseRev) {
+    return null;
+  }
+  return { baseBranch, baseRev };
+}
+
+async function resolveJjBaseBranch(
+  repoPath: string,
+): Promise<{ baseBranch: string; baseRev: string } | null> {
+  const bmRes = await runJj(repoPath, [
+    "bookmark",
+    "list",
+    "--ignore-working-copy",
+    "-T",
+    'if(!remote, name ++ "\\n")',
+  ]);
+  if (bmRes.code !== 0) {
+    return null;
+  }
+  const bookmarks = new Set(
+    bmRes.stdout
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean),
+  );
+  const baseBranch = bookmarks.has("main") ? "main" : bookmarks.has("master") ? "master" : null;
+  if (!baseBranch) {
+    return null;
+  }
+  const [forkRes, parentRes] = await Promise.all([
+    runJj(repoPath, [
+      "log",
+      "--ignore-working-copy",
+      "--no-graph",
+      "-r",
+      `fork_point(${baseBranch} | @)`,
+      "-T",
+      'commit_id ++ "\\n"',
+    ]),
+    runJj(repoPath, [
+      "log",
+      "--ignore-working-copy",
+      "--no-graph",
+      "-r",
+      "@-",
+      "-T",
+      'commit_id ++ "\\n"',
+    ]),
+  ]);
+  const baseRev = forkRes.code === 0 ? forkRes.stdout.trim().split(/\r?\n/)[0]?.trim() ?? "" : "";
+  const parentRev = parentRes.code === 0 ? parentRes.stdout.trim().split(/\r?\n/)[0]?.trim() ?? "" : "";
+  if (!baseRev || /^0+$/.test(baseRev) || baseRev === parentRev) {
+    return null;
+  }
+  return { baseBranch, baseRev };
+}
+
 async function getGitRepoSummary(
   repo: DiscoveredRepo,
   touchedSet: Set<string>,
+  uncommittedOnly = false,
 ): Promise<GitRepoSummary> {
-  const [branchRes, statusRes] = await Promise.all([
-    runGit(repo.absPath, ["rev-parse", "--abbrev-ref", "HEAD"]),
-    runGit(repo.absPath, ["status", "--porcelain=v1", "-z", "-uall"]),
-  ]);
+  const branchRes = await runGit(repo.absPath, ["rev-parse", "--abbrev-ref", "HEAD"]);
   const branch = branchRes.code === 0 ? branchRes.stdout.trim() : "HEAD";
-  const files =
-    statusRes.code === 0 ? parsePorcelainZ(statusRes.stdout, repo.absPath, touchedSet) : [];
+  const baseInfo = uncommittedOnly ? null : await resolveGitBaseBranch(repo.absPath, branch);
+
+  let files: GitFileEntry[];
+  if (baseInfo) {
+    const [diffRes, untrackedRes] = await Promise.all([
+      runGit(repo.absPath, ["diff", "--name-status", "-z", baseInfo.baseRev]),
+      runGit(repo.absPath, ["ls-files", "--others", "--exclude-standard", "-z"]),
+    ]);
+    const tracked =
+      diffRes.code === 0 ? parseNameStatusZ(diffRes.stdout, repo.absPath, touchedSet) : [];
+    const trackedPaths = new Set(tracked.map((f) => f.path));
+    const untracked =
+      untrackedRes.code === 0
+        ? parseUntrackedZ(untrackedRes.stdout, repo.absPath, touchedSet).filter(
+            (f) => !trackedPaths.has(f.path),
+          )
+        : [];
+    files = [...tracked, ...untracked];
+  } else {
+    const statusRes = await runGit(repo.absPath, ["status", "--porcelain=v1", "-z", "-uall"]);
+    files =
+      statusRes.code === 0 ? parsePorcelainZ(statusRes.stdout, repo.absPath, touchedSet) : [];
+  }
   const uniqueFiles = new Set(files.map((f) => f.path)).size;
 
   return {
@@ -396,6 +563,7 @@ async function getGitRepoSummary(
     absPath: repo.absPath,
     vcs: "git",
     branch,
+    ...(baseInfo ? { baseBranch: baseInfo.baseBranch, baseRev: baseInfo.baseRev } : {}),
     isSubmodule: repo.isSubmodule,
     isDirty: files.length > 0,
     changedCount: uniqueFiles,
@@ -406,24 +574,40 @@ async function getGitRepoSummary(
 async function getJjRepoSummary(
   repo: DiscoveredRepo,
   touchedSet: Set<string>,
+  uncommittedOnly = false,
 ): Promise<GitRepoSummary> {
   // Run diff --summary first so jj snapshots the working copy once,
-  // then query @ metadata with --ignore-working-copy to avoid lock contention.
-  const summaryRes = await runJj(repo.absPath, ["diff", "--summary"]);
-  if (summaryRes.notFound && existsSync(path.join(repo.absPath, ".git"))) {
-    return getGitRepoSummary(repo, touchedSet);
+  // then query @ metadata and branch base with --ignore-working-copy to avoid lock contention.
+  const workingRes = await runJj(repo.absPath, ["diff", "--summary"]);
+  if (workingRes.notFound && existsSync(path.join(repo.absPath, ".git"))) {
+    return getGitRepoSummary(repo, touchedSet, uncommittedOnly);
   }
 
-  const logRes = await runJj(repo.absPath, [
-    "log",
-    "-r",
-    "@",
-    "--no-graph",
-    "--ignore-working-copy",
-    "-T",
-    'separate(" ", bookmarks, change_id.shortest(8)) ++ "\\n"',
+  const [logRes, baseInfo] = await Promise.all([
+    runJj(repo.absPath, [
+      "log",
+      "-r",
+      "@",
+      "--no-graph",
+      "--ignore-working-copy",
+      "-T",
+      'separate(" ", bookmarks, change_id.shortest(8)) ++ "\\n"',
+    ]),
+    uncommittedOnly ? Promise.resolve(null) : resolveJjBaseBranch(repo.absPath),
   ]);
   const branch = logRes.code === 0 && logRes.stdout.trim() ? logRes.stdout.trim() : "@";
+
+  const summaryRes = baseInfo
+    ? await runJj(repo.absPath, [
+        "diff",
+        "--summary",
+        "--ignore-working-copy",
+        "--from",
+        baseInfo.baseRev,
+        "--to",
+        "@",
+      ])
+    : workingRes;
   const files =
     summaryRes.code === 0 ? parseJjSummary(summaryRes.stdout, repo.absPath, touchedSet) : [];
   const uniqueFiles = new Set(files.map((f) => f.path)).size;
@@ -435,6 +619,7 @@ async function getJjRepoSummary(
     absPath: repo.absPath,
     vcs: "jj",
     branch,
+    ...(baseInfo ? { baseBranch: baseInfo.baseBranch, baseRev: baseInfo.baseRev } : {}),
     isSubmodule: repo.isSubmodule,
     isDirty: files.length > 0,
     changedCount: uniqueFiles,
@@ -447,13 +632,16 @@ export async function getWorkspaceGitRepos(
   touchedFiles: string[] = [],
   maxDepth = 3,
   forceRefresh = false,
+  uncommittedOnly = false,
 ): Promise<GitRepoSummary[]> {
   const discovered = await discoverGitRepos(workspacePath, maxDepth, forceRefresh);
   const touchedSet = new Set(touchedFiles.map((p) => normKey(p)));
 
   const summaries = await Promise.all(
     discovered.map((repo) =>
-      repo.vcs === "jj" ? getJjRepoSummary(repo, touchedSet) : getGitRepoSummary(repo, touchedSet),
+      repo.vcs === "jj"
+        ? getJjRepoSummary(repo, touchedSet, uncommittedOnly)
+        : getGitRepoSummary(repo, touchedSet, uncommittedOnly),
     ),
   );
 
@@ -540,6 +728,7 @@ export async function getGitFileDiff(
   filePath: string,
   section: GitFileSection = "unstaged",
   oldPath?: string,
+  baseRev?: string,
 ): Promise<GitFileDiff> {
   const absRepo = path.resolve(repoPath);
   const absFile = path.resolve(absRepo, filePath);
@@ -559,7 +748,10 @@ export async function getGitFileDiff(
       oldPath && oldPath !== filePath
         ? [formatJjFileset(oldPath), formatJjFileset(filePath)]
         : [formatJjFileset(filePath)];
-    const res = await runJj(absRepo, ["diff", "--git", "--context=3", ...filesets]);
+    const jjArgs = baseRev
+      ? ["diff", "--git", "--context=3", "--from", baseRev, "--to", "@", ...filesets]
+      : ["diff", "--git", "--context=3", ...filesets];
+    const res = await runJj(absRepo, jjArgs);
     if (!res.notFound || !existsSync(path.join(absRepo, ".git"))) {
       const parsed = parseUnifiedDiffToSideBySide(res.stdout);
       return { ...base, ...parsed };
@@ -582,10 +774,15 @@ export async function getGitFileDiff(
     return { ...base, ...parsed };
   }
 
-  const args =
-    section === "staged"
-      ? ["diff", "--cached", "--no-color", "-U3", "--", filePath]
-      : ["diff", "--no-color", "-U3", "--", filePath];
+  let args: string[];
+  if (section === "branch" && baseRev) {
+    const pathArgs = oldPath && oldPath !== filePath ? [oldPath, filePath] : [filePath];
+    args = ["diff", "--no-color", "-U3", baseRev, "--", ...pathArgs];
+  } else if (section === "staged") {
+    args = ["diff", "--cached", "--no-color", "-U3", "--", filePath];
+  } else {
+    args = ["diff", "--no-color", "-U3", "--", filePath];
+  }
   const res = await runGit(absRepo, args);
   const parsed = parseUnifiedDiffToSideBySide(res.stdout);
   return { ...base, ...parsed };

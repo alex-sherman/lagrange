@@ -300,6 +300,7 @@ export class LagrangeClient {
     workspaceId: string,
     sessionId?: string,
     forceRefresh = false,
+    uncommittedOnly = false,
   ): Promise<GitRepoSummary[]> {
     const q = new URLSearchParams();
     if (sessionId) {
@@ -307,6 +308,9 @@ export class LagrangeClient {
     }
     if (forceRefresh) {
       q.set("refresh", "1");
+    }
+    if (uncommittedOnly) {
+      q.set("uncommittedOnly", "1");
     }
     const qs = q.toString();
     const res = await this.request<{ repos: GitRepoSummary[] }>(
@@ -321,10 +325,14 @@ export class LagrangeClient {
     filePath: string,
     section: GitFileSection,
     oldPath?: string,
+    baseRev?: string,
   ): Promise<GitFileDiff> {
     const q = new URLSearchParams({ repo: repoPath, file: filePath, section });
     if (oldPath) {
       q.set("oldPath", oldPath);
+    }
+    if (baseRev) {
+      q.set("baseRev", baseRev);
     }
     const res = await this.request<{ diff: GitFileDiff }>(
       `/workspaces/${workspaceId}/git/diff?${q.toString()}`,

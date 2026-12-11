@@ -3,6 +3,7 @@ import crypto from "node:crypto";
 import path from "node:path";
 import type {
   ConfigOption,
+  ContextUsage,
   SessionEvent,
   SessionEventPayload,
   SessionEventsPage,
@@ -31,6 +32,7 @@ interface SessionRow {
   archived: number;
   config_options: string;
   touched_files: string;
+  context_usage: string | null;
   created_at: number;
   updated_at: number;
 }
@@ -79,6 +81,7 @@ export class Store {
         archived INTEGER NOT NULL DEFAULT 0,
         config_options TEXT NOT NULL DEFAULT '[]',
         touched_files TEXT NOT NULL DEFAULT '[]',
+        context_usage TEXT,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
       );
@@ -113,6 +116,9 @@ export class Store {
     if (!cols.includes("title_locked")) {
       this.db.run("ALTER TABLE sessions ADD COLUMN title_locked INTEGER NOT NULL DEFAULT 0");
     }
+    if (!cols.includes("context_usage")) {
+      this.db.run("ALTER TABLE sessions ADD COLUMN context_usage TEXT");
+    }
 
     // Any session left in "running" or "needs_approval" from a previous daemon crash resets to idle.
     this.db.run("UPDATE sessions SET status = 'idle' WHERE status IN ('running', 'needs_approval')");
@@ -146,6 +152,7 @@ export class Store {
       configOptions: JSON.parse(row.config_options) as ConfigOption[],
       touchedFiles: JSON.parse(row.touched_files) as string[],
       pendingApproval: null,
+      contextUsage: row.context_usage ? (JSON.parse(row.context_usage) as ContextUsage) : null,
       createdAt: row.created_at,
       updatedAt: row.updated_at,
     };
@@ -315,6 +322,7 @@ export class Store {
       archived: boolean;
       configOptions: ConfigOption[];
       touchedFiles: string[];
+      contextUsage: ContextUsage | null;
       touchUpdatedAt: boolean;
     }>,
   ): SessionSummary | null {
@@ -330,11 +338,12 @@ export class Store {
       archived: patch.archived ?? current.archived,
       configOptions: patch.configOptions ?? current.configOptions,
       touchedFiles: patch.touchedFiles ?? current.touchedFiles,
+      contextUsage: patch.contextUsage !== undefined ? patch.contextUsage : current.contextUsage,
       updatedAt: nextUpdatedAt,
     };
     this.db.run(
       `UPDATE sessions
-       SET acp_session_id = ?, title = ?, title_locked = CASE WHEN ? = 1 THEN 1 ELSE title_locked END, status = ?, unread = ?, archived = ?, config_options = ?, touched_files = ?, updated_at = ?
+       SET acp_session_id = ?, title = ?, title_locked = CASE WHEN ? = 1 THEN 1 ELSE title_locked END, status = ?, unread = ?, archived = ?, config_options = ?, touched_files = ?, context_usage = ?, updated_at = ?
        WHERE id = ?`,
       [
         next.acpSessionId,
@@ -345,6 +354,7 @@ export class Store {
         next.archived ? 1 : 0,
         JSON.stringify(next.configOptions),
         JSON.stringify(next.touchedFiles),
+        next.contextUsage ? JSON.stringify(next.contextUsage) : null,
         nextUpdatedAt,
         id,
       ],

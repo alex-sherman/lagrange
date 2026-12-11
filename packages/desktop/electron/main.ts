@@ -57,7 +57,7 @@ async function ensureDaemon(): Promise<DaemonInfo> {
   const desktopDir = app.getAppPath();
   const repoRoot = path.resolve(desktopDir, "../..");
   const daemonEntry = path.join(repoRoot, "packages/daemon/src/index.ts");
-  const args = ["run", daemonEntry];
+  const args = ["run", daemonEntry, "--lan"];
   if (process.env.LAGRANGE_MOCK === "1") {
     args.push("--mock");
   }
@@ -114,16 +114,19 @@ async function createWindow() {
     },
   });
 
-  // Prevent Chromium Ctrl+R reload from intercepting Review view's refresh hotkey.
+  // Prevent Chromium Ctrl+R reload from intercepting Review view's refresh hotkey,
+  // and bind Ctrl+Shift+R to hard-reload the renderer UI without restarting the daemon.
   mainWindow.webContents.on("before-input-event", (event, input) => {
     if (
       input.type === "keyDown" &&
       (input.control || input.meta) &&
       !input.alt &&
-      !input.shift &&
       input.key.toLowerCase() === "r"
     ) {
       event.preventDefault();
+      if (input.shift) {
+        mainWindow?.webContents.reloadIgnoringCache();
+      }
     }
   });
 

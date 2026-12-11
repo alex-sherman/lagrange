@@ -516,6 +516,16 @@ export class SessionManager {
         this.emitEvent(sessionId, { type: "config_update", configOptions: options });
         this.updateAndBroadcast(sessionId, { configOptions: options });
       },
+      onUsageUpdate: (usage) => {
+        const current = this.store.getSession(sessionId);
+        if (
+          current?.contextUsage?.used === usage.used &&
+          current?.contextUsage?.size === usage.size
+        ) {
+          return;
+        }
+        this.updateAndBroadcast(sessionId, { contextUsage: usage });
+      },
       onPermissionRequest: async (approval: PendingApproval): Promise<string> => {
         live.pendingApproval = approval;
         this.emitEvent(sessionId, { type: "permission_request", approval });

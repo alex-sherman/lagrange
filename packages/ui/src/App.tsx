@@ -13,7 +13,7 @@ import { ChatView, type DraftWorktreeSelection } from "./components/ChatView";
 import { ConnectionScreen } from "./components/ConnectionScreen";
 import { MobileConnectModal } from "./components/MobileConnectModal";
 import { QuickSwitcher, type PaletteCommand } from "./components/QuickSwitcher";
-import { ReviewView } from "./components/ReviewView";
+import { ReviewView, type ReviewComment } from "./components/ReviewView";
 import { Sidebar } from "./components/Sidebar";
 import { PlatformProvider, type DaemonConnection, type PlatformAdapter } from "./platform";
 
@@ -88,7 +88,13 @@ function AppInner({ platform }: AppProps) {
   const [loadingOlderBySession, setLoadingOlderBySession] = useState<Record<string, boolean>>({});
 
   const [sidebarOpen, setSidebarOpen] = useState(!isCompact);
-  const [mainMode, setMainMode] = useState<MainMode>("chat");
+  const [mainMode, setMainMode] = useState<MainMode>(() => {
+    try {
+      return sessionStorage.getItem("lagrange:mainMode") === "review" ? "review" : "chat";
+    } catch {
+      return "chat";
+    }
+  });
   const [modalMode, setModalMode] = useState<ModalMode>(null);
   const [externalSessions, setExternalSessions] = useState<AcpListedSession[]>([]);
   const [loadingExternal, setLoadingExternal] = useState(false);
@@ -96,6 +102,9 @@ function AppInner({ platform }: AppProps) {
   const [draftConfig, setDraftConfig] = useState<Record<string, string>>({});
   const [draftWorktrees, setDraftWorktrees] = useState<WorkspaceWorktree[]>([]);
   const [draftWorktree, setDraftWorktree] = useState<DraftWorktreeSelection>({ mode: "main" });
+  const [reviewCommentsByWs, setReviewCommentsByWs] = useState<Record<string, ReviewComment[]>>(
+    {},
+  );
 
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const activeSessionIdRef = useRef<string | null>(null);
@@ -155,6 +164,7 @@ function AppInner({ platform }: AppProps) {
       configOptions: draftConfigOptions,
       touchedFiles: [],
       pendingApproval: null,
+      contextUsage: null,
       createdAt: 0,
       updatedAt: 0,
     }),
@@ -312,7 +322,14 @@ function AppInner({ platform }: AppProps) {
         }
         setVcsStatusByWs(vcsMap);
         setSessions(sessList);
-        const firstActive = sessList.find((s) => !s.archived) ?? sessList[0];
+        let savedSessionId: string | null = null;
+        try {
+          savedSessionId = sessionStorage.getItem("lagrange:activeSessionId");
+        } catch {
+          savedSessionId = null;
+        }
+        const restored = savedSessionId ? sessList.find((s) => s.id === savedSessionId) : undefined;
+        const firstActive = restored ?? sessList.find((s) => !s.archived) ?? sessList[0];
         if (firstActive) {
           setActiveSessionId(firstActive.id);
         }
@@ -399,6 +416,19 @@ function AppInner({ platform }: AppProps) {
       cancelled = true;
     };
   }, [client, activeSessionId, draftWorkspaceId]);
+
+  useEffect(() => {
+    try {
+      if (activeSessionId) {
+        sessionStorage.setItem("lagrange:activeSessionId", activeSessionId);
+      } else {
+        sessionStorage.removeItem("lagrange:activeSessionId");
+      }
+      sessionStorage.setItem("lagrange:mainMode", mainMode);
+    } catch {
+      // Ignore storage errors
+    }
+  }, [activeSessionId, mainMode]);
 
   // Subscribe to active session's event stream & mark read (unsubscribe on switch)
   useEffect(() => {
@@ -975,6 +1005,13 @@ function AppInner({ platform }: AppProps) {
               workspace={activeWorkspace}
               activeSessionId={activeSessionId}
               compact={isCompact}
+              comments={reviewCommentsByWs[activeWorkspace.id] ?? []}
+              onCommentsChange={(updater) =>
+                setReviewCommentsByWs((prev) => ({
+                  ...prev,
+                  [activeWorkspace.id]: updater(prev[activeWorkspace.id] ?? []),
+                }))
+              }
             />
           )}
           {activeSession && client ? (
@@ -986,6 +1023,26 @@ function AppInner({ platform }: AppProps) {
               loadingOlder={Boolean(loadingOlderBySession[activeSession.id])}
               composerRef={composerRef}
               scrollKeysEnabled={!modalMode && !isMobile}
+              reviewComments={
+                activeWorkspace ? (reviewCommentsByWs[activeWorkspace.id] ?? []) : []
+              }
+              onRemoveReviewComment={(id) => {
+                if (!activeWorkspace) {
+                  return;
+                }
+                setReviewCommentsByWs((prev) => ({
+                  ...prev,
+                  [activeWorkspace.id]: (prev[activeWorkspace.id] ?? []).filter(
+                    (c) => c.id !== id,
+                  ),
+                }));
+              }}
+              onClearReviewComments={() => {
+                if (!activeWorkspace) {
+                  return;
+                }
+                setReviewCommentsByWs((prev) => ({ ...prev, [activeWorkspace.id]: [] }));
+              }}
               onLoadOlder={() => handleLoadOlder(activeSession.id)}
               onSendPrompt={async (payload: PromptPayload) => {
                 await client.sendPrompt(activeSession.id, payload);
@@ -1010,6 +1067,24 @@ function AppInner({ platform }: AppProps) {
               events={[]}
               composerRef={composerRef}
               scrollKeysEnabled={!modalMode && !isMobile}
+              reviewComments={
+                draftWorkspaceId ? (reviewCommentsByWs[draftWorkspaceId] ?? []) : []
+              }
+              onRemoveReviewComment={(id) => {
+                if (!draftWorkspaceId) {
+                  return;
+                }
+                setReviewCommentsByWs((prev) => ({
+                  ...prev,
+                  [draftWorkspaceId]: (prev[draftWorkspaceId] ?? []).filter((c) => c.id !== id),
+                }));
+              }}
+              onClearReviewComments={() => {
+                if (!draftWorkspaceId) {
+                  return;
+                }
+                setReviewCommentsByWs((prev) => ({ ...prev, [draftWorkspaceId]: [] }));
+              }}
               projectPicker={{
                 workspaces,
                 selectedWorkspaceId: draftWorkspaceId,

@@ -35,6 +35,11 @@ export interface PendingApproval {
   options: PendingApprovalOption[];
 }
 
+export interface ContextUsage {
+  used: number;
+  size: number;
+}
+
 export interface SessionSummary {
   id: string;
   workspaceId: string;
@@ -48,6 +53,7 @@ export interface SessionSummary {
   configOptions: ConfigOption[];
   touchedFiles: string[];
   pendingApproval: PendingApproval | null;
+  contextUsage: ContextUsage | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -142,7 +148,7 @@ export type SessionEvent = SessionEventPayload & {
 
 export type VcsKind = "git" | "jj";
 
-export type GitFileSection = "staged" | "unstaged" | "untracked" | "working";
+export type GitFileSection = "staged" | "unstaged" | "untracked" | "working" | "branch";
 
 export interface GitFileEntry {
   path: string;
@@ -160,6 +166,8 @@ export interface GitRepoSummary {
   absPath: string;
   vcs: VcsKind;
   branch: string;
+  baseBranch?: string;
+  baseRev?: string;
   isSubmodule: boolean;
   isDirty: boolean;
   changedCount: number;

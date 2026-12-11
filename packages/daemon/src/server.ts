@@ -324,6 +324,7 @@ export function startDaemonServer(options: {
           }
           const sessionId = url.searchParams.get("sessionId");
           const forceRefresh = url.searchParams.get("refresh") === "1";
+          const uncommittedOnly = url.searchParams.get("uncommittedOnly") === "1";
           const session = sessionId ? store.getSession(sessionId) : null;
           const touched = session?.touchedFiles ?? [];
           const scanRoot = session?.cwd && existsSync(session.cwd) ? session.cwd : workspace.path;
@@ -332,6 +333,7 @@ export function startDaemonServer(options: {
             touched,
             options.config.scanDepth,
             forceRefresh,
+            uncommittedOnly,
           );
           if (!options.config.mock) {
             void refreshWorkspaceVcs(workspace.id);
@@ -348,7 +350,8 @@ export function startDaemonServer(options: {
           if (!repoPath || !filePath) return json({ error: "repo and file are required" }, 400);
           const section = (url.searchParams.get("section") ?? "unstaged") as GitFileSection;
           const oldPath = url.searchParams.get("oldPath") ?? undefined;
-          const diff = await getGitFileDiff(repoPath, filePath, section, oldPath);
+          const baseRev = url.searchParams.get("baseRev") ?? undefined;
+          const diff = await getGitFileDiff(repoPath, filePath, section, oldPath, baseRev);
           return json({ diff });
         }
 
