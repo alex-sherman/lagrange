@@ -97,6 +97,21 @@ export function parseAntigravityTranscript(raw: string): SessionEventPayload[] {
   return payloads;
 }
 
+export function getAntigravityTranscriptMtime(
+  appDataDir: string,
+  conversationId: string,
+): number {
+  const transcriptPath = getAntigravityTranscriptPath(appDataDir, conversationId);
+  if (!transcriptPath) {
+    return 0;
+  }
+  try {
+    return statSync(transcriptPath).mtimeMs;
+  } catch {
+    return 0;
+  }
+}
+
 export function readAntigravityTranscript(
   appDataDir: string,
   conversationId: string,

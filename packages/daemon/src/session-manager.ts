@@ -34,7 +34,10 @@ import {
   readHiddenAntigravityIds,
   readRecentAntigravityConversations,
 } from "./antigravity-index";
-import { readAntigravityTranscript } from "./antigravity-transcript";
+import {
+  getAntigravityTranscriptMtime,
+  readAntigravityTranscript,
+} from "./antigravity-transcript";
 import type { DaemonConfig } from "./config";
 import { LAGRANGE_SYSTEM_PROMPT_APPEND } from "./mcp-server";
 import { MockAcpSession } from "./mock-acp";
@@ -51,6 +54,8 @@ interface LiveSession {
   approvalResolver: ((optionId: string) => void) | null;
   pendingConfig: Record<string, string> | null;
   cancelActiveTurn: (() => void) | null;
+  lastLocalTurnAt: number;
+  lastLocalUserText: string | null;
 }
 
 function deriveTitle(text: string): string {
@@ -87,6 +92,8 @@ export class SessionManager {
         approvalResolver: null,
         pendingConfig: null,
         cancelActiveTurn: null,
+        lastLocalTurnAt: 0,
+        lastLocalUserText: null,
       };
       this.live.set(sessionId, entry);
     }
@@ -299,10 +306,31 @@ export class SessionManager {
       }
       this.transcriptMtime.set(sessionId, transcript.mtimeMs);
       if (transcript.events.length > 0) {
-        // Close any idle ACP handle if the conversation advanced externally in Antigravity
-        if (prevMtime > 0 && live?.handle) {
-          live.handle.close();
-          live.handle = null;
+        if (live?.handle) {
+          // Ignore transcript flushes from our own local turn or background tasks/subagents
+          // running inside our active agy acp handle so we don't restart agy acp between rounds.
+          if (Date.now() - live.lastLocalTurnAt < 6_000) {
+            return;
+          }
+          let lastTranscriptUser: string | null = null;
+          for (let i = transcript.events.length - 1; i >= 0; i--) {
+            const ev = transcript.events[i]!;
+            if (ev.type === "user_message") {
+              lastTranscriptUser = ev.text.trim();
+              break;
+            }
+          }
+          if (
+            live.lastLocalUserText !== null &&
+            lastTranscriptUser === live.lastLocalUserText
+          ) {
+            return;
+          }
+          // Conversation genuinely advanced externally in Antigravity Desktop; close stale handle.
+          if (prevMtime > 0) {
+            live.handle.close();
+            live.handle = null;
+          }
         }
         const saved = this.store.replaceEventsBatch(sessionId, transcript.events);
         if (saved.length > 0) {
@@ -330,7 +358,7 @@ export class SessionManager {
     }
 
     // Close stale handle if conversation was updated externally in Antigravity Desktop
-    if (isStale && live?.handle) {
+    if (isStale && live?.handle && Date.now() - live.lastLocalTurnAt > 10_000) {
       live.handle.close();
       live.handle = null;
     }
@@ -661,6 +689,7 @@ export class SessionManager {
   private async runTurn(sessionId: string, payload: PromptPayload): Promise<void> {
     const live = this.getLive(sessionId);
     live.running = true;
+    live.lastLocalUserText = payload.text.trim();
 
     const existing = this.store.getSession(sessionId);
     const shouldAutoName = Boolean(
@@ -773,6 +802,17 @@ export class SessionManager {
       this.updateAndBroadcast(sessionId, { status: "error" });
     } finally {
       live.cancelActiveTurn = null;
+      live.lastLocalTurnAt = Date.now();
+      const latest = this.store.getSession(sessionId);
+      if (!this.config.mock && latest?.acpSessionId) {
+        const mtime = getAntigravityTranscriptMtime(
+          this.config.appDataDir,
+          latest.acpSessionId,
+        );
+        if (mtime > 0) {
+          this.transcriptMtime.set(sessionId, mtime);
+        }
+      }
       live.running = false;
       const next = live.queue.shift();
       if (next) {
