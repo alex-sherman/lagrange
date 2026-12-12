@@ -36,25 +36,25 @@ function sortWorkspacesByIds(list: Workspace[], orderedIds: string[]): Workspace
   );
 }
 
-function useIsCompactViewport(forceMobile: boolean): boolean {
-  const [narrow, setNarrow] = useState(() => {
-    if (forceMobile) return true;
-    return typeof window !== "undefined" ? window.matchMedia("(max-width: 820px)").matches : false;
-  });
+function useMediaQuery(query: string): boolean {
+  const [matches, setMatches] = useState(() =>
+    typeof window !== "undefined" ? window.matchMedia(query).matches : false,
+  );
 
   useEffect(() => {
-    if (forceMobile) {
-      setNarrow(true);
-      return;
-    }
-    const mq = window.matchMedia("(max-width: 820px)");
-    const onChange = () => setNarrow(mq.matches);
+    const mq = window.matchMedia(query);
+    const onChange = () => setMatches(mq.matches);
     onChange();
     mq.addEventListener("change", onChange);
     return () => mq.removeEventListener("change", onChange);
-  }, [forceMobile]);
+  }, [query]);
 
-  return narrow;
+  return matches;
+}
+
+function useIsCompactViewport(forceMobile: boolean): boolean {
+  const isNarrow = useMediaQuery("(max-width: 820px)");
+  return forceMobile || isNarrow;
 }
 
 export interface AppProps {
@@ -72,6 +72,8 @@ export function App({ platform }: AppProps) {
 function AppInner({ platform }: AppProps) {
   const isMobile = platform.kind === "mobile";
   const isCompact = useIsCompactViewport(isMobile);
+  const isTabletOrWider = useMediaQuery("(min-width: 700px)");
+  const shouldAutoFocusComposer = !isMobile || isTabletOrWider;
 
   const [connection, setConnection] = useState<DaemonConnection | null>(null);
   const [connectionLoaded, setConnectionLoaded] = useState(false);
@@ -440,12 +442,26 @@ function AppInner({ platform }: AppProps) {
     };
   }, [client, activeSessionId, subscribeWithLastSeq]);
 
-  // Focus the chat composer whenever returning to chat mode on desktop
+  const focusComposer = useCallback((stateUpdate?: () => void) => {
+    stateUpdate?.();
+    const el = composerRef.current;
+    if (!el) {
+      return;
+    }
+    // Un-hide the mounted ChatView synchronously inside the user gesture so iOS/iPadOS WebKit allows focus().
+    const chatView = el.closest<HTMLElement>(".chat-view");
+    if (chatView && chatView.style.display === "none") {
+      chatView.style.display = "";
+    }
+    el.focus();
+  }, []);
+
+  // Focus the chat composer whenever returning to chat mode on desktop or tablet
   useEffect(() => {
-    if (!isMobile && mainMode === "chat" && !modalMode) {
+    if (shouldAutoFocusComposer && mainMode === "chat" && !modalMode) {
       composerRef.current?.focus();
     }
-  }, [isMobile, mainMode, activeSessionId, modalMode]);
+  }, [shouldAutoFocusComposer, mainMode, activeSessionId, modalMode]);
 
   // Check for external Antigravity conversation updates on window focus
   useEffect(() => {
@@ -484,16 +500,21 @@ function AppInner({ platform }: AppProps) {
         ? workspaces.find((w) => w.id === workspaceId) ?? null
         : activeWorkspace;
       const nextDraftWsId = targetWs && targetWs.name !== "General" ? targetWs.id : null;
-      setDraftWorkspaceId(nextDraftWsId);
-      setActiveSessionId(null);
-      setMainMode("chat");
-      if (isCompact) {
-        setSidebarOpen(false);
+      const update = () => {
+        setDraftWorkspaceId(nextDraftWsId);
+        setActiveSessionId(null);
+        setMainMode("chat");
+        if (isCompact) {
+          setSidebarOpen(false);
+        }
+      };
+      if (shouldAutoFocusComposer) {
+        focusComposer(update);
       } else {
-        setTimeout(() => composerRef.current?.focus(), 30);
+        update();
       }
     },
-    [client, workspaces, activeWorkspace, isCompact],
+    [client, workspaces, activeWorkspace, isCompact, shouldAutoFocusComposer, focusComposer],
   );
 
   const handlePickNewDraftProject = useCallback(async () => {
@@ -543,12 +564,20 @@ function AppInner({ platform }: AppProps) {
 
   const handleSelectSession = useCallback(
     (session: SessionSummary) => {
-      setActiveSessionId(session.id);
-      if (isCompact) {
-        setSidebarOpen(false);
+      const update = () => {
+        setActiveSessionId(session.id);
+        setMainMode("chat");
+        if (isCompact) {
+          setSidebarOpen(false);
+        }
+      };
+      if (shouldAutoFocusComposer) {
+        focusComposer(update);
+      } else {
+        update();
       }
     },
-    [isCompact],
+    [isCompact, shouldAutoFocusComposer, focusComposer],
   );
 
   const pickNextActiveSession = useCallback(
@@ -685,7 +714,17 @@ function AppInner({ platform }: AppProps) {
         label: "Toggle Chat / Multi-Repo Review",
         shortcut: "Ctrl+G",
         hotkey: { key: "g" },
-        run: () => setMainMode((m) => (m === "chat" ? "review" : "chat")),
+        run: () => {
+          if (mainMode === "review") {
+            if (shouldAutoFocusComposer) {
+              focusComposer(() => setMainMode("chat"));
+            } else {
+              setMainMode("chat");
+            }
+          } else {
+            setMainMode("review");
+          }
+        },
       },
       {
         id: "toggle-sidebar",
@@ -734,8 +773,7 @@ function AppInner({ platform }: AppProps) {
         shortcut: "Ctrl+L",
         hotkey: { key: "l" },
         run: () => {
-          setMainMode("chat");
-          setTimeout(() => composerRef.current?.focus(), 20);
+          focusComposer(() => setMainMode("chat"));
         },
       },
       {
@@ -767,6 +805,9 @@ function AppInner({ platform }: AppProps) {
     activeSession?.archived,
     platform.pickWorkspaceFolder,
     isMobile,
+    mainMode,
+    shouldAutoFocusComposer,
+    focusComposer,
   ]);
 
   // Global keyboard shortcuts
@@ -870,7 +911,13 @@ function AppInner({ platform }: AppProps) {
                   role="tab"
                   aria-selected={mainMode === "chat"}
                   className={`mode-toggle-btn${mainMode === "chat" ? " active" : ""}`}
-                  onClick={() => setMainMode("chat")}
+                  onClick={() => {
+                    if (shouldAutoFocusComposer) {
+                      focusComposer(() => setMainMode("chat"));
+                    } else {
+                      setMainMode("chat");
+                    }
+                  }}
                 >
                   Chat
                 </button>
@@ -1022,7 +1069,7 @@ function AppInner({ platform }: AppProps) {
               hasMore={Boolean(hasMoreBySession[activeSession.id])}
               loadingOlder={Boolean(loadingOlderBySession[activeSession.id])}
               composerRef={composerRef}
-              scrollKeysEnabled={!modalMode && !isMobile}
+              scrollKeysEnabled={!modalMode && shouldAutoFocusComposer}
               reviewComments={
                 activeWorkspace ? (reviewCommentsByWs[activeWorkspace.id] ?? []) : []
               }
@@ -1066,7 +1113,7 @@ function AppInner({ platform }: AppProps) {
               session={draftSession}
               events={[]}
               composerRef={composerRef}
-              scrollKeysEnabled={!modalMode && !isMobile}
+              scrollKeysEnabled={!modalMode && shouldAutoFocusComposer}
               reviewComments={
                 draftWorkspaceId ? (reviewCommentsByWs[draftWorkspaceId] ?? []) : []
               }
