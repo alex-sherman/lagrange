@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -108,4 +109,22 @@ export function writeDaemonInfo(dataDir: string, info: DaemonInfo): void {
 
 export function clearDaemonInfo(dataDir: string): void {
   rmSync(daemonInfoPath(dataDir), { force: true });
+}
+
+export function loadOrCreateToken(dataDir: string): string {
+  const tokenPath = path.join(dataDir, "token");
+  if (existsSync(tokenPath)) {
+    try {
+      const saved = readFileSync(tokenPath, "utf8").trim();
+      if (saved) {
+        return saved;
+      }
+    } catch {
+      // Fall through to migrate/generate a token.
+    }
+  }
+
+  const token = readDaemonInfo(dataDir)?.token || crypto.randomBytes(24).toString("hex");
+  writeFileSync(tokenPath, `${token}\n`, { encoding: "utf8", mode: 0o600 });
+  return token;
 }

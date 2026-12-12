@@ -19,7 +19,7 @@ import {
   clearDaemonInfo,
   type DaemonConfig,
   getLanAddresses,
-  readDaemonInfo,
+  loadOrCreateToken,
   saveConfigPatch,
   writeDaemonInfo,
 } from "./config";
@@ -44,6 +44,92 @@ export interface RunningDaemon {
   stop: () => void;
 }
 
+const MOBILE_DIST_DIR = path.resolve(import.meta.dir, "../../mobile/dist");
+
+const STATIC_CONTENT_TYPES: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "application/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".webmanifest": "application/manifest+json; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".png": "image/png",
+  ".svg": "image/svg+xml",
+  ".ico": "image/x-icon",
+};
+
+async function tryServeMobileWebApp(
+  req: Request,
+  url: URL,
+  daemonToken: string,
+): Promise<Response | null> {
+  if (req.method !== "GET" && req.method !== "HEAD") {
+    return null;
+  }
+  if (url.pathname === "/" || url.pathname === "/app") {
+    return Response.redirect(`${url.origin}/app/${url.search}`, 302);
+  }
+  if (!url.pathname.startsWith("/app/")) {
+    return null;
+  }
+
+  const relPath = url.pathname.slice("/app/".length) || "index.html";
+  const resolved = path.resolve(MOBILE_DIST_DIR, relPath);
+  if (resolved !== MOBILE_DIST_DIR && !resolved.startsWith(MOBILE_DIST_DIR + path.sep)) {
+    return new Response("Forbidden", { status: 403 });
+  }
+  if (!existsSync(resolved)) {
+    if (relPath === "index.html") {
+      return new Response(
+        "Lagrange mobile web bundle not built yet. Run `bun run build:mobile` on your desktop.",
+        { status: 503, headers: { "Content-Type": "text/plain; charset=utf-8" } },
+      );
+    }
+    return new Response("Not Found", { status: 404 });
+  }
+
+  const queryToken = (url.searchParams.get("t") ?? url.searchParams.get("token") ?? "").trim();
+  const hasValidToken = queryToken.length > 0 && queryToken === daemonToken;
+
+  // Preserve the pairing token across iOS Safari's "Add to Home Screen":
+  // iOS launches the manifest's `start_url` in an isolated storage container, so
+  // propagate `?t=<token>` into the linked manifest URL and its `start_url`.
+  if (relPath === "index.html" && hasValidToken) {
+    const html = (await Bun.file(resolved).text()).replace(
+      'href="./manifest.webmanifest"',
+      `href="./manifest.webmanifest?t=${encodeURIComponent(daemonToken)}"`,
+    );
+    return new Response(html, {
+      headers: {
+        "Content-Type": STATIC_CONTENT_TYPES[".html"]!,
+        "Cache-Control": "no-cache",
+        "Connection": "close",
+      },
+    });
+  }
+
+  if (relPath === "manifest.webmanifest" && hasValidToken) {
+    const manifest = (await Bun.file(resolved).json()) as Record<string, unknown>;
+    manifest.start_url = `/app/?t=${encodeURIComponent(daemonToken)}`;
+    return new Response(JSON.stringify(manifest), {
+      headers: {
+        "Content-Type": STATIC_CONTENT_TYPES[".webmanifest"]!,
+        "Cache-Control": "no-cache",
+        "Connection": "close",
+      },
+    });
+  }
+
+  const ext = path.extname(resolved).toLowerCase();
+  const contentType = STATIC_CONTENT_TYPES[ext] ?? "application/octet-stream";
+  return new Response(Bun.file(resolved), {
+    headers: {
+      "Content-Type": contentType,
+      "Cache-Control": "no-cache",
+      "Connection": "close",
+    },
+  });
+}
+
 function json(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
     status,
@@ -62,8 +148,7 @@ export function startDaemonServer(options: {
   config: DaemonConfig;
   token?: string;
 }): RunningDaemon {
-  const existingToken = readDaemonInfo(options.dataDir)?.token;
-  const token = options.token || existingToken || crypto.randomBytes(24).toString("hex");
+  const token = options.token || loadOrCreateToken(options.dataDir);
   const store = new Store(path.join(options.dataDir, "lagrange.sqlite"));
   const clients = new Set<ServerWebSocket<WsClientData>>();
 
@@ -201,6 +286,11 @@ export function startDaemonServer(options: {
 
       if (url.pathname === "/health") {
         return json({ ok: true, pid: process.pid, mock: options.config.mock });
+      }
+
+      const mobileRes = await tryServeMobileWebApp(req, url, token);
+      if (mobileRes) {
+        return mobileRes;
       }
 
       if (!isAuthorized(req, url)) {

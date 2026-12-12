@@ -1,0 +1,17 @@
+{
+  "name": "Lagrange",
+  "short_name": "Lagrange",
+  "start_url": "/app/",
+  "scope": "/app/",
+  "display": "standalone",
+  "background_color": "#111212",
+  "theme_color": "#111212",
+  "icons": [
+    {
+      "src": "./apple-touch-icon.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

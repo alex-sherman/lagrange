@@ -60,8 +60,8 @@ export function daemonInfoToConnection(info: { host: string; port: number; token
 export function encodePairingPayload(conn: DaemonConnection): string {
   const baseUrl = normalizeBaseUrl(conn.baseUrl);
   const token = conn.token.trim();
-  const params = new URLSearchParams({ u: baseUrl, t: token });
-  return `lagrange://pair?${params.toString()}`;
+  const params = new URLSearchParams({ t: token });
+  return `${baseUrl}/app/?${params.toString()}`;
 }
 
 export function parsePairingPayload(raw: string): DaemonConnection | null {

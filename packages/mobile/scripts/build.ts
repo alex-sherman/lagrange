@@ -21,5 +21,13 @@ if (!res.success) {
 }
 
 copyFileSync(path.join(mobileDir, "src/index.html"), path.join(distDir, "index.html"));
+copyFileSync(
+  path.join(mobileDir, "src/manifest.webmanifest"),
+  path.join(distDir, "manifest.webmanifest"),
+);
+copyFileSync(
+  path.join(mobileDir, "android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png"),
+  path.join(distDir, "apple-touch-icon.png"),
+);
 copyFileSync(path.join(uiDir, "src/styles.css"), path.join(distDir, "styles.css"));
 console.log("Built @lagrange/mobile cleanly.");

@@ -109,7 +109,7 @@ export function MobileConnectModal({ client, onClose }: MobileConnectModalProps)
                     className="qr-image"
                   />
                   <div className="qr-caption">
-                    Scan with the Lagrange mobile app on the same Wi-Fi
+                    Scan with the Lagrange Android app or iPhone Camera (Safari → Add to Home Screen)
                   </div>
                 </div>
               )}
