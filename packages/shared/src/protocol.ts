@@ -40,6 +40,15 @@ export interface ContextUsage {
   size: number;
 }
 
+export interface SessionArtifact {
+  name: string;
+  absPath: string;
+  summary?: string;
+  updatedAt: number;
+  size: number;
+  content: string;
+}
+
 export interface SessionSummary {
   id: string;
   workspaceId: string;

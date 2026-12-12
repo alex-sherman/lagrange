@@ -9,6 +9,7 @@ import type {
   WorkspaceWorktree,
 } from "@lagrange/shared";
 import { LagrangeClient } from "./api";
+import { ArtifactsView } from "./components/ArtifactsView";
 import { ChatView, type DraftWorktreeSelection } from "./components/ChatView";
 import { ConnectionScreen } from "./components/ConnectionScreen";
 import { MobileConnectModal } from "./components/MobileConnectModal";
@@ -17,7 +18,7 @@ import { ReviewView, type ReviewComment } from "./components/ReviewView";
 import { Sidebar } from "./components/Sidebar";
 import { PlatformProvider, type DaemonConnection, type PlatformAdapter } from "./platform";
 
-type MainMode = "chat" | "review";
+type MainMode = "chat" | "review" | "artifacts";
 type ModalMode = null | "sessions" | "commands" | "import" | "mobile-info";
 
 const INITIAL_MESSAGE_LIMIT = 20;
@@ -92,11 +93,16 @@ function AppInner({ platform }: AppProps) {
   const [sidebarOpen, setSidebarOpen] = useState(!isCompact);
   const [mainMode, setMainMode] = useState<MainMode>(() => {
     try {
-      return sessionStorage.getItem("lagrange:mainMode") === "review" ? "review" : "chat";
+      const saved = sessionStorage.getItem("lagrange:mainMode");
+      if (saved === "review" || saved === "artifacts") {
+        return saved;
+      }
+      return "chat";
     } catch {
       return "chat";
     }
   });
+  const [selectedArtifactName, setSelectedArtifactName] = useState<string | null>(null);
   const [modalMode, setModalMode] = useState<ModalMode>(null);
   const [externalSessions, setExternalSessions] = useState<AcpListedSession[]>([]);
   const [loadingExternal, setLoadingExternal] = useState(false);
@@ -727,6 +733,23 @@ function AppInner({ platform }: AppProps) {
         },
       },
       {
+        id: "toggle-artifacts",
+        label: "Toggle Artifacts Viewer",
+        shortcut: "Ctrl+T",
+        hotkey: { key: "t" },
+        run: () => {
+          if (mainMode === "artifacts") {
+            if (shouldAutoFocusComposer) {
+              focusComposer(() => setMainMode("chat"));
+            } else {
+              setMainMode("chat");
+            }
+          } else if (activeSessionId) {
+            setMainMode("artifacts");
+          }
+        },
+      },
+      {
         id: "toggle-sidebar",
         label: "Toggle Sidebar",
         shortcut: "Ctrl+B",
@@ -1061,9 +1084,25 @@ function AppInner({ platform }: AppProps) {
               }
             />
           )}
+          {mainMode === "artifacts" && client && activeSession && (
+            <ArtifactsView
+              client={client}
+              sessionId={activeSession.id}
+              initialArtifactName={selectedArtifactName}
+              onClose={() => {
+                if (shouldAutoFocusComposer) {
+                  focusComposer(() => setMainMode("chat"));
+                } else {
+                  setMainMode("chat");
+                }
+              }}
+            />
+          )}
           {activeSession && client ? (
             <ChatView
-              hidden={mainMode === "review" && Boolean(activeWorkspace)}
+              hidden={
+                (mainMode === "review" && Boolean(activeWorkspace)) || mainMode === "artifacts"
+              }
               session={activeSession}
               events={eventsBySession[activeSession.id] ?? []}
               hasMore={Boolean(hasMoreBySession[activeSession.id])}
@@ -1105,6 +1144,10 @@ function AppInner({ platform }: AppProps) {
               }}
               onToggleArchive={async () => {
                 await handleToggleArchiveActive();
+              }}
+              onOpenArtifact={(name) => {
+                setSelectedArtifactName(name);
+                setMainMode("artifacts");
               }}
             />
           ) : client ? (

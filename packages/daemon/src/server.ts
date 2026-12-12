@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type {
@@ -7,6 +7,7 @@ import type {
   GitFileSection,
   LanInfo,
   PromptPayload,
+  SessionArtifact,
   Workspace,
   WorkspaceVcsStatus,
   WsClientMessage,
@@ -56,9 +57,83 @@ const STATIC_CONTENT_TYPES: Record<string, string> = {
   ".webmanifest": "application/manifest+json; charset=utf-8",
   ".json": "application/json; charset=utf-8",
   ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".md": "text/markdown; charset=utf-8",
   ".svg": "image/svg+xml",
   ".ico": "image/x-icon",
 };
+
+function getSessionArtifactsDir(appDataDir: string, acpSessionId: string): string {
+  return path.join(os.homedir(), ".gemini", appDataDir, "brain", acpSessionId);
+}
+
+function listSessionArtifactsOnDisk(appDataDir: string, acpSessionId: string): SessionArtifact[] {
+  const dir = getSessionArtifactsDir(appDataDir, acpSessionId);
+  if (!existsSync(dir)) {
+    return [];
+  }
+  const artifacts: SessionArtifact[] = [];
+  let entries: string[];
+  try {
+    entries = readdirSync(dir);
+  } catch {
+    return [];
+  }
+  for (const name of entries) {
+    if (name.startsWith(".") || !name.toLowerCase().endsWith(".md")) {
+      continue;
+    }
+    const absPath = path.join(dir, name);
+    try {
+      const st = statSync(absPath);
+      if (!st.isFile()) {
+        continue;
+      }
+      let summary: string | undefined;
+      let updatedAt = st.mtimeMs;
+      const metaPath = `${absPath}.metadata.json`;
+      if (existsSync(metaPath)) {
+        try {
+          const meta = JSON.parse(readFileSync(metaPath, "utf8")) as {
+            summary?: string;
+            updatedAt?: string;
+            userFacing?: boolean;
+          };
+          if (meta.userFacing === false) {
+            continue;
+          }
+          if (typeof meta.summary === "string" && meta.summary.trim()) {
+            summary = meta.summary.trim();
+          }
+          if (typeof meta.updatedAt === "string") {
+            const parsed = Date.parse(meta.updatedAt);
+            if (Number.isFinite(parsed) && parsed > 0) {
+              updatedAt = Math.max(updatedAt, parsed);
+            }
+          }
+        } catch {
+          // Ignore malformed metadata sidecar
+        }
+      }
+      const content = readFileSync(absPath, "utf8");
+      artifacts.push({
+        name,
+        absPath,
+        summary,
+        updatedAt,
+        size: st.size,
+        content,
+      });
+    } catch {
+      // Ignore unreadable artifact file
+    }
+  }
+  artifacts.sort((a, b) => b.updatedAt - a.updatedAt || a.name.localeCompare(b.name));
+  return artifacts;
+}
 
 async function tryServeMobileWebApp(
   req: Request,
@@ -581,6 +656,60 @@ export function startDaemonServer(options: {
             const ok = sessions.deleteSession(sessionId);
             return ok ? json({ ok: true }) : json({ error: "Session not found" }, 404);
           }
+        }
+
+        // /sessions/:id/artifacts
+        if (
+          parts[0] === "sessions" &&
+          parts[2] === "artifacts" &&
+          parts.length === 3 &&
+          req.method === "GET"
+        ) {
+          const session = store.getSession(parts[1]!);
+          if (!session) {
+            return json({ error: "Session not found" }, 404);
+          }
+          const artifacts = session.acpSessionId
+            ? listSessionArtifactsOnDisk(options.config.appDataDir, session.acpSessionId)
+            : [];
+          return json({ artifacts });
+        }
+
+        // /sessions/:id/artifacts/file?name=<filename>
+        if (
+          parts[0] === "sessions" &&
+          parts[2] === "artifacts" &&
+          parts[3] === "file" &&
+          parts.length === 4 &&
+          req.method === "GET"
+        ) {
+          const session = store.getSession(parts[1]!);
+          if (!session?.acpSessionId) {
+            return json({ error: "Session not found" }, 404);
+          }
+          const name = url.searchParams.get("name")?.trim();
+          if (!name) {
+            return json({ error: "name is required" }, 400);
+          }
+          const dir = path.resolve(
+            getSessionArtifactsDir(options.config.appDataDir, session.acpSessionId),
+          );
+          const resolved = path.resolve(dir, name);
+          if (resolved !== dir && !resolved.startsWith(dir + path.sep)) {
+            return json({ error: "Forbidden" }, 403);
+          }
+          if (!existsSync(resolved)) {
+            return json({ error: "Artifact file not found" }, 404);
+          }
+          const ext = path.extname(resolved).toLowerCase();
+          return new Response(Bun.file(resolved), {
+            headers: {
+              "Content-Type": STATIC_CONTENT_TYPES[ext] ?? "application/octet-stream",
+              "Cache-Control": "no-cache",
+              "Connection": "close",
+              "Access-Control-Allow-Origin": "*",
+            },
+          });
         }
 
         // /sessions/:id/events

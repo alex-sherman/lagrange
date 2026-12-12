@@ -6,6 +6,7 @@ import type {
   GitRepoSummary,
   LanInfo,
   PromptPayload,
+  SessionArtifact,
   SessionEventsPage,
   SessionSummary,
   Workspace,
@@ -294,6 +295,18 @@ export class LagrangeClient {
   async listWorkspaceVcsStatuses(): Promise<WorkspaceVcsStatus[]> {
     const res = await this.request<{ statuses: WorkspaceVcsStatus[] }>("/workspaces/vcs-status");
     return res.statuses;
+  }
+
+  async listSessionArtifacts(sessionId: string): Promise<SessionArtifact[]> {
+    const res = await this.request<{ artifacts: SessionArtifact[] }>(
+      `/sessions/${sessionId}/artifacts`,
+    );
+    return res.artifacts;
+  }
+
+  getArtifactFileUrl(sessionId: string, filename: string): string {
+    const q = new URLSearchParams({ name: filename, token: this.connection.token });
+    return `${this.baseUrl}/sessions/${sessionId}/artifacts/file?${q.toString()}`;
   }
 
   async getGitRepos(

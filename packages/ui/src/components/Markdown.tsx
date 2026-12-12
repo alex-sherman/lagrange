@@ -1,24 +1,110 @@
-import React, { useMemo } from "react";
+import React, { useMemo, useRef, useState } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { usePlatform } from "../platform";
 
 const REMARK_PLUGINS = [remarkGfm];
 
-function allowSafeUrl(url: string): string {
+function allowSafeUrl(url: string, key?: string): string {
   const trimmed = url.trim();
   if (/^(https?:|mailto:|file:|vscode:|obsidian:)/i.test(trimmed)) {
+    return trimmed;
+  }
+  if (key === "src" && trimmed && !/^javascript:/i.test(trimmed)) {
     return trimmed;
   }
   return "";
 }
 
-interface MarkdownProps {
-  text: string;
+function extractArtifactNameFromPath(filePath: string): string | null {
+  const match = /[\\/]\.gemini[\\/][^\\/]+[\\/]brain[\\/][^\\/]+[\\/]([^\\/]+\.md)$/i.exec(
+    filePath,
+  );
+  return match?.[1] ?? null;
 }
 
-export const Markdown = React.memo(function Markdown({ text }: MarkdownProps) {
+interface MarkdownProps {
+  text: string;
+  onOpenArtifact?: (artifactName: string) => void;
+  resolveImageSrc?: (src: string) => string;
+}
+
+function MarkdownCarousel({
+  slides,
+  onOpenArtifact,
+  resolveImageSrc,
+}: {
+  slides: string[];
+  onOpenArtifact?: (artifactName: string) => void;
+  resolveImageSrc?: (src: string) => string;
+}) {
+  const [idx, setIdx] = useState(0);
+  const safeIdx = Math.min(idx, Math.max(0, slides.length - 1));
+  const current = slides[safeIdx] ?? "";
+  const imgCaptionMatch = /^!\[([^\]]+)\]\([^)]+\)$/.exec(current.trim());
+
+  return (
+    <div className="md-carousel">
+      <div className="md-carousel-stage">
+        <Markdown
+          text={current}
+          onOpenArtifact={onOpenArtifact}
+          resolveImageSrc={resolveImageSrc}
+        />
+        {imgCaptionMatch?.[1] && (
+          <div className="md-carousel-caption">{imgCaptionMatch[1]}</div>
+        )}
+      </div>
+      {slides.length > 1 && (
+        <div className="md-carousel-bar">
+          <button
+            type="button"
+            className="icon-btn"
+            disabled={safeIdx <= 0}
+            title="Previous slide"
+            onClick={() => setIdx((i) => Math.max(0, i - 1))}
+          >
+            ‹
+          </button>
+          <div className="md-carousel-dots">
+            {slides.map((_, sIdx) => (
+              <button
+                key={sIdx}
+                type="button"
+                className={`md-carousel-dot${sIdx === safeIdx ? " active" : ""}`}
+                aria-label={`Slide ${sIdx + 1}`}
+                onClick={() => setIdx(sIdx)}
+              />
+            ))}
+          </div>
+          <span className="md-carousel-count">
+            {safeIdx + 1} / {slides.length}
+          </span>
+          <button
+            type="button"
+            className="icon-btn"
+            disabled={safeIdx >= slides.length - 1}
+            title="Next slide"
+            onClick={() => setIdx((i) => Math.min(slides.length - 1, i + 1))}
+          >
+            ›
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export const Markdown = React.memo(function Markdown({
+  text,
+  onOpenArtifact,
+  resolveImageSrc,
+}: MarkdownProps) {
   const platform = usePlatform();
+  const onOpenArtifactRef = useRef(onOpenArtifact);
+  onOpenArtifactRef.current = onOpenArtifact;
+  const resolveImageSrcRef = useRef(resolveImageSrc);
+  resolveImageSrcRef.current = resolveImageSrc;
 
   const components = useMemo<Components>(
     () => ({
@@ -47,7 +133,10 @@ export const Markdown = React.memo(function Markdown({ text }: MarkdownProps) {
               className="md-link"
               onClick={(e) => {
                 e.preventDefault();
-                if (filePath && platform.openInEditor) {
+                const artifactName = filePath ? extractArtifactNameFromPath(filePath) : null;
+                if (artifactName && onOpenArtifactRef.current) {
+                  onOpenArtifactRef.current(artifactName);
+                } else if (filePath && platform.openInEditor) {
                   void platform.openInEditor(filePath, lineNum);
                 } else if (filePath) {
                   void platform.copyText(filePath);
@@ -88,6 +177,23 @@ export const Markdown = React.memo(function Markdown({ text }: MarkdownProps) {
         const className = child?.props?.className ?? "";
         const lang = /language-([\w-]+)/.exec(className)?.[1] ?? "text";
         const code = String(child?.props?.children ?? "").replace(/\n$/, "");
+        if (lang.toLowerCase() === "carousel") {
+          const slides = code
+            .split(/<!--\s*slide\s*-->/i)
+            .map((s) => s.trim())
+            .filter(Boolean);
+          if (slides.length > 0) {
+            return (
+              <MarkdownCarousel
+                slides={slides}
+                onOpenArtifact={(name) => onOpenArtifactRef.current?.(name)}
+                resolveImageSrc={(src) =>
+                  resolveImageSrcRef.current ? resolveImageSrcRef.current(src) : src
+                }
+              />
+            );
+          }
+        }
         return (
           <div className="md-code-block">
             <div className="md-code-head">
@@ -105,6 +211,14 @@ export const Markdown = React.memo(function Markdown({ text }: MarkdownProps) {
             </pre>
           </div>
         );
+      },
+      img({ src, alt }) {
+        const resolvedSrc =
+          src && resolveImageSrcRef.current ? resolveImageSrcRef.current(src) : src;
+        if (!resolvedSrc) {
+          return null;
+        }
+        return <img src={resolvedSrc} alt={alt ?? ""} className="md-image" />;
       },
       code({ className, children }) {
         // Fenced code blocks are rendered by the custom `pre` wrapper above.

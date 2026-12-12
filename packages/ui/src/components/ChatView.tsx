@@ -362,6 +362,7 @@ interface ChatViewProps {
   onSetConfig: (configId: string, value: string) => Promise<void>;
   onResolvePermission: (requestId: string, optionId: string) => Promise<void>;
   onToggleArchive: () => Promise<void>;
+  onOpenArtifact?: (artifactName: string) => void;
 }
 
 function isOtherTypingTarget(
@@ -652,6 +653,7 @@ export function ChatView({
   onSetConfig,
   onResolvePermission,
   onToggleArchive,
+  onOpenArtifact,
 }: ChatViewProps) {
   const [text, setText] = useState("");
   const [attachments, setAttachments] = useState<PromptAttachment[]>([]);
@@ -915,7 +917,7 @@ export function ChatView({
           if (item.kind === "assistant") {
             return (
               <div key={item.key} className="msg-card">
-                <Markdown text={item.text} />
+                <Markdown text={item.text} onOpenArtifact={onOpenArtifact} />
               </div>
             );
           }
