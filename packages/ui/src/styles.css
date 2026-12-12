@@ -929,6 +929,13 @@ button {
   gap: 2px;
 }
 
+.config-menu.down {
+  top: calc(100% + 6px);
+  bottom: auto;
+  max-height: 60vh;
+  overflow-y: auto;
+}
+
 .config-menu-item {
   width: 100%;
   background: transparent;
@@ -1654,16 +1661,110 @@ button {
   inset: 0;
   background: rgba(0, 0, 0, 0.56);
   z-index: 30;
+  transition: opacity 0.2s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.app-shell.layout-compact .sidebar {
+.sidebar-backdrop.dragging {
+  transition: none;
+}
+
+.app-shell.layout-compact .sidebar-drawer {
   position: absolute;
   top: 0;
   bottom: 0;
   left: 0;
   width: min(84vw, 310px);
   z-index: 40;
+  transform: translateX(-100%);
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
+  will-change: transform;
+}
+
+.app-shell.layout-compact .sidebar-drawer.open {
+  transform: translateX(0);
+  pointer-events: auto;
+}
+
+.app-shell.layout-compact .sidebar-drawer.dragging {
+  transition: none;
+  pointer-events: auto;
+}
+
+.app-shell.layout-compact .sidebar-drawer .sidebar {
+  position: static;
+  width: 100%;
+  height: 100%;
   box-shadow: 12px 0 36px rgba(0, 0, 0, 0.55);
+}
+
+.artifacts-panel {
+  position: relative;
+  width: 50vw;
+  min-width: 280px;
+  flex-shrink: 0;
+  background: var(--bg-canvas);
+  border-left: 1px solid var(--border-hairline);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.artifacts-resize-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -3px;
+  width: 7px;
+  cursor: col-resize;
+  z-index: 20;
+}
+
+.artifacts-resize-handle::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 3px;
+  width: 2px;
+  background: transparent;
+  transition: background 0.12s;
+}
+
+.artifacts-resize-handle:hover::after {
+  background: var(--green-forest);
+}
+
+.artifacts-resize-handle.active::after {
+  background: var(--green-neon);
+}
+
+.app-shell.layout-compact .artifacts-drawer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 0;
+  width: 100%;
+  z-index: 40;
+  background: var(--bg-canvas);
+  box-shadow: -12px 0 36px rgba(0, 0, 0, 0.55);
+  display: flex;
+  flex-direction: column;
+  transform: translateX(100%);
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
+  will-change: transform;
+}
+
+.app-shell.layout-compact .artifacts-drawer.open {
+  transform: translateX(0);
+  pointer-events: auto;
+}
+
+.app-shell.layout-compact .artifacts-drawer.dragging {
+  transition: none;
+  pointer-events: auto;
 }
 
 .app-shell.platform-mobile .composer-wrap {
@@ -1941,6 +2042,26 @@ button {
   overflow: hidden;
 }
 
+.artifacts-selector {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  flex: 1;
+}
+
+.artifact-dropdown-trigger {
+  color: var(--text-heading);
+  font-size: 13px;
+  font-weight: 500;
+  max-width: 100%;
+}
+
+.artifact-dropdown-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .artifacts-tabs {
   display: flex;
   align-items: center;
@@ -1977,6 +2098,7 @@ button {
   min-height: 0;
   overflow-y: auto;
   padding: 20px 24px 40px;
+  outline: none;
 }
 
 .artifact-article {

@@ -8,6 +8,7 @@ interface ArtifactsViewProps {
   client: LagrangeClient;
   sessionId: string;
   initialArtifactName?: string | null;
+  open?: boolean;
   onClose: () => void;
 }
 
@@ -27,6 +28,7 @@ export function ArtifactsView({
   client,
   sessionId,
   initialArtifactName,
+  open = true,
   onClose,
 }: ArtifactsViewProps) {
   const platform = usePlatform();
@@ -34,7 +36,9 @@ export function ArtifactsView({
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [selectedName, setSelectedName] = useState<string | null>(initialArtifactName ?? null);
+  const [menuOpen, setMenuOpen] = useState(false);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const dropdownRef = useRef<HTMLDivElement | null>(null);
   const reqIdRef = useRef(0);
 
   const loadArtifacts = useCallback(async () => {
@@ -65,14 +69,20 @@ export function ArtifactsView({
   }, []);
 
   useEffect(() => {
-    void loadArtifacts();
-  }, [loadArtifacts]);
+    if (open) {
+      void loadArtifacts();
+      scrollRef.current?.focus({ preventScroll: true });
+    }
+  }, [open, loadArtifacts]);
 
   useEffect(() => {
     if (initialArtifactName) {
       setSelectedName(initialArtifactName);
+      if (open) {
+        scrollRef.current?.focus({ preventScroll: true });
+      }
     }
-  }, [initialArtifactName]);
+  }, [initialArtifactName, open]);
 
   const activeArtifact = useMemo(() => {
     if (artifacts.length === 0) {
@@ -110,6 +120,23 @@ export function ArtifactsView({
   );
 
   useEffect(() => {
+    if (!menuOpen) {
+      return;
+    }
+    const onDocClick = (e: MouseEvent) => {
+      if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", onDocClick);
+    return () => window.removeEventListener("mousedown", onDocClick);
+  }, [menuOpen]);
+
+  useEffect(() => {
+    if (!open) {
+      setMenuOpen(false);
+      return;
+    }
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing || e.ctrlKey || e.metaKey || e.altKey) {
         return;
@@ -160,43 +187,62 @@ export function ArtifactsView({
       }
     };
 
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [artifacts, activeIdx, loadArtifacts, onClose]);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [open, artifacts, activeIdx, loadArtifacts, onClose]);
 
   return (
     <div className="artifacts-view">
       <div className="review-toolbar">
-        <div className="artifacts-tabs">
-          {artifacts.length > 1 ? (
-            artifacts.map((art) => (
+        <div className="artifacts-selector">
+          {artifacts.length > 1 && activeArtifact ? (
+            <div className="config-dropdown" ref={dropdownRef}>
               <button
-                key={art.name}
                 type="button"
-                className={`artifact-tab${activeArtifact?.name === art.name ? " active" : ""}`}
-                title={art.name}
-                onClick={() => {
-                  setSelectedName(art.name);
-                  if (scrollRef.current) {
-                    scrollRef.current.scrollTop = 0;
-                  }
-                }}
+                className={`config-trigger artifact-dropdown-trigger${menuOpen ? " open" : ""}`}
+                title={activeArtifact.name}
+                onClick={() => setMenuOpen((o) => !o)}
               >
-                {formatArtifactTitle(art.name)}
+                <span className="artifact-dropdown-label">
+                  {formatArtifactTitle(activeArtifact.name)}
+                </span>
+                <span className="config-caret">▾</span>
               </button>
-            ))
+              {menuOpen && (
+                <div className="config-menu down">
+                  {artifacts.map((art) => (
+                    <button
+                      key={art.name}
+                      type="button"
+                      className={`config-menu-item${activeArtifact.name === art.name ? " active" : ""}`}
+                      title={art.name}
+                      onClick={() => {
+                        setSelectedName(art.name);
+                        setMenuOpen(false);
+                        if (scrollRef.current) {
+                          scrollRef.current.scrollTop = 0;
+                          scrollRef.current.focus({ preventScroll: true });
+                        }
+                      }}
+                    >
+                      <span>{formatArtifactTitle(art.name)}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
           ) : (
             <span className="review-toolbar-summary">
               {loading
                 ? "Loading artifacts..."
                 : activeArtifact
-                  ? activeArtifact.name
+                  ? formatArtifactTitle(activeArtifact.name)
                   : "Artifacts"}
             </span>
           )}
         </div>
-        <div className="review-toolbar-actions">
-          {activeArtifact && platform.openInEditor && (
+        {activeArtifact && platform.openInEditor && (
+          <div className="review-toolbar-actions">
             <button
               type="button"
               className="secondary-btn"
@@ -204,22 +250,11 @@ export function ArtifactsView({
             >
               Open in Editor
             </button>
-          )}
-          <button
-            type="button"
-            className="secondary-btn"
-            disabled={loading}
-            onClick={() => void loadArtifacts()}
-          >
-            Refresh
-          </button>
-          <button type="button" className="secondary-btn" onClick={onClose}>
-            Back <span className="kbd">Ctrl+T</span>
-          </button>
-        </div>
+          </div>
+        )}
       </div>
 
-      <div className="artifacts-body" ref={scrollRef}>
+      <div className="artifacts-body" ref={scrollRef} tabIndex={-1}>
         {errorMsg && <div className="connect-error">{errorMsg}</div>}
 
         {!loading && !errorMsg && !activeArtifact && (

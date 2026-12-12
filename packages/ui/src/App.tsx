@@ -18,7 +18,7 @@ import { ReviewView, type ReviewComment } from "./components/ReviewView";
 import { Sidebar } from "./components/Sidebar";
 import { PlatformProvider, type DaemonConnection, type PlatformAdapter } from "./platform";
 
-type MainMode = "chat" | "review" | "artifacts";
+type MainMode = "chat" | "review";
 type ModalMode = null | "sessions" | "commands" | "import" | "mobile-info";
 
 const INITIAL_MESSAGE_LIMIT = 20;
@@ -94,7 +94,7 @@ function AppInner({ platform }: AppProps) {
   const [mainMode, setMainMode] = useState<MainMode>(() => {
     try {
       const saved = sessionStorage.getItem("lagrange:mainMode");
-      if (saved === "review" || saved === "artifacts") {
+      if (saved === "review") {
         return saved;
       }
       return "chat";
@@ -102,6 +102,17 @@ function AppInner({ platform }: AppProps) {
       return "chat";
     }
   });
+  const [artifactsOpen, setArtifactsOpen] = useState(false);
+  const [artifactsPanelWidth, setArtifactsPanelWidth] = useState<number>(() => {
+    const fallback = typeof window !== "undefined" ? Math.round(window.innerWidth * 0.5) : 640;
+    try {
+      const saved = Number(localStorage.getItem("lagrange.artifactsPanelWidth.v1"));
+      return Number.isFinite(saved) && saved >= 280 ? saved : fallback;
+    } catch {
+      return fallback;
+    }
+  });
+  const [resizingArtifacts, setResizingArtifacts] = useState(false);
   const [selectedArtifactName, setSelectedArtifactName] = useState<string | null>(null);
   const [modalMode, setModalMode] = useState<ModalMode>(null);
   const [externalSessions, setExternalSessions] = useState<AcpListedSession[]>([]);
@@ -114,6 +125,18 @@ function AppInner({ platform }: AppProps) {
     {},
   );
 
+  const [sidebarDragPx, setSidebarDragPx] = useState<number | null>(null);
+  const [artifactsDragPx, setArtifactsDragPx] = useState<number | null>(null);
+  const swipeRef = useRef<{
+    startX: number;
+    startY: number;
+    lastX: number;
+    lastTime: number;
+    velocity: number;
+    sidebarWidth: number;
+    artifactsWidth: number;
+    action: "pending" | "open-sidebar" | "close-sidebar" | "open-artifacts" | "close-artifacts" | "vertical";
+  } | null>(null);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const activeSessionIdRef = useRef<string | null>(null);
   activeSessionIdRef.current = activeSessionId;
@@ -533,6 +556,7 @@ function AppInner({ platform }: AppProps) {
     setDraftWorkspaceId(ws.id);
     setActiveSessionId(null);
     setMainMode("chat");
+    setArtifactsOpen(false);
     if (isCompact) {
       setSidebarOpen(false);
     } else {
@@ -551,6 +575,7 @@ function AppInner({ platform }: AppProps) {
         setDraftWorkspaceId(nextDraftWsId);
         setActiveSessionId(null);
         setMainMode("chat");
+        setArtifactsOpen(false);
         if (isCompact) {
           setSidebarOpen(false);
         }
@@ -614,6 +639,7 @@ function AppInner({ platform }: AppProps) {
       const update = () => {
         setActiveSessionId(session.id);
         setMainMode("chat");
+        setArtifactsOpen(false);
         if (isCompact) {
           setSidebarOpen(false);
         }
@@ -647,9 +673,14 @@ function AppInner({ platform }: AppProps) {
       await client.setSessionArchived(session.id, nextArchived);
       if (nextArchived && session.id === activeSessionId) {
         setActiveSessionId(pickNextActiveSession(session.id, session.workspaceId));
+        setMainMode("chat");
+        setArtifactsOpen(false);
+        if (isCompact) {
+          setSidebarOpen(false);
+        }
       }
     },
-    [client, activeSessionId, pickNextActiveSession],
+    [client, activeSessionId, pickNextActiveSession, isCompact],
   );
 
   const handleToggleArchiveActive = useCallback(async () => {
@@ -677,10 +708,15 @@ function AppInner({ platform }: AppProps) {
       if (!client) return;
       if (session.id === activeSessionId) {
         setActiveSessionId(pickNextActiveSession(session.id, session.workspaceId));
+        setMainMode("chat");
+        setArtifactsOpen(false);
+        if (isCompact) {
+          setSidebarOpen(false);
+        }
       }
       await client.deleteSession(session.id);
     },
-    [client, activeSessionId, pickNextActiveSession],
+    [client, activeSessionId, pickNextActiveSession, isCompact],
   );
 
   const handleReorderWorkspaces = useCallback(
@@ -725,8 +761,12 @@ function AppInner({ platform }: AppProps) {
       );
       setActiveSessionId(imported.id);
       setMainMode("chat");
+      setArtifactsOpen(false);
+      if (isCompact) {
+        setSidebarOpen(false);
+      }
     },
-    [client, activeWorkspace, platform],
+    [client, activeWorkspace, platform, isCompact],
   );
 
   const handleSaveConnection = useCallback(
@@ -775,18 +815,21 @@ function AppInner({ platform }: AppProps) {
       },
       {
         id: "toggle-artifacts",
-        label: "Toggle Artifacts Viewer",
+        label: "Toggle Artifacts Panel",
         shortcut: "Ctrl+T",
         hotkey: { key: "t" },
         run: () => {
-          if (mainMode === "artifacts") {
+          if (artifactsOpen) {
             if (shouldAutoFocusComposer) {
-              focusComposer(() => setMainMode("chat"));
+              focusComposer(() => setArtifactsOpen(false));
             } else {
-              setMainMode("chat");
+              setArtifactsOpen(false);
             }
           } else if (activeSessionId) {
-            setMainMode("artifacts");
+            setArtifactsOpen(true);
+            if (isCompact) {
+              setSidebarOpen(false);
+            }
           }
         },
       },
@@ -869,7 +912,9 @@ function AppInner({ platform }: AppProps) {
     activeSession?.archived,
     platform.pickWorkspaceFolder,
     isMobile,
+    isCompact,
     mainMode,
+    artifactsOpen,
     shouldAutoFocusComposer,
     focusComposer,
   ]);
@@ -913,6 +958,174 @@ function AppInner({ platform }: AppProps) {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [modalMode, commands]);
 
+  const handleWorkspaceTouchStart = useCallback(
+    (e: React.TouchEvent<HTMLDivElement>) => {
+      if (!isCompact || modalMode || e.touches.length !== 1) {
+        swipeRef.current = null;
+        return;
+      }
+      const touch = e.touches[0]!;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest("input, textarea, select, [contenteditable]")) {
+        swipeRef.current = null;
+        return;
+      }
+      // Don't hijack horizontal scrolling inside code blocks or diff tables when drawers are closed.
+      if (!sidebarOpen && !artifactsOpen && target) {
+        let cur: HTMLElement | null = target;
+        while (cur && cur !== e.currentTarget) {
+          if (cur.scrollWidth > cur.clientWidth + 1) {
+            const overflowX = window.getComputedStyle(cur).overflowX;
+            if (overflowX === "auto" || overflowX === "scroll") {
+              swipeRef.current = null;
+              return;
+            }
+          }
+          cur = cur.parentElement;
+        }
+      }
+      swipeRef.current = {
+        startX: touch.clientX,
+        startY: touch.clientY,
+        lastX: touch.clientX,
+        lastTime: performance.now(),
+        velocity: 0,
+        sidebarWidth: Math.min(window.innerWidth * 0.84, 310),
+        artifactsWidth: window.innerWidth,
+        action: "pending",
+      };
+    },
+    [isCompact, modalMode, sidebarOpen, artifactsOpen],
+  );
+
+  const handleWorkspaceTouchMove = useCallback(
+    (e: React.TouchEvent<HTMLDivElement>) => {
+      const s = swipeRef.current;
+      if (!s || e.touches.length !== 1) {
+        return;
+      }
+      const touch = e.touches[0]!;
+      const dx = touch.clientX - s.startX;
+      const dy = touch.clientY - s.startY;
+
+      if (s.action === "pending") {
+        if (Math.abs(dy) > 12 && Math.abs(dy) > Math.abs(dx)) {
+          s.action = "vertical";
+          return;
+        }
+        if (Math.abs(dx) <= 14 || Math.abs(dx) <= Math.abs(dy) * 1.4) {
+          return;
+        }
+        if (sidebarOpen) {
+          if (dx < 0) {
+            s.action = "close-sidebar";
+          } else {
+            return;
+          }
+        } else if (artifactsOpen) {
+          if (dx > 0) {
+            s.action = "close-artifacts";
+          } else {
+            return;
+          }
+        } else if (dx > 0) {
+          s.action = "open-sidebar";
+        } else if (activeSessionId) {
+          s.action = "open-artifacts";
+        } else {
+          return;
+        }
+      }
+      if (s.action === "vertical") {
+        return;
+      }
+
+      const now = performance.now();
+      const dt = now - s.lastTime;
+      if (dt > 0) {
+        s.velocity = (touch.clientX - s.lastX) / dt;
+      }
+      s.lastX = touch.clientX;
+      s.lastTime = now;
+
+      if (s.action === "open-sidebar" || s.action === "close-sidebar") {
+        const base = s.action === "open-sidebar" ? 0 : s.sidebarWidth;
+        const clamped = Math.max(0, Math.min(s.sidebarWidth, base + dx));
+        setSidebarDragPx(clamped);
+      } else if (s.action === "open-artifacts" || s.action === "close-artifacts") {
+        const base = s.action === "open-artifacts" ? 0 : s.artifactsWidth;
+        const clamped = Math.max(0, Math.min(s.artifactsWidth, base - dx));
+        setArtifactsDragPx(clamped);
+      }
+    },
+    [sidebarOpen, artifactsOpen, activeSessionId],
+  );
+
+  const handleWorkspaceTouchEnd = useCallback(() => {
+    const s = swipeRef.current;
+    swipeRef.current = null;
+    if (!s || s.action === "pending" || s.action === "vertical") {
+      setSidebarDragPx(null);
+      setArtifactsDragPx(null);
+      return;
+    }
+    const dx = s.lastX - s.startX;
+    if (s.action === "open-sidebar" || s.action === "close-sidebar") {
+      const base = s.action === "open-sidebar" ? 0 : s.sidebarWidth;
+      const finalOffset = Math.max(0, Math.min(s.sidebarWidth, base + dx));
+      const shouldOpen =
+        s.action === "open-sidebar"
+          ? finalOffset > s.sidebarWidth * 0.28 || s.velocity > 0.35
+          : !(finalOffset < s.sidebarWidth * 0.72 || s.velocity < -0.35);
+      setSidebarOpen(shouldOpen);
+      setSidebarDragPx(null);
+    } else if (s.action === "open-artifacts" || s.action === "close-artifacts") {
+      const base = s.action === "open-artifacts" ? 0 : s.artifactsWidth;
+      const finalOffset = Math.max(0, Math.min(s.artifactsWidth, base - dx));
+      const shouldOpen =
+        s.action === "open-artifacts"
+          ? finalOffset > s.artifactsWidth * 0.28 || s.velocity < -0.35
+          : !(finalOffset < s.artifactsWidth * 0.72 || s.velocity > 0.35);
+      setArtifactsOpen(shouldOpen);
+      setArtifactsDragPx(null);
+    }
+  }, []);
+
+  const handleArtifactsResizeStart = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      const startX = e.clientX;
+      const startWidth = artifactsPanelWidth;
+      setResizingArtifacts(true);
+      document.body.style.userSelect = "none";
+      document.body.style.cursor = "col-resize";
+
+      const onMove = (ev: MouseEvent) => {
+        const maxWidth = Math.max(360, window.innerWidth - 320);
+        const next = Math.max(280, Math.min(maxWidth, Math.round(startWidth + (startX - ev.clientX))));
+        setArtifactsPanelWidth(next);
+      };
+      const onUp = (ev: MouseEvent) => {
+        window.removeEventListener("mousemove", onMove);
+        window.removeEventListener("mouseup", onUp);
+        setResizingArtifacts(false);
+        document.body.style.userSelect = "";
+        document.body.style.cursor = "";
+        const maxWidth = Math.max(360, window.innerWidth - 320);
+        const finalWidth = Math.max(280, Math.min(maxWidth, Math.round(startWidth + (startX - ev.clientX))));
+        try {
+          localStorage.setItem("lagrange.artifactsPanelWidth.v1", String(finalWidth));
+        } catch {
+          // Ignore storage errors.
+        }
+      };
+
+      window.addEventListener("mousemove", onMove);
+      window.addEventListener("mouseup", onUp);
+    },
+    [artifactsPanelWidth],
+  );
+
   if (!connectionLoaded) {
     return (
       <div className="empty-state">
@@ -941,6 +1154,16 @@ function AppInner({ platform }: AppProps) {
       </div>
     );
   }
+
+  const drawerWidth =
+    typeof window !== "undefined" ? Math.min(window.innerWidth * 0.84, 310) : 310;
+  const artifactsDrawerWidth = typeof window !== "undefined" ? window.innerWidth : 440;
+  const sidebarProgress =
+    sidebarDragPx !== null ? sidebarDragPx / drawerWidth : sidebarOpen ? 1 : 0;
+  const artifactsProgress =
+    artifactsDragPx !== null ? artifactsDragPx / artifactsDrawerWidth : artifactsOpen ? 1 : 0;
+  const backdropOpacity = Math.max(sidebarProgress, artifactsProgress);
+  const anyDrawerDragging = sidebarDragPx !== null || artifactsDragPx !== null;
 
   return (
     <div className={`app-shell${isMobile ? " platform-mobile" : ""}${isCompact ? " layout-compact" : ""}`}>
@@ -1084,29 +1307,65 @@ function AppInner({ platform }: AppProps) {
         </div>
       </header>
 
-      <div className="workspace-body">
-        {isCompact && sidebarOpen && (
+      <div
+        className="workspace-body"
+        onTouchStart={handleWorkspaceTouchStart}
+        onTouchMove={handleWorkspaceTouchMove}
+        onTouchEnd={handleWorkspaceTouchEnd}
+        onTouchCancel={handleWorkspaceTouchEnd}
+      >
+        {isCompact && (sidebarOpen || artifactsOpen || anyDrawerDragging) && (
           <div
-            className="sidebar-backdrop"
-            onClick={() => setSidebarOpen(false)}
+            className={`sidebar-backdrop${anyDrawerDragging ? " dragging" : ""}`}
+            style={{ opacity: backdropOpacity }}
+            onClick={() => {
+              setSidebarOpen(false);
+              setArtifactsOpen(false);
+            }}
             aria-hidden="true"
           />
         )}
-        {sidebarOpen && (
-          <Sidebar
-            workspaces={workspaces}
-            vcsStatusByWs={vcsStatusByWs}
-            sessions={sessions}
-            activeSessionId={activeSessionId}
-            activeWorkspaceId={activeWorkspace?.id ?? null}
-            onSelectSession={handleSelectSession}
-            onNewSession={(wsId) => void handleNewSession(wsId)}
-            onReorderWorkspaces={(ids) => void handleReorderWorkspaces(ids)}
-            onRenameSession={handleRenameSession}
-            onArchiveSession={handleArchiveSession}
-            onOpenSessionFolder={handleOpenSessionFolder}
-            onDeleteSession={handleDeleteSession}
-          />
+        {isCompact ? (
+          <div
+            className={`sidebar-drawer${sidebarOpen ? " open" : ""}${sidebarDragPx !== null ? " dragging" : ""}`}
+            style={
+              sidebarDragPx !== null
+                ? { transform: `translateX(${sidebarDragPx - drawerWidth}px)` }
+                : undefined
+            }
+          >
+            <Sidebar
+              workspaces={workspaces}
+              vcsStatusByWs={vcsStatusByWs}
+              sessions={sessions}
+              activeSessionId={activeSessionId}
+              activeWorkspaceId={activeWorkspace?.id ?? null}
+              onSelectSession={handleSelectSession}
+              onNewSession={(wsId) => void handleNewSession(wsId)}
+              onReorderWorkspaces={(ids) => void handleReorderWorkspaces(ids)}
+              onRenameSession={handleRenameSession}
+              onArchiveSession={handleArchiveSession}
+              onOpenSessionFolder={handleOpenSessionFolder}
+              onDeleteSession={handleDeleteSession}
+            />
+          </div>
+        ) : (
+          sidebarOpen && (
+            <Sidebar
+              workspaces={workspaces}
+              vcsStatusByWs={vcsStatusByWs}
+              sessions={sessions}
+              activeSessionId={activeSessionId}
+              activeWorkspaceId={activeWorkspace?.id ?? null}
+              onSelectSession={handleSelectSession}
+              onNewSession={(wsId) => void handleNewSession(wsId)}
+              onReorderWorkspaces={(ids) => void handleReorderWorkspaces(ids)}
+              onRenameSession={handleRenameSession}
+              onArchiveSession={handleArchiveSession}
+              onOpenSessionFolder={handleOpenSessionFolder}
+              onDeleteSession={handleDeleteSession}
+            />
+          )
         )}
 
         <main className="main-pane">
@@ -1125,25 +1384,9 @@ function AppInner({ platform }: AppProps) {
               }
             />
           )}
-          {mainMode === "artifacts" && client && activeSession && (
-            <ArtifactsView
-              client={client}
-              sessionId={activeSession.id}
-              initialArtifactName={selectedArtifactName}
-              onClose={() => {
-                if (shouldAutoFocusComposer) {
-                  focusComposer(() => setMainMode("chat"));
-                } else {
-                  setMainMode("chat");
-                }
-              }}
-            />
-          )}
           {activeSession && client ? (
             <ChatView
-              hidden={
-                (mainMode === "review" && Boolean(activeWorkspace)) || mainMode === "artifacts"
-              }
+              hidden={mainMode === "review" && Boolean(activeWorkspace)}
               session={activeSession}
               events={eventsBySession[activeSession.id] ?? []}
               hasMore={Boolean(hasMoreBySession[activeSession.id])}
@@ -1188,7 +1431,10 @@ function AppInner({ platform }: AppProps) {
               }}
               onOpenArtifact={(name) => {
                 setSelectedArtifactName(name);
-                setMainMode("artifacts");
+                setArtifactsOpen(true);
+                if (isCompact) {
+                  setSidebarOpen(false);
+                }
               }}
             />
           ) : client ? (
@@ -1241,6 +1487,70 @@ function AppInner({ platform }: AppProps) {
             />
           ) : null}
         </main>
+
+        {client && activeSession && isCompact ? (
+          <div
+            className={`artifacts-drawer${artifactsOpen ? " open" : ""}${artifactsDragPx !== null ? " dragging" : ""}`}
+            style={
+              artifactsDragPx !== null
+                ? { transform: `translateX(${artifactsDrawerWidth - artifactsDragPx}px)` }
+                : undefined
+            }
+          >
+            <ArtifactsView
+              client={client}
+              sessionId={activeSession.id}
+              initialArtifactName={selectedArtifactName}
+              open={artifactsOpen}
+              onClose={() => setArtifactsOpen(false)}
+            />
+          </div>
+        ) : (
+          client &&
+          activeSession &&
+          artifactsOpen && (
+            <aside
+              className="artifacts-panel"
+              style={{
+                width: Math.min(
+                  artifactsPanelWidth,
+                  typeof window !== "undefined" ? Math.max(360, window.innerWidth - 320) : artifactsPanelWidth,
+                ),
+              }}
+            >
+              <div
+                className={`artifacts-resize-handle${resizingArtifacts ? " active" : ""}`}
+                onMouseDown={handleArtifactsResizeStart}
+                onDoubleClick={() => {
+                  const half = Math.round(window.innerWidth * 0.5);
+                  setArtifactsPanelWidth(half);
+                  try {
+                    localStorage.setItem("lagrange.artifactsPanelWidth.v1", String(half));
+                  } catch {
+                    // Ignore storage errors.
+                  }
+                }}
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="Resize artifacts panel"
+                title="Drag to resize (double-click to reset)"
+              />
+              <ArtifactsView
+                client={client}
+                sessionId={activeSession.id}
+                initialArtifactName={selectedArtifactName}
+                open={artifactsOpen}
+                onClose={() => {
+                  if (shouldAutoFocusComposer) {
+                    focusComposer(() => setArtifactsOpen(false));
+                  } else {
+                    setArtifactsOpen(false);
+                  }
+                }}
+              />
+            </aside>
+          )
+        )}
       </div>
 
       {modalMode && modalMode !== "mobile-info" && (
