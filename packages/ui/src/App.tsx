@@ -469,19 +469,56 @@ function AppInner({ platform }: AppProps) {
     }
   }, [shouldAutoFocusComposer, mainMode, activeSessionId, modalMode]);
 
-  // Check for external Antigravity conversation updates on window focus
+  // Refresh session statuses and replay missed events when resuming from background or reconnecting
   useEffect(() => {
-    let lastFocusRefresh = 0;
-    const onFocus = () => {
+    if (!client) {
+      return;
+    }
+    let lastRefresh = 0;
+    const refreshState = (force = false) => {
       const now = Date.now();
-      if (now - lastFocusRefresh < 2500) return;
-      lastFocusRefresh = now;
-      if (client && activeSessionId) {
+      if (!force && now - lastRefresh < 1500) {
+        return;
+      }
+      lastRefresh = now;
+      client.ensureConnected();
+      if (activeSessionId) {
         subscribeWithLastSeq(client, activeSessionId);
       }
+      void client
+        .listSessions()
+        .then((list) => setSessions(list))
+        .catch(() => {
+          // Ignore transient network errors while waking from sleep.
+        });
     };
+
+    const onFocus = () => refreshState();
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        refreshState();
+      }
+    };
+    const onPageShow = () => refreshState();
+    const unsubOpen = client.onOpen(() => {
+      // Re-sync session statuses after any WebSocket reconnect so stale "running" indicators clear.
+      void client
+        .listSessions()
+        .then((list) => setSessions(list))
+        .catch(() => {
+          // Ignore transient errors.
+        });
+    });
+
     window.addEventListener("focus", onFocus);
-    return () => window.removeEventListener("focus", onFocus);
+    window.addEventListener("pageshow", onPageShow);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      unsubOpen();
+      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("pageshow", onPageShow);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
   }, [client, activeSessionId, subscribeWithLastSeq]);
 
   const handleAddWorkspace = useCallback(async () => {

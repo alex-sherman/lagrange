@@ -820,6 +820,10 @@ export function startDaemonServer(options: {
           sendWs(ws, { type: "pong" });
         } else if (msg.type === "subscribe_session") {
           ws.data.subscriptions.add(msg.sessionId);
+          const currentSession = sessions.getSession(msg.sessionId);
+          if (currentSession) {
+            sendWs(ws, { type: "session_updated", session: currentSession });
+          }
           const sinceSeq = msg.sinceSeq ?? 0;
           if (sinceSeq === 0 && msg.limit && msg.limit > 0) {
             const page = store.listEventTail(msg.sessionId, {

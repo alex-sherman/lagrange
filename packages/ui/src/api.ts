@@ -20,8 +20,10 @@ import { normalizeBaseUrl, type DaemonConnection } from "./platform";
 export class LagrangeClient {
   private ws: WebSocket | null = null;
   private listeners = new Set<(msg: WsServerMessage) => void>();
+  private openListeners = new Set<() => void>();
   private subscriptions = new Map<string, { sinceSeq: number; limit?: number }>();
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private pongTimer: ReturnType<typeof setTimeout> | null = null;
   private closed = false;
   public readonly connection: DaemonConnection;
 
@@ -41,16 +43,29 @@ export class LagrangeClient {
     return `${wsBase}/ws?token=${encodeURIComponent(this.connection.token)}`;
   }
 
+  private clearPongTimer(): void {
+    if (this.pongTimer) {
+      clearTimeout(this.pongTimer);
+      this.pongTimer = null;
+    }
+  }
+
   connect(): void {
     if (this.closed) return;
     if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
       return;
+    }
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
     }
 
     const ws = new WebSocket(this.wsUrl);
     this.ws = ws;
 
     ws.onopen = () => {
+      if (this.ws !== ws) return;
+      this.clearPongTimer();
       for (const [sessionId, sub] of this.subscriptions) {
         this.sendWs({
           type: "subscribe_session",
@@ -59,9 +74,13 @@ export class LagrangeClient {
           limit: sub.sinceSeq === 0 ? sub.limit : undefined,
         });
       }
+      for (const listener of this.openListeners) {
+        listener();
+      }
     };
 
     ws.onmessage = (ev) => {
+      this.clearPongTimer();
       let msg: WsServerMessage;
       try {
         msg = JSON.parse(String(ev.data)) as WsServerMessage;
@@ -86,6 +105,8 @@ export class LagrangeClient {
     };
 
     ws.onclose = () => {
+      if (this.ws !== ws) return;
+      this.clearPongTimer();
       this.ws = null;
       if (!this.closed) {
         this.reconnectTimer = setTimeout(() => this.connect(), 1000);
@@ -93,8 +114,36 @@ export class LagrangeClient {
     };
   }
 
+  /**
+   * Revive a disconnected or half-open WebSocket (common after mobile app suspend/resume).
+   */
+  ensureConnected(): void {
+    if (this.closed) return;
+    if (!this.ws || this.ws.readyState === WebSocket.CLOSED || this.ws.readyState === WebSocket.CLOSING) {
+      this.connect();
+      return;
+    }
+    if (this.ws.readyState === WebSocket.OPEN && !this.pongTimer) {
+      const target = this.ws;
+      this.pongTimer = setTimeout(() => {
+        this.pongTimer = null;
+        if (this.ws === target && !this.closed) {
+          this.ws = null;
+          try {
+            target.close();
+          } catch {
+            // Ignore close errors on dead sockets.
+          }
+          this.connect();
+        }
+      }, 3000);
+      this.sendWs({ type: "ping" });
+    }
+  }
+
   disconnect(): void {
     this.closed = true;
+    this.clearPongTimer();
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     this.ws?.close();
   }
@@ -102,6 +151,11 @@ export class LagrangeClient {
   onMessage(fn: (msg: WsServerMessage) => void): () => void {
     this.listeners.add(fn);
     return () => this.listeners.delete(fn);
+  }
+
+  onOpen(fn: () => void): () => void {
+    this.openListeners.add(fn);
+    return () => this.openListeners.delete(fn);
   }
 
   private sendWs(msg: WsClientMessage): void {
