@@ -201,6 +201,31 @@ function AppInner({ platform }: AppProps) {
     };
   }, [platform]);
 
+  const hydrateSnapshot = useCallback(async (c: LagrangeClient) => {
+    const [wsList, sessList, vcsList] = await Promise.all([
+      c.listWorkspaces(),
+      c.listSessions(),
+      c.listWorkspaceVcsStatuses().catch(() => [] as WorkspaceVcsStatus[]),
+    ]);
+    const activeId = activeSessionIdRef.current;
+    const clearUnread = Boolean(
+      activeId &&
+        document.visibilityState !== "hidden" &&
+        sessList.some((s) => s.id === activeId && s.unread),
+    );
+    setWorkspaces(wsList);
+    setVcsStatusByWs(Object.fromEntries(vcsList.map((st) => [st.workspaceId, st])));
+    setSessions(
+      clearUnread
+        ? sessList.map((s) => (s.id === activeId ? { ...s, unread: false } : s))
+        : sessList,
+    );
+    if (clearUnread && activeId) {
+      void c.markRead(activeId);
+    }
+    return { wsList, sessList };
+  }, []);
+
   // Boot: connect to daemon whenever connection changes
   useEffect(() => {
     if (!connection) {
@@ -270,7 +295,11 @@ function AppInner({ platform }: AppProps) {
             }
           } else if (msg.type === "session_updated") {
             let incoming = msg.session;
-            if (incoming.unread && incoming.id === activeSessionIdRef.current) {
+            if (
+              incoming.unread &&
+              incoming.id === activeSessionIdRef.current &&
+              document.visibilityState !== "hidden"
+            ) {
               incoming = { ...incoming, unread: false };
               void instance?.markRead(incoming.id);
             }
@@ -317,19 +346,8 @@ function AppInner({ platform }: AppProps) {
         if (cancelled) return;
         setClient(instance);
 
-        const [wsList, sessList, vcsList] = await Promise.all([
-          instance.listWorkspaces(),
-          instance.listSessions(),
-          instance.listWorkspaceVcsStatuses().catch(() => [] as WorkspaceVcsStatus[]),
-        ]);
+        const { wsList, sessList } = await hydrateSnapshot(instance);
         if (cancelled) return;
-        setWorkspaces(wsList);
-        const vcsMap: Record<string, WorkspaceVcsStatus> = {};
-        for (const st of vcsList) {
-          vcsMap[st.workspaceId] = st;
-        }
-        setVcsStatusByWs(vcsMap);
-        setSessions(sessList);
         let savedSessionId: string | null = null;
         try {
           savedSessionId = sessionStorage.getItem("lagrange:activeSessionId");
@@ -355,7 +373,7 @@ function AppInner({ platform }: AppProps) {
       unsub?.();
       instance?.disconnect();
     };
-  }, [connection]);
+  }, [connection, hydrateSnapshot]);
 
   const subscribeWithLastSeq = useCallback((c: LagrangeClient, sessionId: string) => {
     const existing = eventsRef.current[sessionId] ?? [];
@@ -469,57 +487,28 @@ function AppInner({ platform }: AppProps) {
     }
   }, [shouldAutoFocusComposer, mainMode, activeSessionId, modalMode]);
 
-  // Refresh session statuses and replay missed events when resuming from background or reconnecting
+  // Refresh daemon state and replay missed events when resuming from background or reconnecting
   useEffect(() => {
-    if (!client) {
-      return;
-    }
+    if (!client) return;
     let lastRefresh = 0;
-    const refreshState = (force = false) => {
-      const now = Date.now();
-      if (!force && now - lastRefresh < 1500) {
-        return;
-      }
-      lastRefresh = now;
+    const refresh = () => {
+      if (document.visibilityState === "hidden" || Date.now() - lastRefresh < 1500) return;
+      lastRefresh = Date.now();
       client.ensureConnected();
       if (activeSessionId) {
         subscribeWithLastSeq(client, activeSessionId);
       }
-      void client
-        .listSessions()
-        .then((list) => setSessions(list))
-        .catch(() => {
-          // Ignore transient network errors while waking from sleep.
-        });
+      void hydrateSnapshot(client).catch(() => {});
     };
-
-    const onFocus = () => refreshState();
-    const onVisibilityChange = () => {
-      if (document.visibilityState === "visible") {
-        refreshState();
-      }
-    };
-    const onPageShow = () => refreshState();
-    const unsubOpen = client.onOpen(() => {
-      // Re-sync session statuses after any WebSocket reconnect so stale "running" indicators clear.
-      void client
-        .listSessions()
-        .then((list) => setSessions(list))
-        .catch(() => {
-          // Ignore transient errors.
-        });
-    });
-
-    window.addEventListener("focus", onFocus);
-    window.addEventListener("pageshow", onPageShow);
-    document.addEventListener("visibilitychange", onVisibilityChange);
+    const unsubOpen = client.onOpen(() => void hydrateSnapshot(client).catch(() => {}));
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
     return () => {
       unsubOpen();
-      window.removeEventListener("focus", onFocus);
-      window.removeEventListener("pageshow", onPageShow);
-      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
     };
-  }, [client, activeSessionId, subscribeWithLastSeq]);
+  }, [client, activeSessionId, subscribeWithLastSeq, hydrateSnapshot]);
 
   const handleAddWorkspace = useCallback(async () => {
     if (!client || !platform.pickWorkspaceFolder) return;
