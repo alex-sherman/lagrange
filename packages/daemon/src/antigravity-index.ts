@@ -3,6 +3,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { getAntigravityTranscriptMtime } from "./antigravity-transcript";
 
 export interface AntigravityConversationMeta {
   conversationId: string;
@@ -155,7 +156,7 @@ export function readHiddenAntigravityIds(appDataDir: string): Set<string> {
   return withSummaryDb(appDataDir, new Set<string>(), (db) => {
     const rows = db
       .query<{ conversation_id: string }, []>(
-        `SELECT conversation_id FROM conversation_summaries WHERE parent_conversation_id != '' OR agent_name != '' OR step_count = 0
+        `SELECT conversation_id FROM conversation_summaries WHERE parent_conversation_id != '' OR agent_name != ''
          UNION
          SELECT conversation_id FROM conversation_parents`,
       )
@@ -181,7 +182,7 @@ export function readRecentAntigravityConversations(
          WHERE cs.parent_conversation_id = ''
            AND cs.agent_name = ''
            AND cs.project_id != 'default-cli-project'
-           AND cs.step_count > 0
+           AND (cs.step_count > 0 OR cs.title != '' OR cs.preview != '')
            AND NOT EXISTS (
              SELECT 1 FROM conversation_parents cp
              WHERE cp.conversation_id = cs.conversation_id
@@ -204,6 +205,12 @@ export function readRecentAntigravityConversations(
         continue;
       }
       const sessionCwd = parseFirstWorkspaceUri(row.workspace_uris);
+      const parsedTime = row.last_modified_time.startsWith("0001-")
+        ? 0
+        : Date.parse(row.last_modified_time);
+      const transcriptMtime = getAntigravityTranscriptMtime(appDataDir, row.conversation_id);
+      const updatedAt =
+        Math.max(Number.isFinite(parsedTime) ? parsedTime : 0, transcriptMtime) || Date.now();
       out.push({
         conversationId: row.conversation_id,
         workspacePath: proj?.primaryPath ?? sessionCwd,
@@ -211,7 +218,7 @@ export function readRecentAntigravityConversations(
         workspaceName: proj?.name || null,
         projectId: row.project_id,
         title: deriveSummaryTitle(row.title, row.preview),
-        updatedAt: Date.parse(row.last_modified_time) || Date.now(),
+        updatedAt,
         archived: row.archived === 1,
       });
     }
