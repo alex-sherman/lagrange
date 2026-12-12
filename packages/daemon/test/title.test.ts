@@ -46,14 +46,27 @@ describe("title & worktree slug generator", () => {
     const projects = new Map<string, AntigravityProjectMeta>([
       [
         "proj-1",
-        { id: "proj-1", name: "lagrange", primaryPath: "C:\\Code\\lagrange", archived: false },
+        {
+          id: "proj-1",
+          name: "lagrange",
+          primaryPath: "C:\\Code\\lagrange",
+          folderPaths: ["C:\\Code\\lagrange", "C:\\Code\\extra"],
+          archived: false,
+        },
       ],
       [
         "proj-archived",
-        { id: "proj-archived", name: "old", primaryPath: "C:\\Code\\old", archived: true },
+        {
+          id: "proj-archived",
+          name: "old",
+          primaryPath: "C:\\Code\\old",
+          folderPaths: ["C:\\Code\\old"],
+          archived: true,
+        },
       ],
     ]);
     expect(findAntigravityProjectIdForPath("c:\\code\\lagrange", projects)).toBe("proj-1");
+    expect(findAntigravityProjectIdForPath("C:\\Code\\extra", projects)).toBe("proj-1");
     expect(findAntigravityProjectIdForPath("C:\\Code\\old", projects)).toBeNull();
     expect(findAntigravityProjectIdForPath(os.homedir(), projects)).toBe("outside-of-project");
   });

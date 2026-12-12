@@ -20,6 +20,7 @@ export interface AntigravityProjectMeta {
   id: string;
   name: string;
   primaryPath: string | null;
+  folderPaths: string[];
   archived: boolean;
 }
 
@@ -83,12 +84,22 @@ export function readAntigravityProjects(): Map<string, AntigravityProjectMeta> {
           };
         };
         if (!raw.id || raw.sidecar) continue;
-        const firstRes = raw.projectResources?.resources?.[0];
-        const uri = firstRes?.folderUri ?? firstRes?.gitFolder?.folderUri ?? "";
+        const resources = raw.projectResources?.resources ?? [];
+        const folderPaths: string[] = [];
+        const seen = new Set<string>();
+        for (const res of resources) {
+          const uri = res?.folderUri ?? res?.gitFolder?.folderUri ?? "";
+          const resolved = parseUriToPath(uri);
+          if (resolved && !seen.has(resolved.toLowerCase())) {
+            seen.add(resolved.toLowerCase());
+            folderPaths.push(resolved);
+          }
+        }
         result.set(raw.id, {
           id: raw.id,
           name: raw.name || "",
-          primaryPath: parseUriToPath(uri),
+          primaryPath: folderPaths[0] ?? null,
+          folderPaths,
           archived: Boolean(raw.archived || raw.isArchived),
         });
       } catch {
@@ -110,14 +121,41 @@ export function findAntigravityProjectIdForPath(
     return "outside-of-project";
   }
   for (const proj of projects.values()) {
-    if (proj.archived || !proj.primaryPath) {
+    if (proj.archived || proj.folderPaths.length === 0) {
       continue;
     }
-    if (path.resolve(proj.primaryPath).toLowerCase() === target) {
+    if (proj.folderPaths.some((p) => path.resolve(p).toLowerCase() === target)) {
       return proj.id;
     }
   }
   return null;
+}
+
+export function getAntigravityProjectFoldersForPath(
+  workspacePath: string,
+  projects = readAntigravityProjects(),
+): string[] {
+  const primary = path.resolve(workspacePath);
+  const target = primary.toLowerCase();
+  for (const proj of projects.values()) {
+    if (proj.archived || proj.folderPaths.length === 0) {
+      continue;
+    }
+    if (proj.folderPaths.some((p) => path.resolve(p).toLowerCase() === target)) {
+      const out = [primary];
+      const seen = new Set([target]);
+      for (const folder of proj.folderPaths) {
+        const resolved = path.resolve(folder);
+        const key = resolved.toLowerCase();
+        if (!seen.has(key) && existsSync(resolved)) {
+          seen.add(key);
+          out.push(resolved);
+        }
+      }
+      return out;
+    }
+  }
+  return [primary];
 }
 
 export function getAntigravityIndexSignature(appDataDir: string): string {

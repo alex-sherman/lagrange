@@ -125,14 +125,15 @@ export interface DiscoveredRepo {
 
 const discoveredReposCache = new Map<string, DiscoveredRepo[]>();
 
-export function invalidateRepoDiscoveryCache(workspacePath?: string): void {
+export function invalidateRepoDiscoveryCache(workspacePath?: string | string[]): void {
   if (!workspacePath) {
     discoveredReposCache.clear();
     return;
   }
-  const prefix = `${normKey(path.resolve(workspacePath))}::`;
+  const paths = Array.isArray(workspacePath) ? workspacePath : [workspacePath];
+  const prefixes = paths.map((p) => `${normKey(path.resolve(p))}::`);
   for (const key of discoveredReposCache.keys()) {
-    if (key.startsWith(prefix)) {
+    if (prefixes.some((prefix) => key.startsWith(prefix))) {
       discoveredReposCache.delete(key);
     }
   }
@@ -435,7 +436,7 @@ function parseUntrackedZ(
   return entries;
 }
 
-const DEFAULT_BASE_BRANCHES = ["main", "master", "origin/main", "origin/master"];
+const DEFAULT_BASE_BRANCHES = ["main", "master"];
 
 async function resolveGitBaseBranch(
   repoPath: string,
@@ -449,8 +450,6 @@ async function resolveGitBaseBranch(
     "--format=%(refname:short)",
     "refs/heads/main",
     "refs/heads/master",
-    "refs/remotes/origin/main",
-    "refs/remotes/origin/master",
   ]);
   if (refsRes.code !== 0) {
     return null;
@@ -627,14 +626,51 @@ async function getJjRepoSummary(
   };
 }
 
+async function discoverAcrossRoots(
+  workspacePath: string | string[],
+  maxDepth: number,
+  forceRefresh = false,
+): Promise<{ primaryRoot: string; repos: DiscoveredRepo[] }> {
+  const rawRoots = Array.isArray(workspacePath) ? workspacePath : [workspacePath];
+  const uniqueRoots: string[] = [];
+  const seenRoots = new Set<string>();
+  for (const raw of rawRoots) {
+    const resolved = path.resolve(raw);
+    const key = normKey(resolved);
+    if (!seenRoots.has(key)) {
+      seenRoots.add(key);
+      uniqueRoots.push(resolved);
+    }
+  }
+  const primaryRoot = uniqueRoots[0] ?? path.resolve(".");
+  const lists = await Promise.all(
+    uniqueRoots.map((root) => discoverGitRepos(root, maxDepth, forceRefresh)),
+  );
+  const byRepo = new Map<string, DiscoveredRepo>();
+  for (const list of lists) {
+    for (const repo of list) {
+      const key = normKey(repo.absPath);
+      if (!byRepo.has(key)) {
+        byRepo.set(key, repo);
+      }
+    }
+  }
+  return { primaryRoot, repos: [...byRepo.values()] };
+}
+
 export async function getWorkspaceGitRepos(
-  workspacePath: string,
+  workspacePath: string | string[],
   touchedFiles: string[] = [],
   maxDepth = 3,
   forceRefresh = false,
   uncommittedOnly = false,
 ): Promise<GitRepoSummary[]> {
-  const discovered = await discoverGitRepos(workspacePath, maxDepth, forceRefresh);
+  const { primaryRoot, repos: discovered } = await discoverAcrossRoots(
+    workspacePath,
+    maxDepth,
+    forceRefresh,
+  );
+  const primaryKey = normKey(primaryRoot);
   const touchedSet = new Set(touchedFiles.map((p) => normKey(p)));
 
   const summaries = await Promise.all(
@@ -645,18 +681,19 @@ export async function getWorkspaceGitRepos(
     ),
   );
 
-  // Pin dirty repos at top, then root repo, then alphabetical by relPath.
+  // Pin dirty repos at top, then primary root repo, then alphabetical by display name/relPath.
   summaries.sort((a, b) => {
     if (a.isDirty !== b.isDirty) {
       return a.isDirty ? -1 : 1;
     }
-    if (a.relPath === "." && b.relPath !== ".") {
-      return -1;
+    const aPrimary = normKey(a.absPath) === primaryKey;
+    const bPrimary = normKey(b.absPath) === primaryKey;
+    if (aPrimary !== bPrimary) {
+      return aPrimary ? -1 : 1;
     }
-    if (b.relPath === "." && a.relPath !== ".") {
-      return 1;
-    }
-    return a.relPath.localeCompare(b.relPath);
+    const aLabel = a.relPath === "." ? a.name : a.relPath;
+    const bLabel = b.relPath === "." ? b.name : b.relPath;
+    return aLabel.localeCompare(bLabel);
   });
 
   return summaries;
@@ -708,10 +745,10 @@ async function getSingleRepoVcsFlags(
 
 export async function getWorkspaceVcsStatus(
   workspaceId: string,
-  workspacePath: string,
+  workspacePath: string | string[],
   maxDepth = 3,
 ): Promise<WorkspaceVcsStatus> {
-  const discovered = await discoverGitRepos(workspacePath, maxDepth);
+  const { repos: discovered } = await discoverAcrossRoots(workspacePath, maxDepth);
   if (discovered.length === 0) {
     return { workspaceId, hasUncommitted: false, hasUnpushed: false };
   }

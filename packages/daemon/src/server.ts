@@ -13,7 +13,10 @@ import type {
   WsServerMessage,
 } from "@lagrange/shared";
 import type { ServerWebSocket } from "bun";
-import { readAntigravityProjectOrder } from "./antigravity-index";
+import {
+  getAntigravityProjectFoldersForPath,
+  readAntigravityProjectOrder,
+} from "./antigravity-index";
 import { logLine } from "./logger";
 import {
   clearDaemonInfo,
@@ -167,13 +170,29 @@ export function startDaemonServer(options: {
   const vcsStatusByWorkspace = new Map<string, WorkspaceVcsStatus>();
   const vcsRefreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
+  const resolveWorkspaceScanRoots = (
+    workspacePath: string,
+    sessionCwd?: string | null,
+  ): string[] => {
+    const primaryRoot = sessionCwd && existsSync(sessionCwd) ? sessionCwd : workspacePath;
+    if (options.config.mock) {
+      return [primaryRoot];
+    }
+    const wsKey = path.resolve(workspacePath).toLowerCase();
+    const extra = getAntigravityProjectFoldersForPath(workspacePath).filter(
+      (p) => path.resolve(p).toLowerCase() !== wsKey,
+    );
+    return [primaryRoot, ...extra];
+  };
+
   const refreshWorkspaceVcs = async (workspaceId: string): Promise<void> => {
     const ws = store.getWorkspace(workspaceId);
     if (!ws || ws.name === "General" || !existsSync(ws.path)) {
       return;
     }
     try {
-      const next = await getWorkspaceVcsStatus(ws.id, ws.path, options.config.scanDepth);
+      const scanRoots = resolveWorkspaceScanRoots(ws.path);
+      const next = await getWorkspaceVcsStatus(ws.id, scanRoots, options.config.scanDepth);
       const prev = vcsStatusByWorkspace.get(ws.id);
       vcsStatusByWorkspace.set(ws.id, next);
       if (
@@ -383,7 +402,7 @@ export function startDaemonServer(options: {
             const deleted = store.deleteWorkspace(workspaceId);
             if (!deleted) return json({ error: "Workspace not found" }, 404);
             if (ws) {
-              invalidateRepoDiscoveryCache(ws.path);
+              invalidateRepoDiscoveryCache(resolveWorkspaceScanRoots(ws.path));
             }
             vcsStatusByWorkspace.delete(workspaceId);
             broadcast({ type: "workspace_deleted", workspaceId });
@@ -417,9 +436,9 @@ export function startDaemonServer(options: {
           const uncommittedOnly = url.searchParams.get("uncommittedOnly") === "1";
           const session = sessionId ? store.getSession(sessionId) : null;
           const touched = session?.touchedFiles ?? [];
-          const scanRoot = session?.cwd && existsSync(session.cwd) ? session.cwd : workspace.path;
+          const scanRoots = resolveWorkspaceScanRoots(workspace.path, session?.cwd);
           const repos = await getWorkspaceGitRepos(
-            scanRoot,
+            scanRoots,
             touched,
             options.config.scanDepth,
             forceRefresh,
