@@ -136,7 +136,7 @@ export class LagrangeClient {
           }
           this.connect();
         }
-      }, 3000);
+      }, 1000);
       this.sendWs({ type: "ping" });
     }
   }
@@ -283,11 +283,14 @@ export class LagrangeClient {
 
   async listEventsPage(
     sessionId: string,
-    opts: { before?: number; limit?: number },
+    opts: { before?: number; since?: number; limit?: number },
   ): Promise<SessionEventsPage> {
     const q = new URLSearchParams();
     if (opts.before !== undefined) {
       q.set("before", String(opts.before));
+    }
+    if (opts.since !== undefined) {
+      q.set("since", String(opts.since));
     }
     if (opts.limit !== undefined) {
       q.set("limit", String(opts.limit));

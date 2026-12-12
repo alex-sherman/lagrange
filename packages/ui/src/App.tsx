@@ -202,26 +202,41 @@ function AppInner({ platform }: AppProps) {
   }, [platform]);
 
   const hydrateSnapshot = useCallback(async (c: LagrangeClient) => {
-    const [wsList, sessList, vcsList] = await Promise.all([
+    const activeId = activeSessionIdRef.current;
+    const existingEvents = activeId ? (eventsRef.current[activeId] ?? []) : [];
+    const lastSeq = existingEvents[existingEvents.length - 1]?.seq ?? 0;
+
+    const [wsList, sessList, vcsList, missedPage] = await Promise.all([
       c.listWorkspaces(),
       c.listSessions(),
       c.listWorkspaceVcsStatuses().catch(() => [] as WorkspaceVcsStatus[]),
+      activeId && lastSeq > 0
+        ? c.listEventsPage(activeId, { since: lastSeq }).catch(() => null)
+        : Promise.resolve(null),
     ]);
-    const activeId = activeSessionIdRef.current;
+    const currentActiveId = activeSessionIdRef.current;
     const clearUnread = Boolean(
-      activeId &&
+      currentActiveId &&
         document.visibilityState !== "hidden" &&
-        sessList.some((s) => s.id === activeId && s.unread),
+        sessList.some((s) => s.id === currentActiveId && s.unread),
     );
     setWorkspaces(wsList);
     setVcsStatusByWs(Object.fromEntries(vcsList.map((st) => [st.workspaceId, st])));
     setSessions(
       clearUnread
-        ? sessList.map((s) => (s.id === activeId ? { ...s, unread: false } : s))
+        ? sessList.map((s) => (s.id === currentActiveId ? { ...s, unread: false } : s))
         : sessList,
     );
-    if (clearUnread && activeId) {
-      void c.markRead(activeId);
+    if (activeId && missedPage && missedPage.events.length > 0) {
+      setEventsBySession((prev) => {
+        const cur = prev[activeId] ?? [];
+        const seen = new Set(cur.map((e) => e.seq));
+        const fresh = missedPage.events.filter((e) => !seen.has(e.seq));
+        return fresh.length > 0 ? { ...prev, [activeId]: [...cur, ...fresh] } : prev;
+      });
+    }
+    if (clearUnread && currentActiveId) {
+      void c.markRead(currentActiveId);
     }
     return { wsList, sessList };
   }, []);
