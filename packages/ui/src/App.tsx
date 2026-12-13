@@ -863,6 +863,26 @@ function AppInner({ platform }: AppProps) {
             }
           }
         },
+        onHotkey: () => {
+          if (artifactsOpen) {
+            const artifactsEl = document.querySelector<HTMLElement>(".artifacts-view");
+            const isFocused = Boolean(
+              artifactsEl && document.activeElement && artifactsEl.contains(document.activeElement),
+            );
+            if (isFocused) {
+              closeArtifacts();
+            } else {
+              artifactsEl?.querySelector<HTMLElement>(".artifacts-body")?.focus({
+                preventScroll: true,
+              });
+            }
+          } else if (activeSessionId) {
+            setArtifactsOpen(true);
+            if (isCompact) {
+              setSidebarOpen(false);
+            }
+          }
+        },
       },
       {
         id: "toggle-sidebar",

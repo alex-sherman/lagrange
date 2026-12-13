@@ -1666,6 +1666,11 @@ button {
   flex-direction: column;
   min-height: 0;
   overflow: hidden;
+  transition: border-color 0.12s;
+}
+
+.artifacts-panel:focus-within {
+  border-left-color: var(--green-border);
 }
 
 .artifacts-resize-handle {
