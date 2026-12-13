@@ -32,6 +32,7 @@ interface ReviewViewProps {
   workspace: Workspace;
   activeSessionId: string | null;
   compact?: boolean;
+  hidden?: boolean;
   comments: ReviewComment[];
   onCommentsChange: (updater: (prev: ReviewComment[]) => ReviewComment[]) => void;
 }
@@ -186,6 +187,7 @@ export function ReviewView({
   workspace,
   activeSessionId,
   compact = false,
+  hidden = false,
   comments,
   onCommentsChange,
 }: ReviewViewProps) {
@@ -515,6 +517,9 @@ export function ReviewView({
   // Keyboard navigation in Review mode:
   // j/k (or ←/→) next/prev file, ↑/↓ & PgUp/PgDn scroll feed, Enter collapse file, Ctrl+Enter collapse all, o open focused file, r refresh
   useEffect(() => {
+    if (hidden) {
+      return;
+    }
     const onKeyDown = (e: KeyboardEvent) => {
       if (isTypingTarget(e.target)) {
         return;
@@ -599,6 +604,7 @@ export function ReviewView({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
+    hidden,
     flatFiles,
     jumpFile,
     resolveActiveFileIndex,
@@ -610,7 +616,10 @@ export function ReviewView({
   ]);
 
   return (
-    <div className={`review-view${compact ? " compact" : ""}`}>
+    <div
+      className={`review-view${compact ? " compact" : ""}`}
+      style={hidden ? { display: "none" } : undefined}
+    >
       <div className="review-toolbar">
         <div className="review-toolbar-summary">
           {loadingRepos
@@ -901,10 +910,19 @@ export function ReviewView({
                       )}
                       {entry?.status === "loaded" && diff?.isBinary && (
                         <div className="diff-card-placeholder">
-                          Binary or large file.
+                          Binary file — diff skipped.
                         </div>
                       )}
-                      {entry?.status === "loaded" && diff && !diff.isBinary && diff.hunks.length === 0 && (
+                      {entry?.status === "loaded" && diff?.isTooLarge && (
+                        <div className="diff-card-placeholder">
+                          Diff skipped ({(diff.totalLines ?? diff.additions + diff.deletions).toLocaleString()} lines exceeds 1,000-line limit).
+                        </div>
+                      )}
+                      {entry?.status === "loaded" &&
+                        diff &&
+                        !diff.isBinary &&
+                        !diff.isTooLarge &&
+                        diff.hunks.length === 0 && (
                         <div className="diff-card-placeholder">
                           No line changes in this diff.
                         </div>
@@ -912,6 +930,7 @@ export function ReviewView({
                       {entry?.status === "loaded" &&
                         diff &&
                         !diff.isBinary &&
+                        !diff.isTooLarge &&
                         diff.hunks.map((hunk, hIdx) => (
                           <div key={hIdx} className="diff-hunk">
                             <div className="diff-hunk-header">{hunk.header}</div>

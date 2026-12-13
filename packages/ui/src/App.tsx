@@ -114,6 +114,7 @@ function AppInner({ platform }: AppProps) {
   });
   const [resizingArtifacts, setResizingArtifacts] = useState(false);
   const [selectedArtifactName, setSelectedArtifactName] = useState<string | null>(null);
+  const [reviewMounted, setReviewMounted] = useState(mainMode === "review");
   const [modalMode, setModalMode] = useState<ModalMode>(null);
   const [externalSessions, setExternalSessions] = useState<AcpListedSession[]>([]);
   const [loadingExternal, setLoadingExternal] = useState(false);
@@ -504,11 +505,42 @@ function AppInner({ platform }: AppProps) {
     };
   }, [client, activeSessionId, subscribeWithLastSeq]);
 
+  useEffect(() => {
+    if (mainMode === "review") {
+      setReviewMounted(true);
+      return;
+    }
+    if (!reviewMounted) {
+      return;
+    }
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const raf = requestAnimationFrame(() => {
+      timer = setTimeout(() => setReviewMounted(false), 0);
+    });
+    return () => {
+      cancelAnimationFrame(raf);
+      if (timer !== null) {
+        clearTimeout(timer);
+      }
+    };
+  }, [mainMode, reviewMounted]);
+
   const focusComposer = useCallback((stateUpdate?: () => void) => {
     stateUpdate?.();
     const el = composerRef.current;
     if (!el) {
       return;
+    }
+    // Hide heavy review/artifact panes before unhiding ChatView + calling focus() so Chromium
+    // doesn't force a synchronous layout pass on both views side-by-side.
+    const mainPane = el.closest<HTMLElement>(".main-pane");
+    const reviewEl = mainPane?.querySelector<HTMLElement>(".review-view");
+    if (reviewEl) {
+      reviewEl.style.display = "none";
+    }
+    const artifactsEl = mainPane?.querySelector<HTMLElement>(".artifacts-view");
+    if (artifactsEl) {
+      artifactsEl.style.display = "none";
     }
     // Un-hide the mounted ChatView synchronously inside the user gesture so iOS/iPadOS WebKit allows focus().
     const chatView = el.closest<HTMLElement>(".chat-view");
@@ -1164,6 +1196,7 @@ function AppInner({ platform }: AppProps) {
     artifactsDragPx !== null ? artifactsDragPx / artifactsDrawerWidth : artifactsOpen ? 1 : 0;
   const backdropOpacity = Math.max(sidebarProgress, artifactsProgress);
   const anyDrawerDragging = sidebarDragPx !== null || artifactsDragPx !== null;
+  const activeVcsStatus = activeWorkspace ? vcsStatusByWs[activeWorkspace.id] : undefined;
 
   return (
     <div className={`app-shell${isMobile ? " platform-mobile" : ""}${isCompact ? " layout-compact" : ""}`}>
@@ -1192,32 +1225,32 @@ function AppInner({ platform }: AppProps) {
         <div className="topbar-right">
           {isCompact && (
             <div className="topbar-mobile-actions">
-              <div className="mode-toggle" role="tablist" aria-label="View mode">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={mainMode === "chat"}
-                  className={`mode-toggle-btn${mainMode === "chat" ? " active" : ""}`}
-                  onClick={() => {
+              <button
+                type="button"
+                aria-pressed={mainMode === "review"}
+                className={`topbar-diff-toggle${mainMode === "review" ? " active" : ""}`}
+                onClick={() => {
+                  if (mainMode === "review") {
                     if (shouldAutoFocusComposer) {
                       focusComposer(() => setMainMode("chat"));
                     } else {
                       setMainMode("chat");
                     }
-                  }}
-                >
-                  Chat
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={mainMode === "review"}
-                  className={`mode-toggle-btn${mainMode === "review" ? " active" : ""}`}
-                  onClick={() => setMainMode("review")}
-                >
-                  Diff
-                </button>
-              </div>
+                  } else {
+                    setMainMode("review");
+                  }
+                }}
+              >
+                <span>Diff</span>
+                {activeVcsStatus?.hasUncommitted && (
+                  <span className="vcs-dot uncommitted" title="Uncommitted changes" />
+                )}
+                {activeVcsStatus?.hasUnpushed && (
+                  <span className="vcs-arrow unpushed" title="Unpushed commits">
+                    ↑
+                  </span>
+                )}
+              </button>
               {isMobile && (
                 <button
                   type="button"
@@ -1369,12 +1402,13 @@ function AppInner({ platform }: AppProps) {
         )}
 
         <main className="main-pane">
-          {mainMode === "review" && client && activeWorkspace && (
+          {reviewMounted && client && activeWorkspace && (
             <ReviewView
               client={client}
               workspace={activeWorkspace}
               activeSessionId={activeSessionId}
               compact={isCompact}
+              hidden={mainMode !== "review"}
               comments={reviewCommentsByWs[activeWorkspace.id] ?? []}
               onCommentsChange={(updater) =>
                 setReviewCommentsByWs((prev) => ({

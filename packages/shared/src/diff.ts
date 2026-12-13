@@ -3,16 +3,44 @@ import type { SideBySideCell, SideBySideHunk, SideBySideRow } from "./protocol";
 const EMPTY_CELL: SideBySideCell = { num: null, text: "", kind: "empty" };
 const HUNK_RE = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$/;
 
+export const MAX_DIFF_LINES = 1000;
+
+const BINARY_EXTENSIONS = new Set([
+  ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".bmp", ".tif", ".tiff", ".psd", ".tga", ".exr", ".hdr", ".dds",
+  ".mp3", ".wav", ".ogg", ".flac", ".mp4", ".mov", ".avi", ".webm", ".mkv",
+  ".uasset", ".umap", ".ubulk", ".uexp", ".upk", ".stl", ".fbx", ".glb", ".blend", ".step", ".stp", ".3mf",
+  ".zip", ".tar", ".gz", ".7z", ".rar", ".pdf", ".woff", ".woff2", ".ttf", ".otf", ".eot",
+  ".exe", ".dll", ".so", ".dylib", ".lib", ".a", ".pdb", ".bin", ".dat",
+  ".sqlite", ".sqlite3", ".db", ".wasm", ".apk", ".aab", ".jar", ".class", ".pyc",
+]);
+
+export function isLikelyBinaryPath(filePath: string): boolean {
+  const dot = filePath.lastIndexOf(".");
+  if (dot === -1) {
+    return false;
+  }
+  return BINARY_EXTENSIONS.has(filePath.slice(dot).toLowerCase());
+}
+
 export interface ParsedDiff {
   hunks: SideBySideHunk[];
   additions: number;
   deletions: number;
   isBinary: boolean;
+  isTooLarge?: boolean;
+  totalLines?: number;
 }
 
-export function parseUnifiedDiffToSideBySide(raw: string): ParsedDiff {
+export function parseUnifiedDiffToSideBySide(
+  raw: string,
+  maxLines = MAX_DIFF_LINES,
+): ParsedDiff {
   const normalized = raw.replace(/\r\n/g, "\n");
-  if (/^Binary files .+ differ$/m.test(normalized) || /^GIT binary patch$/m.test(normalized)) {
+  if (
+    normalized.includes("\0") ||
+    /^Binary files .+ differ$/m.test(normalized) ||
+    /^GIT binary patch$/m.test(normalized)
+  ) {
     return { hunks: [], additions: 0, deletions: 0, isBinary: true };
   }
 
@@ -82,10 +110,24 @@ export function parseUnifiedDiffToSideBySide(raw: string): ParsedDiff {
   }
 
   flushPending();
-  return { hunks, additions, deletions, isBinary: false };
+  const totalLines = hunks.reduce((sum, h) => sum + h.rows.length, 0);
+  if (totalLines > maxLines) {
+    return {
+      hunks: [],
+      additions,
+      deletions,
+      isBinary: false,
+      isTooLarge: true,
+      totalLines,
+    };
+  }
+  return { hunks, additions, deletions, isBinary: false, totalLines };
 }
 
-export function buildUntrackedSideBySide(content: string): ParsedDiff {
+export function buildUntrackedSideBySide(
+  content: string,
+  maxLines = MAX_DIFF_LINES,
+): ParsedDiff {
   if (content.includes("\0")) {
     return { hunks: [], additions: 0, deletions: 0, isBinary: true };
   }
@@ -93,6 +135,16 @@ export function buildUntrackedSideBySide(content: string): ParsedDiff {
   const rawLines = normalized.length === 0 ? [] : normalized.split("\n");
   if (rawLines.length > 0 && rawLines[rawLines.length - 1] === "") {
     rawLines.pop();
+  }
+  if (rawLines.length > maxLines) {
+    return {
+      hunks: [],
+      additions: rawLines.length,
+      deletions: 0,
+      isBinary: false,
+      isTooLarge: true,
+      totalLines: rawLines.length,
+    };
   }
   const rows: SideBySideRow[] = rawLines.map((text, idx) => ({
     left: EMPTY_CELL,
@@ -109,5 +161,5 @@ export function buildUntrackedSideBySide(content: string): ParsedDiff {
             rows,
           },
         ];
-  return { hunks, additions: rows.length, deletions: 0, isBinary: false };
+  return { hunks, additions: rows.length, deletions: 0, isBinary: false, totalLines: rows.length };
 }

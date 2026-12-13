@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import {
   buildUntrackedSideBySide,
+  isLikelyBinaryPath,
   parseUnifiedDiffToSideBySide,
   type GitFileDiff,
   type GitFileEntry,
@@ -779,6 +780,10 @@ export async function getGitFileDiff(
     deletions: 0,
     hunks: [],
   };
+
+  if (isLikelyBinaryPath(filePath)) {
+    return { ...base, isBinary: true };
+  }
 
   if (section === "working" || existsSync(path.join(absRepo, ".jj"))) {
     const filesets =

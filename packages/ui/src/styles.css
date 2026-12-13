@@ -1427,6 +1427,27 @@ button {
   background: rgba(0, 0, 0, 0.34);
 }
 
+.topbar-diff-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 11px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 7px;
+  background: rgba(0, 0, 0, 0.22);
+  color: rgba(241, 243, 245, 0.85);
+  font-size: 12px;
+  font-weight: 600;
+  -webkit-app-region: no-drag;
+}
+
+.topbar-diff-toggle.active {
+  background: rgba(255, 255, 255, 0.2);
+  border-color: rgba(12, 206, 97, 0.45);
+  color: var(--text-heading);
+}
+
 .mode-toggle {
   display: inline-flex;
   align-items: center;

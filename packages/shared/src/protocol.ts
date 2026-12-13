@@ -222,6 +222,8 @@ export interface GitFileDiff {
   filePath: string;
   absPath: string;
   isBinary: boolean;
+  isTooLarge?: boolean;
+  totalLines?: number;
   isUntracked: boolean;
   additions: number;
   deletions: number;
