@@ -18,6 +18,7 @@ import {
 } from "@lagrange/shared";
 import type { ServerWebSocket } from "bun";
 import {
+  ensureAntigravityProject,
   getAntigravityProjectFoldersForPath,
   readAntigravityProjectOrder,
 } from "./antigravity-index";
@@ -430,6 +431,9 @@ export function startDaemonServer(options: {
             const body = (await req.json()) as { path?: string; name?: string };
             if (!body.path) return json({ error: "path is required" }, 400);
             const workspace = store.upsertWorkspace(body.path, body.name);
+            if (!options.config.mock) {
+              ensureAntigravityProject(workspace.path, workspace.name);
+            }
             broadcast({ type: "workspace_updated", workspace });
             return json({ workspace }, 201);
           }
@@ -478,11 +482,15 @@ export function startDaemonServer(options: {
           const workspaceId = parts[1]!;
           if (req.method === "DELETE") {
             const ws = store.getWorkspace(workspaceId);
-            const deleted = store.deleteWorkspace(workspaceId);
-            if (!deleted) return json({ error: "Workspace not found" }, 404);
-            if (ws) {
-              invalidateRepoDiscoveryCache(resolveWorkspaceScanRoots(ws.path));
+            if (!ws) {
+              return json({ error: "Workspace not found" }, 404);
             }
+            // Close live handles and record deleted ACP IDs so deleted sessions don't re-sync
+            for (const s of store.listSessions(workspaceId)) {
+              sessions.deleteSession(s.id, true);
+            }
+            store.deleteWorkspace(workspaceId);
+            invalidateRepoDiscoveryCache(resolveWorkspaceScanRoots(ws.path));
             vcsStatusByWorkspace.delete(workspaceId);
             broadcast({ type: "workspace_deleted", workspaceId });
             return json({ ok: true });

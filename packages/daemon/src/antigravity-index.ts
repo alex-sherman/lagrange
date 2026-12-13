@@ -1,8 +1,9 @@
 import { Database } from "bun:sqlite";
-import { existsSync, readdirSync, statSync } from "node:fs";
+import crypto from "node:crypto";
+import { existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { getAntigravityTranscriptMtime } from "./antigravity-transcript";
 import {
   antigravityDataPath,
@@ -73,9 +74,11 @@ function parseFirstWorkspaceUri(raw: string): string | null {
   }
 }
 
-export function readAntigravityProjects(): Map<string, AntigravityProjectMeta> {
+export function readAntigravityProjects(
+  projDirOverride?: string,
+): Map<string, AntigravityProjectMeta> {
   const result = new Map<string, AntigravityProjectMeta>();
-  const projDir = geminiPath("config", "projects");
+  const projDir = projDirOverride ?? geminiPath("config", "projects");
   if (!existsSync(projDir)) return result;
 
   try {
@@ -137,6 +140,51 @@ export function findAntigravityProjectIdForPath(
   return null;
 }
 
+function toAntigravityFolderUri(dirPath: string): string {
+  const href = pathToFileURL(path.resolve(dirPath)).href;
+  return href.replace(/^file:\/\/\/([A-Za-z]):/, (_, drive: string) => `file:///${drive.toLowerCase()}%3A`);
+}
+
+export function ensureAntigravityProject(
+  workspacePath: string,
+  name?: string,
+  projDirOverride?: string,
+): string | null {
+  if (isHomeDir(workspacePath)) {
+    return "outside-of-project";
+  }
+  const resolved = path.resolve(workspacePath);
+  const existing = findAntigravityProjectIdForPath(
+    resolved,
+    readAntigravityProjects(projDirOverride),
+  );
+  if (existing) {
+    return existing;
+  }
+
+  const projDir = projDirOverride ?? geminiPath("config", "projects");
+  try {
+    mkdirSync(projDir, { recursive: true });
+    const id = crypto.randomUUID();
+    const projectFile = {
+      id,
+      name: name?.trim() || path.basename(resolved) || resolved,
+      projectResources: {
+        resources: [{ folderUri: toAntigravityFolderUri(resolved) }],
+      },
+      permissionGrants: {
+        v2Migrated: true,
+      },
+      settings: {},
+      isWorkspaceOnly: false,
+    };
+    writeFileSync(path.join(projDir, `${id}.json`), JSON.stringify(projectFile, null, 2), "utf8");
+    return id;
+  } catch {
+    return null;
+  }
+}
+
 export function getAntigravityProjectFoldersForPath(
   workspacePath: string,
   projects = readAntigravityProjects(),
@@ -182,7 +230,17 @@ export function getAntigravityIndexSignature(appDataDir: string): string {
       return "0:0";
     }
   };
-  return `${statPart(dbPath)}|${statPart(walPath)}`;
+  let projSig = "";
+  const projDir = geminiPath("config", "projects");
+  if (existsSync(projDir)) {
+    try {
+      const files = readdirSync(projDir).filter((f) => f.endsWith(".json")).sort();
+      projSig = files.map((f) => `${f}:${statPart(path.join(projDir, f))}`).join(",");
+    } catch {
+      projSig = "";
+    }
+  }
+  return `${statPart(dbPath)}|${statPart(walPath)}|${projSig}`;
 }
 
 function withSummaryDb<T>(appDataDir: string, fallback: T, fn: (db: Database) => T): T {
@@ -210,6 +268,28 @@ export function readHiddenAntigravityIds(appDataDir: string): Set<string> {
       )
       .all();
     return new Set(rows.map((r) => r.conversation_id));
+  });
+}
+
+/**
+ * Returns a map of all conversation_id -> project_id currently in Antigravity's DB,
+ * or null if the DB is unavailable or empty (so callers never prune on transient read errors).
+ */
+export function readAntigravityConversationProjects(appDataDir: string): Map<string, string> | null {
+  return withSummaryDb(appDataDir, null, (db) => {
+    const rows = db
+      .query<{ conversation_id: string; project_id: string }, []>(
+        "SELECT conversation_id, project_id FROM conversation_summaries",
+      )
+      .all();
+    if (rows.length === 0) {
+      return null;
+    }
+    const map = new Map<string, string>();
+    for (const r of rows) {
+      map.set(r.conversation_id, r.project_id ?? "");
+    }
+    return map;
   });
 }
 

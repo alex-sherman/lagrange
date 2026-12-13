@@ -25,8 +25,10 @@ import {
 } from "./antigravity-hub";
 import { logLine } from "./logger";
 import {
+  ensureAntigravityProject,
   findAntigravityProjectIdForPath,
   getAntigravityIndexSignature,
+  readAntigravityConversationProjects,
   readAntigravityProjects,
   readAntigravityTitle,
   readAntigravityUpdatedAt,
@@ -230,23 +232,41 @@ export class SessionManager {
   syncFromAntigravityIndex(limit = 200): SessionSummary[] {
     if (this.config.mock) return [];
     this.lastIndexSig = getAntigravityIndexSignature(this.config.appDataDir);
+    const projects = readAntigravityProjects();
     const hiddenIds = readHiddenAntigravityIds(this.config.appDataDir);
-    if (hiddenIds.size > 0) {
-      const now = Date.now();
-      for (const existing of this.store.listSessions()) {
-        if (!existing.acpSessionId || !hiddenIds.has(existing.acpSessionId)) {
-          continue;
+    const existingConvProjects = readAntigravityConversationProjects(this.config.appDataDir);
+
+    const now = Date.now();
+    for (const existing of this.store.listSessions()) {
+      const acpId = existing.acpSessionId;
+      if (!acpId) {
+        continue;
+      }
+      const live = this.live.get(existing.id);
+      // Never prune an in-flight or brand-new session that Antigravity may not have indexed yet
+      if (live?.running || live?.spawning || now - existing.createdAt < 60_000) {
+        continue;
+      }
+      let shouldPrune = hiddenIds.has(acpId);
+      if (!shouldPrune && existingConvProjects !== null) {
+        if (!existingConvProjects.has(acpId)) {
+          shouldPrune = true;
+        } else {
+          const projectId = existingConvProjects.get(acpId) ?? "";
+          const proj = projectId ? projects.get(projectId) : undefined;
+          if (
+            proj?.archived ||
+            (projects.size > 0 && projectId && projectId !== "outside-of-project" && !proj)
+          ) {
+            shouldPrune = true;
+          }
         }
-        const live = this.live.get(existing.id);
-        // Never prune an in-flight or brand-new session whose step_count is still 0 in Antigravity
-        if (live?.running || live?.spawning || now - existing.createdAt < 60_000) {
-          continue;
-        }
+      }
+      if (shouldPrune) {
         this.deleteSession(existing.id, false);
       }
     }
 
-    const projects = readAntigravityProjects();
     const recent = readRecentAntigravityConversations(this.config.appDataDir, limit, projects);
     const activeProjectPaths = new Set(
       [...projects.values()]
@@ -727,7 +747,10 @@ export class SessionManager {
         !this.config.mock && existing && !existing.acpSessionId && !live.handle,
       );
       const projectId =
-        isNewConversation && workspace ? findAntigravityProjectIdForPath(workspace.path) : null;
+        isNewConversation && workspace
+          ? findAntigravityProjectIdForPath(workspace.path) ??
+            ensureAntigravityProject(workspace.path, workspace.name)
+          : null;
       const resolvedProjectId =
         projectId && projectId !== "outside-of-project" ? projectId : undefined;
 

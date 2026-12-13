@@ -17,15 +17,26 @@ interface SidebarProps {
   onArchiveSession: (session: SessionSummary) => Promise<void>;
   onOpenSessionFolder: (session: SessionSummary, workspace: Workspace) => void;
   onDeleteSession: (session: SessionSummary) => Promise<void>;
+  onOpenWorkspaceFolder?: (workspace: Workspace) => void;
+  onDeleteWorkspace: (workspace: Workspace) => Promise<void>;
 }
 
-interface ContextMenuState {
-  session: SessionSummary;
-  workspace: Workspace;
-  x: number;
-  y: number;
-  confirmDelete: boolean;
-}
+type ContextMenuState =
+  | {
+      kind: "session";
+      session: SessionSummary;
+      workspace: Workspace;
+      x: number;
+      y: number;
+      confirmDelete: boolean;
+    }
+  | {
+      kind: "workspace";
+      workspace: Workspace;
+      x: number;
+      y: number;
+      confirmDelete: boolean;
+    };
 
 export function Sidebar({
   workspaces,
@@ -40,6 +51,8 @@ export function Sidebar({
   onArchiveSession,
   onOpenSessionFolder,
   onDeleteSession,
+  onOpenWorkspaceFolder,
+  onDeleteWorkspace,
 }: SidebarProps) {
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [dragOverId, setDragOverId] = useState<string | null>(null);
@@ -116,14 +129,26 @@ export function Sidebar({
     onReorderWorkspaces(ids);
   };
 
-  const openContextMenu = (e: React.MouseEvent, session: SessionSummary, workspace: Workspace) => {
+  const openSessionMenu = (e: React.MouseEvent, session: SessionSummary, workspace: Workspace) => {
     e.preventDefault();
     e.stopPropagation();
     const menuWidth = 196;
     const menuHeight = 168;
     const x = Math.min(e.clientX, Math.max(8, window.innerWidth - menuWidth - 8));
     const y = Math.min(e.clientY, Math.max(8, window.innerHeight - menuHeight - 8));
-    setMenu({ session, workspace, x, y, confirmDelete: false });
+    setMenu({ kind: "session", session, workspace, x, y, confirmDelete: false });
+  };
+
+  const openWorkspaceMenu = (workspace: Workspace, anchorX: number, anchorY: number) => {
+    const menuWidth = 196;
+    const menuHeight = 104;
+    const x = Math.max(8, Math.min(anchorX, window.innerWidth - menuWidth - 8));
+    const y = Math.max(8, Math.min(anchorY, window.innerHeight - menuHeight - 8));
+    setMenu((prev) =>
+      prev?.kind === "workspace" && prev.workspace.id === workspace.id
+        ? null
+        : { kind: "workspace", workspace, x, y, confirmDelete: false },
+    );
   };
 
   return (
@@ -175,7 +200,14 @@ export function Sidebar({
                 setDragOverId(null);
               }}
             >
-              <div className="workspace-card-head">
+              <div
+                className="workspace-card-head"
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  openWorkspaceMenu(ws, e.clientX, e.clientY);
+                }}
+              >
                 <div style={{ minWidth: 0 }}>
                   <div className="workspace-name" title={ws.path}>
                     {ws.name}
@@ -186,6 +218,19 @@ export function Sidebar({
                 </div>
                 <div className="workspace-head-actions">
                   <VcsIndicators status={vcsStatusByWs[ws.id]} />
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    title="Project actions"
+                    aria-label="Project actions"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      openWorkspaceMenu(ws, rect.right - 184, rect.bottom + 4);
+                    }}
+                  >
+                    ⋯
+                  </button>
                   <button
                     type="button"
                     className="icon-btn"
@@ -236,7 +281,7 @@ export function Sidebar({
                       session={s}
                       active={s.id === activeSessionId}
                       onClick={() => onSelectSession(s)}
-                      onContextMenu={(e) => openContextMenu(e, s, ws)}
+                      onContextMenu={(e) => openSessionMenu(e, s, ws)}
                     />
                   );
                 })}
@@ -253,56 +298,94 @@ export function Sidebar({
           style={{ left: menu.x, top: menu.y }}
           onContextMenu={(e) => e.preventDefault()}
         >
-          <button
-            type="button"
-            className="context-menu-item"
-            onClick={() => {
-              const target = menu.session;
-              setMenu(null);
-              setRenameText(target.title);
-              setRenamingId(target.id);
-            }}
-          >
-            Rename
-          </button>
-          <button
-            type="button"
-            className="context-menu-item"
-            onClick={() => {
-              const target = menu.session;
-              setMenu(null);
-              void onArchiveSession(target);
-            }}
-          >
-            {menu.session.archived ? "Unarchive" : "Archive"}
-          </button>
-          <button
-            type="button"
-            className="context-menu-item"
-            onClick={() => {
-              const { session: target, workspace: ws } = menu;
-              setMenu(null);
-              onOpenSessionFolder(target, ws);
-            }}
-          >
-            Open Project Folder
-          </button>
-          <div className="context-menu-sep" />
-          <button
-            type="button"
-            className={`context-menu-item danger${menu.confirmDelete ? " confirm" : ""}`}
-            onClick={() => {
-              if (!menu.confirmDelete) {
-                setMenu((prev) => (prev ? { ...prev, confirmDelete: true } : null));
-                return;
-              }
-              const target = menu.session;
-              setMenu(null);
-              void onDeleteSession(target);
-            }}
-          >
-            {menu.confirmDelete ? "Confirm Delete" : "Delete"}
-          </button>
+          {menu.kind === "session" ? (
+            <>
+              <button
+                type="button"
+                className="context-menu-item"
+                onClick={() => {
+                  const target = menu.session;
+                  setMenu(null);
+                  setRenameText(target.title);
+                  setRenamingId(target.id);
+                }}
+              >
+                Rename
+              </button>
+              <button
+                type="button"
+                className="context-menu-item"
+                onClick={() => {
+                  const target = menu.session;
+                  setMenu(null);
+                  void onArchiveSession(target);
+                }}
+              >
+                {menu.session.archived ? "Unarchive" : "Archive"}
+              </button>
+              <button
+                type="button"
+                className="context-menu-item"
+                onClick={() => {
+                  const { session: target, workspace: ws } = menu;
+                  setMenu(null);
+                  onOpenSessionFolder(target, ws);
+                }}
+              >
+                Open Project Folder
+              </button>
+              <div className="context-menu-sep" />
+              <button
+                type="button"
+                className={`context-menu-item danger${menu.confirmDelete ? " confirm" : ""}`}
+                onClick={() => {
+                  if (!menu.confirmDelete) {
+                    setMenu((prev) => (prev ? { ...prev, confirmDelete: true } : null));
+                    return;
+                  }
+                  const target = menu.session;
+                  setMenu(null);
+                  void onDeleteSession(target);
+                }}
+              >
+                {menu.confirmDelete ? "Confirm Delete" : "Delete"}
+              </button>
+            </>
+          ) : (
+            <>
+              {onOpenWorkspaceFolder && (
+                <>
+                  <button
+                    type="button"
+                    className="context-menu-item"
+                    onClick={() => {
+                      const ws = menu.workspace;
+                      setMenu(null);
+                      onOpenWorkspaceFolder(ws);
+                    }}
+                  >
+                    Open in File Explorer
+                  </button>
+                  <div className="context-menu-sep" />
+                </>
+              )}
+              <button
+                type="button"
+                className={`context-menu-item danger${menu.confirmDelete ? " confirm" : ""}`}
+                onClick={() => {
+                  if (!menu.confirmDelete) {
+                    setMenu((prev) => (prev ? { ...prev, confirmDelete: true } : null));
+                    return;
+                  }
+                  const ws = menu.workspace;
+                  setMenu(null);
+                  void onDeleteWorkspace(ws);
+                }}
+              >
+                {menu.confirmDelete ? "Confirm Delete" : "Delete Project"}
+              </button>
+            </>
+          )}
         </div>
       )}
     </aside>

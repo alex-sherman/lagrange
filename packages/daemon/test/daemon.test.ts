@@ -4,6 +4,7 @@ import path from "node:path";
 import type { SessionEvent, WsServerMessage } from "@lagrange/shared";
 import { loadConfig } from "../src/config";
 import { startDaemonServer, type RunningDaemon } from "../src/server";
+import { Store } from "../src/store";
 
 const tmpRoot = path.resolve(import.meta.dir, "../../../.test-tmp/daemon-suite");
 
@@ -249,5 +250,22 @@ describe("daemon HTTP + WebSocket + mock ACP", () => {
     await api(`/sessions/${session.id}`, { method: "DELETE" });
     const { sessions } = await api<{ sessions: Array<{ id: string }> }>("/sessions");
     expect(sessions.some((s) => s.id === session.id)).toBe(false);
+  });
+
+  test("importSession preserves an existing worktree cwd instead of overwriting with main repo path", () => {
+    const store = new Store(path.join(tmpRoot, "worktree-cwd-test.sqlite"));
+    try {
+      const mainPath = path.join(tmpRoot, "repo-main");
+      const wtPath = path.join(tmpRoot, "repo-wt");
+      const ws = store.upsertWorkspace(mainPath, "repo-main");
+      const created = store.createSession(ws.id, "Worktree Task", wtPath);
+      store.updateSession(created.id, { acpSessionId: "acp-wt-1" });
+
+      const synced = store.importSession(ws.id, "acp-wt-1", "Worktree Task", Date.now(), false, mainPath);
+      expect(synced.id).toBe(created.id);
+      expect(synced.cwd).toBe(path.resolve(wtPath));
+    } finally {
+      store.close();
+    }
   });
 });

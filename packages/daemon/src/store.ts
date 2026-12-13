@@ -272,7 +272,9 @@ export class Store {
             ? title
             : existing.title;
       const nextUpdatedAt = updatedAt && Number.isFinite(updatedAt) ? updatedAt : existing.updatedAt;
-      const resolvedCwd = nextCwd ?? existing.cwd;
+      // Preserve an existing session cwd (e.g. a worktree path) so Antigravity's main-project
+      // workspace_uris never clobbers a worktree session back to the primary repo root.
+      const resolvedCwd = existing.cwd ?? nextCwd;
       const nextArchived = existing.archived || archived;
       if (
         existing.workspaceId !== workspaceId ||

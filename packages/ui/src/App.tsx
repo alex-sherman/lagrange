@@ -370,7 +370,18 @@ function AppInner({ platform }: AppProps) {
             });
           } else if (msg.type === "workspace_deleted") {
             setWorkspaces((prev) => prev.filter((w) => w.id !== msg.workspaceId));
-            setSessions((prev) => prev.filter((s) => s.workspaceId !== msg.workspaceId));
+            setDraftWorkspaceId((cur) => (cur === msg.workspaceId ? null : cur));
+            setSessions((prev) => {
+              const remaining = prev.filter((s) => s.workspaceId !== msg.workspaceId);
+              setActiveSessionId((cur) => {
+                if (!cur || remaining.some((s) => s.id === cur)) {
+                  return cur;
+                }
+                const next = remaining.find((s) => !s.archived) ?? null;
+                return next?.id ?? null;
+              });
+              return remaining;
+            });
           } else if (msg.type === "workspaces_reordered") {
             setWorkspaces((prev) => sortWorkspacesByIds(prev, msg.workspaceIds));
           } else if (msg.type === "workspace_vcs_updated") {
@@ -762,6 +773,31 @@ function AppInner({ platform }: AppProps) {
       await client.deleteSession(session.id);
     },
     [client, activeSessionId, pickNextActiveSession, isCompact],
+  );
+
+  const handleOpenWorkspaceFolder = useCallback(
+    (workspace: Workspace) => {
+      void platform.openFolder?.(workspace.path);
+    },
+    [platform],
+  );
+
+  const handleDeleteWorkspace = useCallback(
+    async (workspace: Workspace) => {
+      if (!client) return;
+      if (activeSession?.workspaceId === workspace.id) {
+        const next =
+          sessions.find((s) => s.workspaceId !== workspace.id && !s.archived) ?? null;
+        setActiveSessionId(next?.id ?? null);
+        setMainMode("chat");
+        setArtifactsOpen(false);
+      }
+      if (draftWorkspaceId === workspace.id) {
+        setDraftWorkspaceId(null);
+      }
+      await client.deleteWorkspace(workspace.id);
+    },
+    [client, activeSession, sessions, draftWorkspaceId],
   );
 
   const handleReorderWorkspaces = useCallback(
@@ -1223,6 +1259,8 @@ function AppInner({ platform }: AppProps) {
       onArchiveSession={handleArchiveSession}
       onOpenSessionFolder={handleOpenSessionFolder}
       onDeleteSession={handleDeleteSession}
+      onOpenWorkspaceFolder={platform.openFolder ? handleOpenWorkspaceFolder : undefined}
+      onDeleteWorkspace={handleDeleteWorkspace}
     />
   );
 

@@ -213,6 +213,10 @@ export class LagrangeClient {
     return res.workspace;
   }
 
+  async deleteWorkspace(workspaceId: string): Promise<void> {
+    await this.request(`/workspaces/${workspaceId}`, { method: "DELETE" });
+  }
+
   async reorderWorkspaces(workspaceIds: string[]): Promise<Workspace[]> {
     const res = await this.request<{ workspaces: Workspace[] }>("/workspaces/order", {
       method: "POST",
