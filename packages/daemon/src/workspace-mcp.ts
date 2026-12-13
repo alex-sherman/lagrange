@@ -1,7 +1,7 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import os from "node:os";
+import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
 import type { AcpMcpServerConfig } from "./acp-client";
+import { geminiPath, readJsonFile } from "./utils";
 
 interface RawMcpServerEntry {
   command?: unknown;
@@ -16,23 +16,15 @@ interface RawMcpConfigFile {
 
 function readDisabledPlugins(): Set<string> {
   const disabled = new Set<string>();
-  const configPath = path.join(os.homedir(), ".gemini", "config", "config.json");
-  if (!existsSync(configPath)) {
-    return disabled;
-  }
-  try {
-    const parsed = JSON.parse(readFileSync(configPath, "utf8")) as {
-      plugins?: Record<string, { enabled?: boolean }>;
-    };
-    if (parsed.plugins && typeof parsed.plugins === "object") {
-      for (const [name, cfg] of Object.entries(parsed.plugins)) {
-        if (cfg && cfg.enabled === false) {
-          disabled.add(name);
-        }
+  const parsed = readJsonFile<{ plugins?: Record<string, { enabled?: boolean }> }>(
+    geminiPath("config", "config.json"),
+  );
+  if (parsed?.plugins && typeof parsed.plugins === "object") {
+    for (const [name, cfg] of Object.entries(parsed.plugins)) {
+      if (cfg && cfg.enabled === false) {
+        disabled.add(name);
       }
     }
-  } catch {
-    // Ignore unreadable global config
   }
   return disabled;
 }
@@ -41,40 +33,33 @@ function parseMcpConfigFile(
   filePath: string,
   extraEnv?: Record<string, string>,
 ): AcpMcpServerConfig[] {
-  if (!existsSync(filePath)) {
+  const parsed = readJsonFile<RawMcpConfigFile>(filePath);
+  if (!parsed?.mcpServers || typeof parsed.mcpServers !== "object") {
     return [];
   }
-  try {
-    const parsed = JSON.parse(readFileSync(filePath, "utf8")) as RawMcpConfigFile;
-    if (!parsed.mcpServers || typeof parsed.mcpServers !== "object") {
-      return [];
+  const out: AcpMcpServerConfig[] = [];
+  for (const [name, raw] of Object.entries(parsed.mcpServers)) {
+    if (!raw || typeof raw !== "object" || raw.disabled === true) {
+      continue;
     }
-    const out: AcpMcpServerConfig[] = [];
-    for (const [name, raw] of Object.entries(parsed.mcpServers)) {
-      if (!raw || typeof raw !== "object" || raw.disabled === true) {
-        continue;
-      }
-      if (typeof raw.command !== "string" || !raw.command.trim()) {
-        continue;
-      }
-      const args = Array.isArray(raw.args)
-        ? raw.args.filter((a): a is string => typeof a === "string")
-        : [];
-      const envMap: Record<string, string> = { ...(extraEnv ?? {}) };
-      if (raw.env && typeof raw.env === "object" && !Array.isArray(raw.env)) {
-        for (const [k, v] of Object.entries(raw.env as Record<string, unknown>)) {
-          if (typeof v === "string") {
-            envMap[k] = v;
-          }
+    if (typeof raw.command !== "string" || !raw.command.trim()) {
+      continue;
+    }
+    const args = Array.isArray(raw.args)
+      ? raw.args.filter((a): a is string => typeof a === "string")
+      : [];
+    const envMap: Record<string, string> = { ...(extraEnv ?? {}) };
+    if (raw.env && typeof raw.env === "object" && !Array.isArray(raw.env)) {
+      for (const [k, v] of Object.entries(raw.env as Record<string, unknown>)) {
+        if (typeof v === "string") {
+          envMap[k] = v;
         }
       }
-      const env = Object.entries(envMap).map(([k, v]) => ({ name: k, value: v }));
-      out.push({ name, command: raw.command, args, env });
     }
-    return out;
-  } catch {
-    return [];
+    const env = Object.entries(envMap).map(([k, v]) => ({ name: k, value: v }));
+    out.push({ name, command: raw.command, args, env });
   }
+  return out;
 }
 
 export function loadWorkspaceMcpServers(
@@ -129,18 +114,9 @@ export function loadWorkspaceMcpServers(
           continue;
         }
         const pluginDir = path.join(pluginsDir, entry.name);
-        const manifestPath = path.join(pluginDir, "plugin.json");
-        if (existsSync(manifestPath)) {
-          try {
-            const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as {
-              disabled?: boolean;
-            };
-            if (manifest.disabled === true) {
-              continue;
-            }
-          } catch {
-            // Ignore malformed manifest
-          }
+        const manifest = readJsonFile<{ disabled?: boolean }>(path.join(pluginDir, "plugin.json"));
+        if (manifest?.disabled === true) {
+          continue;
         }
         pushUnique(
           parseMcpConfigFile(path.join(pluginDir, "mcp_config.json"), {

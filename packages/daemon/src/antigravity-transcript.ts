@@ -1,20 +1,18 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { extractQuestionsFromInput, type SessionEventPayload } from "@lagrange/shared";
+import { antigravityDataPath } from "./utils";
 
 const USER_REQUEST_RE = /<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/;
 
-export function getAntigravityTranscriptPath(
+function getAntigravityTranscriptPath(
   appDataDir: string,
   conversationId: string,
 ): string | null {
   if (!conversationId) {
     return null;
   }
-  const logsDir = path.join(
-    os.homedir(),
-    ".gemini",
+  const logsDir = antigravityDataPath(
     appDataDir,
     "brain",
     conversationId,

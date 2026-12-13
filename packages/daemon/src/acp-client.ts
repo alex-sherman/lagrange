@@ -1,6 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { logLine } from "./logger";
 import {
+  errorMessage,
   extractQuestionsFromInput,
   type AcpListedSession,
   type ConfigOption,
@@ -10,6 +10,8 @@ import {
   type SessionEventPayload,
   type ToolCallLocation,
 } from "@lagrange/shared";
+import { logLine } from "./logger";
+import { attachLineReader } from "./proc";
 
 interface JsonRpcRequest {
   jsonrpc: "2.0";
@@ -218,14 +220,12 @@ export class AcpClient implements AcpSessionHandle {
       };
       const primaryMethod = options.loadHistory ? "session/load" : "session/resume";
       sessionRes = (await client.request(primaryMethod, params).catch((err) => {
-        const msg = err instanceof Error ? err.message : String(err);
-        logLine("WARN", `ACP ${primaryMethod} failed for ${options.resumeAcpSessionId}: ${msg}`);
+        logLine("WARN", `ACP ${primaryMethod} failed for ${options.resumeAcpSessionId}: ${errorMessage(err)}`);
         return undefined;
       })) as Record<string, unknown> | undefined;
       if (!sessionRes && primaryMethod === "session/resume") {
         sessionRes = (await client.request("session/load", params).catch((err) => {
-          const msg = err instanceof Error ? err.message : String(err);
-          logLine("WARN", `ACP session/load fallback failed for ${options.resumeAcpSessionId}: ${msg}`);
+          logLine("WARN", `ACP session/load fallback failed for ${options.resumeAcpSessionId}: ${errorMessage(err)}`);
           return undefined;
         })) as Record<string, unknown> | undefined;
       }
@@ -307,22 +307,11 @@ export class AcpClient implements AcpSessionHandle {
   }
 
   private attachStreams(): void {
-    let buf = "";
-    this.proc.stdout.setEncoding("utf8");
-    this.proc.stdout.on("data", (chunk: string) => {
-      buf += chunk;
-      let nl: number;
-      while ((nl = buf.indexOf("\n")) !== -1) {
-        const line = buf.slice(0, nl).trim();
-        buf = buf.slice(nl + 1);
-        if (!line) continue;
-        let msg: JsonRpcRequest;
-        try {
-          msg = JSON.parse(line) as JsonRpcRequest;
-        } catch {
-          continue;
-        }
-        this.handleMessage(msg);
+    attachLineReader(this.proc.stdout, (line) => {
+      try {
+        this.handleMessage(JSON.parse(line) as JsonRpcRequest);
+      } catch {
+        // Ignore non-JSON lines
       }
     });
 

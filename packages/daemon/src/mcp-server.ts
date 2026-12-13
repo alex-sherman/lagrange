@@ -1,5 +1,21 @@
-import type { SessionEvent, SessionSummary, Workspace } from "@lagrange/shared";
+import {
+  errorMessage,
+  toLoopbackHost,
+  type SessionEvent,
+  type SessionSummary,
+  type Workspace,
+} from "@lagrange/shared";
 import { getDataDir, readDaemonInfo } from "./config";
+import { attachLineReader } from "./proc";
+
+function optStr(val: unknown): string {
+  return typeof val === "string" ? val.trim() : "";
+}
+
+function clampInt(val: unknown, fallback: number, min: number, max: number): number {
+  const n = typeof val === "number" && Number.isFinite(val) ? val : fallback;
+  return Math.max(min, Math.min(max, Math.floor(n)));
+}
 
 export interface McpServerConfig {
   daemonUrl: string;
@@ -283,27 +299,31 @@ export function createLagrangeMcpHandler(config: McpServerConfig) {
     return new Map(workspaces.map((w) => [w.id, w]));
   };
 
+  const fetchSession = async (sessionId: string): Promise<SessionSummary> => {
+    const { session } = await api<{ session: SessionSummary }>(
+      "GET",
+      `/sessions/${encodeURIComponent(sessionId)}`,
+    );
+    return session;
+  };
+
   const callTool = async (name: string, args: Record<string, unknown>) => {
     if (name === "get_current_session") {
       if (!config.currentSessionId) {
         return errorResult("No current Lagrange session ID is configured for this MCP server.");
       }
-      const [{ session }, workspaces] = await Promise.all([
-        api<{ session: SessionSummary }>(
-          "GET",
-          `/sessions/${encodeURIComponent(config.currentSessionId)}`,
-        ),
+      const [session, workspaces] = await Promise.all([
+        fetchSession(config.currentSessionId),
         fetchWorkspacesMap(),
       ]);
       return okResult(formatSession(session, workspaces, config.currentSessionId));
     }
 
     if (name === "list_sessions") {
-      const workspaceId = typeof args.workspaceId === "string" ? args.workspaceId.trim() : "";
-      const query = typeof args.query === "string" ? args.query.trim().toLowerCase() : "";
+      const workspaceId = optStr(args.workspaceId);
+      const query = optStr(args.query).toLowerCase();
       const includeArchived = Boolean(args.includeArchived);
-      const rawLimit = typeof args.limit === "number" && Number.isFinite(args.limit) ? args.limit : 30;
-      const limit = Math.max(1, Math.min(100, Math.floor(rawLimit)));
+      const limit = clampInt(args.limit, 30, 1, 100);
 
       const endpoint = workspaceId
         ? `/sessions?workspaceId=${encodeURIComponent(workspaceId)}`
@@ -329,19 +349,15 @@ export function createLagrangeMcpHandler(config: McpServerConfig) {
     }
 
     if (name === "read_session_messages") {
-      const targetId =
-        typeof args.sessionId === "string" && args.sessionId.trim()
-          ? args.sessionId.trim()
-          : config.currentSessionId;
+      const targetId = optStr(args.sessionId) || config.currentSessionId;
       if (!targetId) {
         return errorResult("sessionId is required.");
       }
-      const rawLimit = typeof args.limit === "number" && Number.isFinite(args.limit) ? args.limit : 20;
-      const limit = Math.max(1, Math.min(100, Math.floor(rawLimit)));
+      const limit = clampInt(args.limit, 20, 1, 100);
       const includeToolCalls = Boolean(args.includeToolCalls);
 
-      const [{ session }, { events }] = await Promise.all([
-        api<{ session: SessionSummary }>("GET", `/sessions/${encodeURIComponent(targetId)}`),
+      const [session, { events }] = await Promise.all([
+        fetchSession(targetId),
         api<{ events: SessionEvent[] }>(
           "GET",
           `/sessions/${encodeURIComponent(targetId)}/events?limit=200`,
@@ -365,8 +381,8 @@ export function createLagrangeMcpHandler(config: McpServerConfig) {
     }
 
     if (name === "send_message") {
-      const sessionId = typeof args.sessionId === "string" ? args.sessionId.trim() : "";
-      const message = typeof args.message === "string" ? args.message.trim() : "";
+      const sessionId = optStr(args.sessionId);
+      const message = optStr(args.message);
       if (!sessionId || !message) {
         return errorResult("Both sessionId and message are required.");
       }
@@ -376,10 +392,7 @@ export function createLagrangeMcpHandler(config: McpServerConfig) {
       if (includeSenderHeader && config.currentSessionId) {
         let senderLabel = config.currentSessionId;
         try {
-          const { session: sender } = await api<{ session: SessionSummary }>(
-            "GET",
-            `/sessions/${encodeURIComponent(config.currentSessionId)}`,
-          );
+          const sender = await fetchSession(config.currentSessionId);
           senderLabel = `"${sender.title}" (${sender.id})`;
         } catch {
           // Fall back to session ID only
@@ -403,29 +416,22 @@ export function createLagrangeMcpHandler(config: McpServerConfig) {
     }
 
     if (name === "create_session") {
-      let workspaceId =
-        typeof args.workspaceId === "string" && args.workspaceId.trim()
-          ? args.workspaceId.trim()
-          : undefined;
+      let workspaceId = optStr(args.workspaceId) || undefined;
       if (!workspaceId && config.currentSessionId) {
         try {
-          const { session: current } = await api<{ session: SessionSummary }>(
-            "GET",
-            `/sessions/${encodeURIComponent(config.currentSessionId)}`,
-          );
-          workspaceId = current.workspaceId;
+          workspaceId = (await fetchSession(config.currentSessionId)).workspaceId;
         } catch {
           // Fall back to daemon default (General)
         }
       }
 
-      const title = typeof args.title === "string" && args.title.trim() ? args.title.trim() : undefined;
+      const title = optStr(args.title) || undefined;
       const { session: created } = await api<{ session: SessionSummary }>("POST", "/sessions", {
         workspaceId: workspaceId ?? null,
         title,
       });
 
-      const initialMessage = typeof args.message === "string" ? args.message.trim() : "";
+      const initialMessage = optStr(args.message);
       let finalSession = created;
       if (initialMessage) {
         const res = await api<{ session: SessionSummary }>(
@@ -441,11 +447,8 @@ export function createLagrangeMcpHandler(config: McpServerConfig) {
     }
 
     if (name === "rename_session") {
-      const targetId =
-        typeof args.sessionId === "string" && args.sessionId.trim()
-          ? args.sessionId.trim()
-          : config.currentSessionId;
-      const title = typeof args.title === "string" ? args.title.trim() : "";
+      const targetId = optStr(args.sessionId) || config.currentSessionId;
+      const title = optStr(args.title);
       if (!targetId || !title) {
         return errorResult("sessionId (or current session) and non-empty title are required.");
       }
@@ -514,8 +517,7 @@ export function createLagrangeMcpHandler(config: McpServerConfig) {
         const result = await callTool(toolName, toolArgs);
         return { jsonrpc: "2.0", id, result };
       } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        return { jsonrpc: "2.0", id, result: errorResult(message) };
+        return { jsonrpc: "2.0", id, result: errorResult(errorMessage(err)) };
       }
     }
 
@@ -538,7 +540,7 @@ function resolveStdioConfig(): McpServerConfig {
   if (!daemonUrl || !token) {
     const info = readDaemonInfo(getDataDir());
     if (info) {
-      const host = info.host === "0.0.0.0" || info.host === "::" ? "127.0.0.1" : info.host;
+      const host = toLoopbackHost(info.host);
       if (!daemonUrl) {
         daemonUrl = `http://${host}:${info.port}`;
       }
@@ -553,30 +555,18 @@ function resolveStdioConfig(): McpServerConfig {
 
 function runStdioServer(): void {
   const handle = createLagrangeMcpHandler(resolveStdioConfig());
-  let buffer = "";
-
-  process.stdin.setEncoding("utf8");
-  process.stdin.on("data", (chunk: string) => {
-    buffer += chunk;
-    let newlineIndex: number;
-    while ((newlineIndex = buffer.indexOf("\n")) !== -1) {
-      const line = buffer.slice(0, newlineIndex).trim();
-      buffer = buffer.slice(newlineIndex + 1);
-      if (!line) {
-        continue;
-      }
-      let msg: JsonRpcRequest;
-      try {
-        msg = JSON.parse(line) as JsonRpcRequest;
-      } catch {
-        continue;
-      }
-      void handle(msg).then((res) => {
-        if (res) {
-          process.stdout.write(`${JSON.stringify(res)}\n`);
-        }
-      });
+  attachLineReader(process.stdin, (line) => {
+    let msg: JsonRpcRequest;
+    try {
+      msg = JSON.parse(line) as JsonRpcRequest;
+    } catch {
+      return;
     }
+    void handle(msg).then((res) => {
+      if (res) {
+        process.stdout.write(`${JSON.stringify(res)}\n`);
+      }
+    });
   });
 }
 

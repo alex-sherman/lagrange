@@ -1,5 +1,5 @@
-import { spawn } from "node:child_process";
 import os from "node:os";
+import { cleanAgyConversation, runProcess } from "./proc";
 
 const TITLE_MODEL = "gemini-4-hydrogen-low";
 const DEFAULT_TIMEOUT_MS = 18_000;
@@ -46,22 +46,6 @@ export function sanitizeGeneratedTitle(raw: string): string | null {
   return cleaned.length > 60 ? `${cleaned.slice(0, 57).trim()}...` : cleaned;
 }
 
-function cleanupHelperConversation(agyPath: string, conversationId: string): void {
-  if (!conversationId) {
-    return;
-  }
-  try {
-    const proc = spawn(agyPath, ["conversations", "clean", "--yes", conversationId], {
-      cwd: os.homedir(),
-      stdio: "ignore",
-      windowsHide: true,
-    });
-    proc.unref();
-  } catch {
-    // Ignore cleanup errors
-  }
-}
-
 export async function generateTitleForPrompt(options: {
   agyPath: string;
   promptText: string;
@@ -94,79 +78,48 @@ export async function generateTitleForPrompt(options: {
     snippet,
   ].join("\n");
 
-  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const res = await runProcess(
+    options.agyPath,
+    [
+      "--model",
+      TITLE_MODEL,
+      "--output-format",
+      "json",
+      "--disable-slash-commands",
+      "--print-timeout",
+      "15s",
+    ],
+    {
+      cwd: os.homedir(),
+      stdin: metaPrompt,
+      timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+      label: "agy-title",
+    },
+  );
+  if (res.timedOut) {
+    return null;
+  }
 
-  return new Promise((resolve) => {
-    const proc = spawn(
-      options.agyPath,
-      [
-        "--model",
-        TITLE_MODEL,
-        "--output-format",
-        "json",
-        "--disable-slash-commands",
-        "--print-timeout",
-        "15s",
-      ],
-      {
-        cwd: os.homedir(),
-        stdio: ["pipe", "pipe", "pipe"],
-        windowsHide: true,
-      },
-    );
-
-    const outChunks: Buffer[] = [];
-    let settled = false;
-    const finish = (result: GeneratedTitle | null) => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      clearTimeout(timer);
-      resolve(result);
-    };
-
-    const timer = setTimeout(() => {
-      try {
-        proc.kill();
-      } catch {
-        // Ignore kill error
-      }
-      finish(null);
-    }, timeoutMs);
-
-    proc.stdout.on("data", (d: Buffer) => outChunks.push(d));
-    proc.on("error", () => finish(null));
-    proc.on("close", (code) => {
-      const rawOut = Buffer.concat(outChunks).toString("utf8").trim();
-      let responseText = rawOut;
-      let convId = "";
-      try {
-        const parsed = JSON.parse(rawOut) as { conversation_id?: string; response?: string };
-        if (typeof parsed.conversation_id === "string") {
-          convId = parsed.conversation_id;
-        }
-        if (typeof parsed.response === "string") {
-          responseText = parsed.response;
-        }
-      } catch {
-        // Fall back to raw text if non-JSON
-      }
-      if (convId) {
-        cleanupHelperConversation(options.agyPath, convId);
-      }
-      if (code !== 0) {
-        finish(null);
-        return;
-      }
-      const title = sanitizeGeneratedTitle(responseText);
-      finish(title ? { title, slug: toWorktreeSlug(title) } : null);
-    });
-
-    try {
-      proc.stdin.end(metaPrompt);
-    } catch {
-      finish(null);
+  const rawOut = res.stdout.trim();
+  let responseText = rawOut;
+  let convId = "";
+  try {
+    const parsed = JSON.parse(rawOut) as { conversation_id?: string; response?: string };
+    if (typeof parsed.conversation_id === "string") {
+      convId = parsed.conversation_id;
     }
-  });
+    if (typeof parsed.response === "string") {
+      responseText = parsed.response;
+    }
+  } catch {
+    // Fall back to raw text if non-JSON
+  }
+  if (convId) {
+    cleanAgyConversation(options.agyPath, convId);
+  }
+  if (res.code !== 0) {
+    return null;
+  }
+  const title = sanitizeGeneratedTitle(responseText);
+  return title ? { title, slug: toWorktreeSlug(title) } : null;
 }

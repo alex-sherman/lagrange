@@ -1,6 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { SessionSummary, Workspace, WorkspaceVcsStatus } from "@lagrange/shared";
+import { useClickOutside } from "../utils";
 import { SessionRow } from "./SessionRow";
+import { VcsIndicators } from "./VcsIndicators";
 
 interface SidebarProps {
   workspaces: Workspace[];
@@ -48,30 +50,25 @@ export function Sidebar({
   const menuRef = useRef<HTMLDivElement | null>(null);
   const renameInputRef = useRef<HTMLInputElement | null>(null);
 
+  const closeMenu = useCallback(() => setMenu(null), []);
+  useClickOutside(menuRef, Boolean(menu), closeMenu);
+
   useEffect(() => {
     if (!menu) {
       return;
     }
-    const onMouseDown = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
-        setMenu(null);
-      }
-    };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setMenu(null);
       }
     };
-    const onClose = () => setMenu(null);
-    window.addEventListener("mousedown", onMouseDown);
     window.addEventListener("keydown", onKeyDown);
-    window.addEventListener("blur", onClose);
+    window.addEventListener("blur", closeMenu);
     return () => {
-      window.removeEventListener("mousedown", onMouseDown);
       window.removeEventListener("keydown", onKeyDown);
-      window.removeEventListener("blur", onClose);
+      window.removeEventListener("blur", closeMenu);
     };
-  }, [menu]);
+  }, [menu, closeMenu]);
 
   useEffect(() => {
     if (renamingId) {
@@ -188,14 +185,7 @@ export function Sidebar({
                   </div>
                 </div>
                 <div className="workspace-head-actions">
-                  {vcsStatusByWs[ws.id]?.hasUncommitted && (
-                    <span className="vcs-dot uncommitted" title="Uncommitted changes" />
-                  )}
-                  {vcsStatusByWs[ws.id]?.hasUnpushed && (
-                    <span className="vcs-arrow unpushed" title="Unpushed commits">
-                      ↑
-                    </span>
-                  )}
+                  <VcsIndicators status={vcsStatusByWs[ws.id]} />
                   <button
                     type="button"
                     className="icon-btn"

@@ -45,10 +45,6 @@ interface EventRow {
   payload: string;
 }
 
-function normalizePath(p: string): string {
-  return path.resolve(p);
-}
-
 export class Store {
   private db: Database;
 
@@ -102,22 +98,23 @@ export class Store {
       CREATE INDEX IF NOT EXISTS idx_events_session_seq ON events(session_id, seq);
     `);
 
-    // Migrate existing databases to add per-session cwd and archived columns.
-    const cols = this.db
-      .query<{ name: string }, []>("PRAGMA table_info(sessions)")
-      .all()
-      .map((c) => c.name);
-    if (!cols.includes("cwd")) {
-      this.db.run("ALTER TABLE sessions ADD COLUMN cwd TEXT");
-    }
-    if (!cols.includes("archived")) {
-      this.db.run("ALTER TABLE sessions ADD COLUMN archived INTEGER NOT NULL DEFAULT 0");
-    }
-    if (!cols.includes("title_locked")) {
-      this.db.run("ALTER TABLE sessions ADD COLUMN title_locked INTEGER NOT NULL DEFAULT 0");
-    }
-    if (!cols.includes("context_usage")) {
-      this.db.run("ALTER TABLE sessions ADD COLUMN context_usage TEXT");
+    // Migrate existing databases to add per-session columns.
+    const cols = new Set(
+      this.db
+        .query<{ name: string }, []>("PRAGMA table_info(sessions)")
+        .all()
+        .map((c) => c.name),
+    );
+    const migrations: [string, string][] = [
+      ["cwd", "TEXT"],
+      ["archived", "INTEGER NOT NULL DEFAULT 0"],
+      ["title_locked", "INTEGER NOT NULL DEFAULT 0"],
+      ["context_usage", "TEXT"],
+    ];
+    for (const [col, def] of migrations) {
+      if (!cols.has(col)) {
+        this.db.run(`ALTER TABLE sessions ADD COLUMN ${col} ${def}`);
+      }
     }
 
     // Any session left in "running" or "needs_approval" from a previous daemon crash resets to idle.
@@ -158,6 +155,15 @@ export class Store {
     };
   }
 
+  private toEvent(row: EventRow): SessionEvent {
+    return {
+      ...(JSON.parse(row.payload) as SessionEventPayload),
+      seq: row.seq,
+      sessionId: row.session_id,
+      ts: row.ts,
+    };
+  }
+
   listWorkspaces(): Workspace[] {
     const rows = this.db
       .query<WorkspaceRow, []>("SELECT * FROM workspaces ORDER BY name COLLATE NOCASE ASC")
@@ -173,7 +179,7 @@ export class Store {
   }
 
   upsertWorkspace(rawPath: string, name?: string): Workspace {
-    const resolved = normalizePath(rawPath);
+    const resolved = path.resolve(rawPath);
     const now = Date.now();
     const existing = this.db
       .query<WorkspaceRow, [string]>("SELECT * FROM workspaces WHERE lower(path) = lower(?)")
@@ -228,13 +234,6 @@ export class Store {
     return row ? this.toSession(row) : null;
   }
 
-  findSessionByAcpId(acpSessionId: string): SessionSummary | null {
-    const row = this.db
-      .query<SessionRow, [string]>("SELECT * FROM sessions WHERE acp_session_id = ?")
-      .get(acpSessionId);
-    return row ? this.toSession(row) : null;
-  }
-
   isAcpSessionDeleted(acpSessionId: string): boolean {
     const row = this.db
       .query<{ acp_session_id: string }, [string]>(
@@ -244,7 +243,7 @@ export class Store {
     return Boolean(row);
   }
 
-  markAcpSessionDeleted(acpSessionId: string): void {
+  private markAcpSessionDeleted(acpSessionId: string): void {
     this.db.run(
       "INSERT OR REPLACE INTO deleted_acp_sessions (acp_session_id, deleted_at) VALUES (?, ?)",
       [acpSessionId, Date.now()],
@@ -260,7 +259,7 @@ export class Store {
     cwd?: string | null,
   ): SessionSummary {
     const ts = updatedAt && Number.isFinite(updatedAt) ? updatedAt : Date.now();
-    const nextCwd = cwd ? normalizePath(cwd) : null;
+    const nextCwd = cwd ? path.resolve(cwd) : null;
     const existingRow = this.db
       .query<SessionRow, [string]>("SELECT * FROM sessions WHERE acp_session_id = ?")
       .get(acpSessionId);
@@ -301,7 +300,7 @@ export class Store {
   createSession(workspaceId: string, title = "New session", cwd?: string | null): SessionSummary {
     const id = crypto.randomUUID();
     const now = Date.now();
-    const resolvedCwd = cwd ? normalizePath(cwd) : null;
+    const resolvedCwd = cwd ? path.resolve(cwd) : null;
     this.db.run(
       `INSERT INTO sessions (id, workspace_id, acp_session_id, cwd, title, title_locked, status, unread, archived, config_options, touched_files, created_at, updated_at)
        VALUES (?, ?, NULL, ?, ?, 0, 'idle', 0, 0, '[]', '[]', ?, ?)`,
@@ -433,12 +432,7 @@ export class Store {
         "SELECT seq, session_id, ts, type, payload FROM events WHERE session_id = ? AND seq > ? ORDER BY seq ASC",
       )
       .all(sessionId, sinceSeq);
-    return rows.map((row) => ({
-      ...(JSON.parse(row.payload) as SessionEventPayload),
-      seq: row.seq,
-      sessionId: row.session_id,
-      ts: row.ts,
-    }));
+    return rows.map((row) => this.toEvent(row));
   }
 
   listEventTail(
@@ -446,30 +440,14 @@ export class Store {
     opts: { beforeSeq?: number; limit: number },
   ): SessionEventsPage {
     const limit = Math.max(1, Math.floor(opts.limit));
-    let finalize: () => void;
-    let rows: IterableIterator<EventRow>;
-
-    if (opts.beforeSeq !== undefined) {
-      const stmt = this.db.prepare<EventRow, [string, number]>(
-        `SELECT seq, session_id, ts, type, payload
-         FROM events
-         WHERE session_id = ? AND seq < ?
-           AND type IN ('user_message', 'agent_message_chunk', 'agent_question', 'error')
-         ORDER BY seq DESC`,
-      );
-      finalize = () => stmt.finalize();
-      rows = stmt.iterate(sessionId, opts.beforeSeq);
-    } else {
-      const stmt = this.db.prepare<EventRow, [string]>(
-        `SELECT seq, session_id, ts, type, payload
-         FROM events
-         WHERE session_id = ?
-           AND type IN ('user_message', 'agent_message_chunk', 'agent_question', 'error')
-         ORDER BY seq DESC`,
-      );
-      finalize = () => stmt.finalize();
-      rows = stmt.iterate(sessionId);
-    }
+    const beforeSeq = opts.beforeSeq ?? null;
+    const stmt = this.db.prepare<EventRow, [string, number | null, number | null]>(
+      `SELECT seq, session_id, ts, type, payload
+       FROM events
+       WHERE session_id = ? AND (? IS NULL OR seq < ?)
+         AND type IN ('user_message', 'agent_message_chunk', 'agent_question', 'error')
+       ORDER BY seq DESC`,
+    );
 
     const collected: SessionEvent[] = [];
     let messageCount = 0;
@@ -477,7 +455,7 @@ export class Store {
     let hasMore = false;
 
     try {
-      for (const row of rows) {
+      for (const row of stmt.iterate(sessionId, beforeSeq, beforeSeq)) {
         if (row.type === "agent_message_chunk") {
           if (!inAssistantRun) {
             if (messageCount >= limit) {
@@ -496,15 +474,10 @@ export class Store {
           messageCount++;
         }
 
-        collected.push({
-          ...(JSON.parse(row.payload) as SessionEventPayload),
-          seq: row.seq,
-          sessionId: row.session_id,
-          ts: row.ts,
-        });
+        collected.push(this.toEvent(row));
       }
     } finally {
-      finalize();
+      stmt.finalize();
     }
 
     collected.reverse();

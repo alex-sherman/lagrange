@@ -2,7 +2,7 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { DaemonInfo } from "@lagrange/shared";
+import { toLoopbackHost, type DaemonInfo } from "@lagrange/shared";
 import { app, BrowserWindow, clipboard, dialog, ipcMain, shell } from "electron";
 
 function getDataDir(): string {
@@ -21,7 +21,7 @@ function readDaemonInfo(): DaemonInfo | null {
 
 async function isDaemonAlive(info: DaemonInfo | null): Promise<boolean> {
   if (!info) return false;
-  const host = info.host === "0.0.0.0" || info.host === "::" ? "127.0.0.1" : info.host;
+  const host = toLoopbackHost(info.host);
   try {
     const res = await fetch(`http://${host}:${info.port}/health`, {
       signal: AbortSignal.timeout(800),

@@ -1,6 +1,8 @@
+import { isWildcardHost } from "@lagrange/shared";
 import { getDataDir, getLanAddresses, loadConfig } from "./config";
 import { initLogger, logLine } from "./logger";
 import { startDaemonServer } from "./server";
+import { errorDetail } from "./utils";
 
 const mock = process.argv.includes("--mock");
 const lan = process.argv.includes("--lan");
@@ -12,8 +14,7 @@ process.on("uncaughtException", (err) => {
 });
 
 process.on("unhandledRejection", (reason) => {
-  const detail = reason instanceof Error ? (reason.stack ?? reason.message) : String(reason);
-  logLine("ERROR", `unhandledRejection: ${detail}`);
+  logLine("ERROR", `unhandledRejection: ${errorDetail(reason)}`);
 });
 
 process.on("exit", (code) => {
@@ -27,7 +28,7 @@ logLine(
   "INFO",
   `Lagrange daemon listening on http://${running.info.host}:${running.info.port}${running.info.mock ? " [mock]" : ""}`,
 );
-if (running.info.host === "0.0.0.0" || running.info.host === "::") {
+if (isWildcardHost(running.info.host)) {
   const lanIps = getLanAddresses();
   if (lanIps.length > 0) {
     logLine("INFO", `LAN endpoints for mobile: ${lanIps.map((ip) => `http://${ip}:${running.info.port}`).join(", ")}`);

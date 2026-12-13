@@ -1,15 +1,15 @@
-import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type {
-  AcpListedSession,
-  ConfigOption,
-  PendingApproval,
-  PromptPayload,
-  SessionEventPayload,
-  SessionSummary,
-  WsServerMessage,
+import {
+  errorMessage,
+  type AcpListedSession,
+  type ConfigOption,
+  type PendingApproval,
+  type PromptPayload,
+  type SessionEventPayload,
+  type SessionSummary,
+  type WsServerMessage,
 } from "@lagrange/shared";
 import {
   AcpClient,
@@ -41,8 +41,10 @@ import {
 import type { DaemonConfig } from "./config";
 import { LAGRANGE_SYSTEM_PROMPT_APPEND } from "./mcp-server";
 import { MockAcpSession } from "./mock-acp";
+import { cleanAgyConversation } from "./proc";
 import type { Store } from "./store";
 import { generateTitleForPrompt } from "./title-generator";
+import { errorDetail, pathKey, truncateTitle } from "./utils";
 import { loadWorkspaceMcpServers } from "./workspace-mcp";
 
 interface LiveSession {
@@ -59,8 +61,12 @@ interface LiveSession {
 }
 
 function deriveTitle(text: string): string {
-  const line = text.trim().split(/\r?\n/)[0] ?? "";
-  return line.length > 52 ? `${line.slice(0, 49)}...` : line || "New session";
+  const firstLine = text.trim().split(/\r?\n/)[0] ?? "";
+  return truncateTitle(firstLine, "New session");
+}
+
+function resolveSessionCwd(sessionCwd: string | null | undefined, workspacePath: string): string {
+  return sessionCwd && existsSync(sessionCwd) ? sessionCwd : workspacePath;
 }
 
 export interface DaemonConnectionInfo {
@@ -100,7 +106,7 @@ export class SessionManager {
     return entry;
   }
 
-  hydrateSummary(summary: SessionSummary): SessionSummary {
+  private hydrateSummary(summary: SessionSummary): SessionSummary {
     const live = this.live.get(summary.id);
     if (!live) return summary;
     return {
@@ -156,6 +162,59 @@ export class SessionManager {
     return updated ? this.broadcastSession(updated) : null;
   }
 
+  private replaceAndBroadcastEvents(sessionId: string, events: SessionEventPayload[]): void {
+    const saved = this.store.replaceEventsBatch(sessionId, events);
+    if (saved.length > 0) {
+      const page = this.store.listEventTail(sessionId, { limit: 20 });
+      this.broadcast(
+        {
+          type: "session_events",
+          sessionId,
+          events: page.events,
+          replace: true,
+          hasMore: page.hasMore,
+        },
+        sessionId,
+      );
+    }
+  }
+
+  private hydrateInBackground(sessionId: string, context: string): void {
+    void this.ensureHandle(sessionId, true).catch((err) => {
+      const message = errorMessage(err);
+      logLine("ERROR", `${context} failed (session=${sessionId}): ${message}`);
+      this.emitEvent(sessionId, { type: "error", message });
+    });
+  }
+
+  private importSyncedSession(opts: {
+    acpSessionId: string;
+    workspacePath: string | null;
+    workspaceName?: string;
+    title: string;
+    updatedAt?: number;
+    archived: boolean;
+    cwd?: string | null;
+  }): SessionSummary | null {
+    if (this.store.isAcpSessionDeleted(opts.acpSessionId)) {
+      return null;
+    }
+    const targetWs = opts.workspacePath
+      ? this.store.upsertWorkspace(opts.workspacePath, opts.workspaceName)
+      : this.store.upsertWorkspace(os.homedir(), "General");
+    this.broadcast({ type: "workspace_updated", workspace: targetWs });
+
+    const session = this.store.importSession(
+      targetWs.id,
+      opts.acpSessionId,
+      opts.title,
+      opts.updatedAt,
+      opts.archived,
+      opts.cwd,
+    );
+    return this.broadcastSession(session);
+  }
+
   syncFromAntigravityIndexIfChanged(limit = 200): SessionSummary[] {
     if (this.config.mock) {
       return [];
@@ -192,28 +251,23 @@ export class SessionManager {
     const activeProjectPaths = new Set(
       [...projects.values()]
         .filter((p) => !p.archived && p.primaryPath)
-        .map((p) => p.primaryPath!.toLowerCase()),
+        .map((p) => pathKey(p.primaryPath!)),
     );
     const synced: SessionSummary[] = [];
 
     for (const meta of recent) {
-      if (this.store.isAcpSessionDeleted(meta.conversationId)) {
-        continue;
+      const imported = this.importSyncedSession({
+        acpSessionId: meta.conversationId,
+        workspacePath: meta.workspacePath,
+        workspaceName: meta.workspaceName ?? undefined,
+        title: meta.title,
+        updatedAt: meta.updatedAt,
+        archived: meta.archived,
+        cwd: meta.cwd,
+      });
+      if (imported) {
+        synced.push(imported);
       }
-      const targetWs = meta.workspacePath
-        ? this.store.upsertWorkspace(meta.workspacePath, meta.workspaceName ?? undefined)
-        : this.store.upsertWorkspace(os.homedir(), "General");
-      this.broadcast({ type: "workspace_updated", workspace: targetWs });
-
-      const session = this.store.importSession(
-        targetWs.id,
-        meta.conversationId,
-        meta.title,
-        meta.updatedAt,
-        meta.archived,
-        meta.cwd,
-      );
-      synced.push(this.broadcastSession(session));
     }
 
     // Prune empty workspaces whose conversations were archived/deleted and that are not active projects
@@ -221,7 +275,7 @@ export class SessionManager {
     const wsWithSessions = new Set(remainingSessions.map((s) => s.workspaceId));
     for (const ws of this.store.listWorkspaces()) {
       if (wsWithSessions.has(ws.id)) continue;
-      if (activeProjectPaths.has(ws.path.toLowerCase())) continue;
+      if (activeProjectPaths.has(pathKey(ws.path))) continue;
       if (this.store.deleteWorkspace(ws.id)) {
         this.broadcast({ type: "workspace_deleted", workspaceId: ws.id });
       }
@@ -241,26 +295,19 @@ export class SessionManager {
     const synced: SessionSummary[] = [];
 
     for (const item of listed.slice(0, limit)) {
-      if (this.store.isAcpSessionDeleted(item.sessionId)) {
-        continue;
-      }
       const meta = metaMap.get(item.sessionId);
-      const targetWs = meta?.workspacePath
-        ? this.store.upsertWorkspace(meta.workspacePath)
-        : this.store.upsertWorkspace(os.homedir(), "General");
-      this.broadcast({ type: "workspace_updated", workspace: targetWs });
-
       const parsedTs = meta?.updatedAt ?? (item.updatedAt ? Date.parse(item.updatedAt) : undefined);
-      const title = meta?.title || item.title;
-      const session = this.store.importSession(
-        targetWs.id,
-        item.sessionId,
-        title,
-        parsedTs,
-        meta?.archived ?? false,
-        meta?.cwd ?? (item.cwd || null),
-      );
-      synced.push(this.broadcastSession(session));
+      const imported = this.importSyncedSession({
+        acpSessionId: item.sessionId,
+        workspacePath: meta?.workspacePath ?? null,
+        title: meta?.title || item.title,
+        updatedAt: parsedTs,
+        archived: meta?.archived ?? false,
+        cwd: meta?.cwd ?? (item.cwd || null),
+      });
+      if (imported) {
+        synced.push(imported);
+      }
     }
     return synced;
   }
@@ -332,20 +379,7 @@ export class SessionManager {
             live.handle = null;
           }
         }
-        const saved = this.store.replaceEventsBatch(sessionId, transcript.events);
-        if (saved.length > 0) {
-          const page = this.store.listEventTail(sessionId, { limit: 20 });
-          this.broadcast(
-            {
-              type: "session_events",
-              sessionId,
-              events: page.events,
-              replace: true,
-              hasMore: page.hasMore,
-            },
-            sessionId,
-          );
-        }
+        this.replaceAndBroadcastEvents(sessionId, transcript.events);
       }
       return;
     }
@@ -363,11 +397,7 @@ export class SessionManager {
       live.handle = null;
     }
 
-    void this.ensureHandle(sessionId, true).catch((err) => {
-      const message = err instanceof Error ? err.message : String(err);
-      logLine("ERROR", `ensureHydrated failed (session=${sessionId}): ${message}`);
-      this.emitEvent(sessionId, { type: "error", message });
-    });
+    this.hydrateInBackground(sessionId, "ensureHydrated");
   }
 
   async importAcpSession(
@@ -381,11 +411,7 @@ export class SessionManager {
     const hydrated = this.broadcastSession(session);
     // Hydrate history in the background if we don't have local events yet
     if (this.store.getLastEventTs(session.id) === 0) {
-      void this.ensureHandle(session.id, true).catch((err) => {
-        const message = err instanceof Error ? err.message : String(err);
-        logLine("ERROR", `importAcpSession hydration failed (session=${session.id}): ${message}`);
-        this.emitEvent(session.id, { type: "error", message });
-      });
+      this.hydrateInBackground(session.id, "importAcpSession hydration");
     }
     return hydrated;
   }
@@ -431,22 +457,8 @@ export class SessionManager {
       if (rememberDeletedAcp && !this.config.mock && existing?.acpSessionId) {
         const acpId = existing.acpSessionId;
         void deleteHubConversation(this.config.appDataDir, acpId).then((ok) => {
-          if (ok) {
-            return;
-          }
-          try {
-            const proc = spawn(
-              this.config.agyPath,
-              ["conversations", "clean", "--yes", acpId],
-              {
-                cwd: os.homedir(),
-                stdio: "ignore",
-                windowsHide: true,
-              },
-            );
-            proc.unref();
-          } catch {
-            // Ignore cleanup errors if agy binary is unavailable
+          if (!ok) {
+            cleanAgyConversation(this.config.agyPath, acpId);
           }
         });
       }
@@ -471,7 +483,7 @@ export class SessionManager {
     if (!workspace) {
       throw new Error(`Workspace not found: ${session.workspaceId}`);
     }
-    const sessionCwd = session.cwd && existsSync(session.cwd) ? session.cwd : workspace.path;
+    const sessionCwd = resolveSessionCwd(session.cwd, workspace.path);
 
     let isLoadingHistory = loadHistory;
     const historyBuffer: SessionEventPayload[] = [];
@@ -616,20 +628,7 @@ export class SessionManager {
               compacted.push({ ...ev });
             }
           }
-          const saved = this.store.replaceEventsBatch(sessionId, compacted);
-          if (saved.length > 0) {
-            const page = this.store.listEventTail(sessionId, { limit: 20 });
-            this.broadcast(
-              {
-                type: "session_events",
-                sessionId,
-                events: page.events,
-                replace: true,
-                hasMore: page.hasMore,
-              },
-              sessionId,
-            );
-          }
+          this.replaceAndBroadcastEvents(sessionId, compacted);
         }
       }
       let effectiveOptions = handle.configOptions;
@@ -757,8 +756,7 @@ export class SessionManager {
         workspace &&
         (!payload.attachments || payload.attachments.length === 0)
       ) {
-        const sessionCwd =
-          existing?.cwd && existsSync(existing.cwd) ? existing.cwd : workspace.path;
+        const sessionCwd = resolveSessionCwd(existing?.cwd, workspace.path);
         const turnRes = await runAgyProjectTurn({
           agyPath: this.config.agyPath,
           cwd: sessionCwd,
@@ -801,11 +799,10 @@ export class SessionManager {
         void this.autoNameSession(sessionId, payload.text);
       }
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      const detail = err instanceof Error ? (err.stack ?? err.message) : String(err);
+      const message = errorMessage(err);
       logLine(
         "ERROR",
-        `runTurn failed (session=${sessionId}, acp=${existing?.acpSessionId ?? "none"}): ${detail}`,
+        `runTurn failed (session=${sessionId}, acp=${existing?.acpSessionId ?? "none"}): ${errorDetail(err)}`,
       );
       this.emitEvent(sessionId, { type: "error", message });
       this.emitEvent(sessionId, { type: "turn_end", stopReason: "error" });

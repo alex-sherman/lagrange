@@ -1,13 +1,15 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type {
-  DiffLineKind,
-  GitFileDiff,
-  GitFileEntry,
-  GitRepoSummary,
-  Workspace,
+import {
+  errorMessage,
+  type DiffLineKind,
+  type GitFileDiff,
+  type GitFileEntry,
+  type GitRepoSummary,
+  type Workspace,
 } from "@lagrange/shared";
 import type { LagrangeClient } from "../api";
 import { usePlatform } from "../platform";
+import { handleScrollKey, isTypingTarget } from "../utils";
 
 export interface ReviewComment {
   id: string;
@@ -170,12 +172,6 @@ function statusClass(status: string): string {
   return "pill";
 }
 
-function isTypingTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  const tag = target.tagName;
-  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
-}
-
 interface DiffEntryState {
   status: "loading" | "loaded" | "error";
   diff?: GitFileDiff;
@@ -229,7 +225,7 @@ export function ReviewView({
         }
       } catch (err) {
         if (reqId === reqIdRef.current) {
-          setErrorMsg(err instanceof Error ? err.message : String(err));
+          setErrorMsg(errorMessage(err));
         }
       } finally {
         if (reqId === reqIdRef.current) {
@@ -369,7 +365,7 @@ export function ReviewView({
               ...prev,
               [item.key]: {
                 status: "error",
-                error: err instanceof Error ? err.message : String(err),
+                error: errorMessage(err),
               },
             }));
           }
@@ -409,10 +405,15 @@ export function ReviewView({
     }
   }, [allCollapsed, flatFiles]);
 
-  const commentsCountByFile = useMemo(() => {
-    const map = new Map<string, number>();
+  const commentsByFile = useMemo(() => {
+    const map = new Map<string, ReviewComment[]>();
     for (const c of comments) {
-      map.set(c.fileKey, (map.get(c.fileKey) ?? 0) + 1);
+      const list = map.get(c.fileKey);
+      if (list) {
+        list.push(c);
+      } else {
+        map.set(c.fileKey, [c]);
+      }
     }
     return map;
   }, [comments]);
@@ -565,22 +566,8 @@ export function ReviewView({
             cardEl.scrollIntoView({ behavior: "auto", block: "start" });
           });
         }
-      } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-        const el = feedScrollRef.current;
-        if (!el) return;
-        e.preventDefault();
-        el.scrollBy({ top: e.key === "ArrowDown" ? 80 : -80 });
-      } else if (e.key === "PageDown" || e.key === "PageUp") {
-        const el = feedScrollRef.current;
-        if (!el) return;
-        e.preventDefault();
-        const step = Math.max(120, Math.floor(el.clientHeight * 0.85));
-        el.scrollBy({ top: e.key === "PageDown" ? step : -step });
-      } else if (e.key === "Home" || e.key === "End") {
-        const el = feedScrollRef.current;
-        if (!el) return;
-        e.preventDefault();
-        el.scrollTop = e.key === "Home" ? 0 : el.scrollHeight;
+      } else if (handleScrollKey(e, feedScrollRef.current, { homeEnd: true })) {
+        return;
       } else if (e.key === "r") {
         e.preventDefault();
         void loadRepos(true);
@@ -712,8 +699,8 @@ export function ReviewView({
               const entry = diffsByKey[key];
               const diff = entry?.diff;
               const isCollapsed = Boolean(collapsedKeys[key]);
-              const fileComments = comments.filter((c) => c.fileKey === key);
-              const fileCommentCount = commentsCountByFile.get(key) ?? 0;
+              const fileComments = commentsByFile.get(key) ?? [];
+              const fileCommentCount = fileComments.length;
 
               const renderInlineComments = (
                 colSpan: number,
@@ -874,7 +861,7 @@ export function ReviewView({
                       {diff && !diff.isBinary && (
                         <span className="diff-file-stats">
                           <span style={{ color: "var(--green-neon)" }}>+{diff.additions}</span>{" "}
-                          <span style={{ color: "#ff8a80" }}>-{diff.deletions}</span>
+                          <span style={{ color: "var(--danger-text)" }}>-{diff.deletions}</span>
                         </span>
                       )}
                       <span className={statusClass(file.status)}>
@@ -904,7 +891,7 @@ export function ReviewView({
                         <div className="diff-card-placeholder">Loading diff...</div>
                       )}
                       {entry?.status === "error" && (
-                        <div className="diff-card-placeholder" style={{ color: "#ff8a80" }}>
+                        <div className="diff-card-placeholder" style={{ color: "var(--danger-text)" }}>
                           {entry.error ?? "Failed to load diff"}
                         </div>
                       )}

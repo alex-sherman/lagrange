@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { LanInfo } from "@lagrange/shared";
+import { errorMessage, type LanInfo } from "@lagrange/shared";
 import QRCode from "qrcode";
 import type { LagrangeClient } from "../api";
 import { encodePairingPayload, usePlatform } from "../platform";
@@ -28,7 +28,7 @@ export function MobileConnectModal({ client, onClose }: MobileConnectModalProps)
         }
       } catch (err) {
         if (!cancelled) {
-          setError(err instanceof Error ? err.message : String(err));
+          setError(errorMessage(err));
         }
       }
     })();
@@ -76,7 +76,7 @@ export function MobileConnectModal({ client, onClose }: MobileConnectModalProps)
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-panel mobile-info-modal" onClick={(e) => e.stopPropagation()}>
+      <div className="mobile-info-modal" onClick={(e) => e.stopPropagation()}>
         <div className="mobile-info-head">
           <div className="mobile-info-title">Pair Mobile App (LAN)</div>
           <button type="button" className="icon-btn" onClick={onClose} aria-label="Close">
@@ -153,7 +153,7 @@ export function MobileConnectModal({ client, onClose }: MobileConnectModalProps)
               <div className="mobile-info-section">
                 <div className="mobile-info-label">Bearer Token</div>
                 <div className="mobile-info-row">
-                  <code className="mobile-info-token">{info.token}</code>
+                  <code>{info.token}</code>
                   <button
                     type="button"
                     className="secondary-btn"

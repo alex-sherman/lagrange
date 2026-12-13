@@ -1,6 +1,4 @@
-import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, statSync } from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import {
   buildUntrackedSideBySide,
@@ -14,6 +12,8 @@ import {
   type WorkspaceVcsStatus,
   type WorkspaceWorktree,
 } from "@lagrange/shared";
+import { runProcess, type ProcessResult } from "./proc";
+import { geminiPath, isHomeDir, pathKey } from "./utils";
 
 const SKIP_DIRS = new Set([
   ".git",
@@ -35,69 +35,44 @@ const SKIP_DIRS = new Set([
 ]);
 
 const MAX_UNTRACKED_BYTES = 1024 * 1024; // 1 MiB cap for untracked file preview
-
-function normKey(p: string): string {
-  return path.resolve(p).toLowerCase();
-}
-
 const VCS_TIMEOUT_MS = 12_000;
 
-interface CmdResult {
-  code: number;
-  stdout: string;
-  stderr: string;
-  notFound?: boolean;
+function hasMarker(dir: string, marker: ".git" | ".jj"): boolean {
+  return existsSync(path.join(dir, marker));
 }
 
-function runCmd(
-  bin: string,
-  args: string[],
-  options: { cwd?: string; env?: NodeJS.ProcessEnv; label: string },
-): Promise<CmdResult> {
-  return new Promise((resolve) => {
-    const proc = spawn(bin, args, {
-      cwd: options.cwd,
-      stdio: ["ignore", "pipe", "pipe"],
-      windowsHide: true,
-      env: options.env ?? process.env,
-    });
-    const outChunks: Buffer[] = [];
-    const errChunks: Buffer[] = [];
-    let settled = false;
-    const finish = (code: number, stderrExtra = "", notFound = false) => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      clearTimeout(timer);
-      resolve({
-        code,
-        stdout: Buffer.concat(outChunks).toString("utf8"),
-        stderr: Buffer.concat(errChunks).toString("utf8") + stderrExtra,
-        notFound,
-      });
-    };
-    const timer = setTimeout(() => {
-      try {
-        proc.kill();
-      } catch {
-        // Ignore kill error
-      }
-      finish(124, `${options.label} command timed out`);
-    }, VCS_TIMEOUT_MS);
-
-    proc.stdout.on("data", (d: Buffer) => outChunks.push(d));
-    proc.stderr.on("data", (d: Buffer) => errChunks.push(d));
-    proc.on("error", (err: NodeJS.ErrnoException) => {
-      finish(1, err.message, err.code === "ENOENT");
-    });
-    proc.on("close", (code) => finish(code ?? 1));
-  });
+function splitNonEmptyLines(raw: string): Set<string> {
+  return new Set(
+    raw
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean),
+  );
 }
 
-function runGit(repoPath: string, args: string[]): Promise<CmdResult> {
-  return runCmd("git", ["--no-optional-locks", "-C", repoPath, ...args], {
+function makeFileEntry(
+  repoPath: string,
+  filePath: string,
+  status: string,
+  section: GitFileSection,
+  touchedSet: Set<string>,
+  oldPath?: string,
+): GitFileEntry {
+  const absPath = path.resolve(repoPath, filePath);
+  return {
+    path: filePath,
+    absPath,
+    status,
+    section,
+    ...(oldPath !== undefined ? { oldPath } : {}),
+    touchedBySession: touchedSet.has(pathKey(absPath)),
+  };
+}
+
+function runGit(repoPath: string, args: string[]): Promise<ProcessResult> {
+  return runProcess("git", ["--no-optional-locks", "-C", repoPath, ...args], {
     label: "git",
+    timeoutMs: VCS_TIMEOUT_MS,
     env: {
       ...process.env,
       GIT_TERMINAL_PROMPT: "0",
@@ -106,10 +81,11 @@ function runGit(repoPath: string, args: string[]): Promise<CmdResult> {
   });
 }
 
-function runJj(repoPath: string, args: string[]): Promise<CmdResult> {
-  return runCmd("jj", ["--no-pager", "--color=never", "-R", repoPath, ...args], {
+function runJj(repoPath: string, args: string[]): Promise<ProcessResult> {
+  return runProcess("jj", ["--no-pager", "--color=never", "-R", repoPath, ...args], {
     cwd: repoPath,
     label: "jj",
+    timeoutMs: VCS_TIMEOUT_MS,
     env: {
       ...process.env,
       PAGER: "cat",
@@ -132,7 +108,7 @@ export function invalidateRepoDiscoveryCache(workspacePath?: string | string[]):
     return;
   }
   const paths = Array.isArray(workspacePath) ? workspacePath : [workspacePath];
-  const prefixes = paths.map((p) => `${normKey(path.resolve(p))}::`);
+  const prefixes = paths.map((p) => `${pathKey(p)}::`);
   for (const key of discoveredReposCache.keys()) {
     if (prefixes.some((prefix) => key.startsWith(prefix))) {
       discoveredReposCache.delete(key);
@@ -150,11 +126,11 @@ export async function discoverGitRepos(
     return [];
   }
   // Never recursively walk the entire user home directory ("General" pseudo-workspace)
-  if (normKey(root) === normKey(os.homedir())) {
+  if (isHomeDir(root)) {
     return [];
   }
 
-  const cacheKey = `${normKey(root)}::${maxDepth}`;
+  const cacheKey = `${pathKey(root)}::${maxDepth}`;
   if (!forceRefresh) {
     const cached = discoveredReposCache.get(cacheKey);
     if (cached) {
@@ -167,7 +143,7 @@ export async function discoverGitRepos(
 
   const register = (absPath: string, vcs: VcsKind, isSubmodule: boolean) => {
     const resolved = path.resolve(absPath);
-    const key = normKey(resolved);
+    const key = pathKey(resolved);
     const existing = found.get(key);
     if (existing) {
       if (isSubmodule) {
@@ -246,8 +222,8 @@ export async function discoverGitRepos(
           continue;
         }
         const subAbs = path.resolve(repoAbsPath, match[1]);
-        const subHasJj = existsSync(path.join(subAbs, ".jj"));
-        const subHasGit = existsSync(path.join(subAbs, ".git"));
+        const subHasJj = hasMarker(subAbs, ".jj");
+        const subHasGit = hasMarker(subAbs, ".git");
         if (subHasJj || subHasGit) {
           register(subAbs, subHasJj ? "jj" : "git", true);
         }
@@ -281,40 +257,17 @@ function parsePorcelainZ(
       oldPath = tokens[++i];
     }
 
-    const absPath = path.resolve(repoPath, filePath);
-    const touchedBySession = touchedSet.has(normKey(absPath));
-
     if (x === "?" && y === "?") {
-      entries.push({
-        path: filePath,
-        absPath,
-        status: "??",
-        section: "untracked",
-        touchedBySession,
-      });
+      entries.push(makeFileEntry(repoPath, filePath, "??", "untracked", touchedSet));
       continue;
     }
 
     if (x !== " " && x !== "?") {
-      entries.push({
-        path: filePath,
-        absPath,
-        status: x,
-        section: "staged",
-        oldPath,
-        touchedBySession,
-      });
+      entries.push(makeFileEntry(repoPath, filePath, x, "staged", touchedSet, oldPath));
     }
 
     if (y !== " " && y !== "?") {
-      entries.push({
-        path: filePath,
-        absPath,
-        status: y,
-        section: "unstaged",
-        oldPath,
-        touchedBySession,
-      });
+      entries.push(makeFileEntry(repoPath, filePath, y, "unstaged", touchedSet, oldPath));
     }
   }
   return entries;
@@ -360,15 +313,9 @@ export function parseJjSummary(
       status === "R" || status === "C"
         ? parseJjRenamePath(rest)
         : { path: rest.replace(/\\/g, "/").trim() };
-    const absPath = path.resolve(repoPath, parsed.path);
-    entries.push({
-      path: parsed.path,
-      absPath,
-      status,
-      section: "working",
-      oldPath: parsed.oldPath,
-      touchedBySession: touchedSet.has(normKey(absPath)),
-    });
+    entries.push(
+      makeFileEntry(repoPath, parsed.path, status, "working", touchedSet, parsed.oldPath),
+    );
   }
   return entries;
 }
@@ -402,15 +349,7 @@ function parseNameStatusZ(
     if (!filePath) {
       continue;
     }
-    const absPath = path.resolve(repoPath, filePath);
-    entries.push({
-      path: filePath,
-      absPath,
-      status,
-      section: "branch",
-      oldPath,
-      touchedBySession: touchedSet.has(normKey(absPath)),
-    });
+    entries.push(makeFileEntry(repoPath, filePath, status, "branch", touchedSet, oldPath));
   }
   return entries;
 }
@@ -425,14 +364,7 @@ function parseUntrackedZ(
     if (!filePath) {
       continue;
     }
-    const absPath = path.resolve(repoPath, filePath);
-    entries.push({
-      path: filePath,
-      absPath,
-      status: "??",
-      section: "untracked",
-      touchedBySession: touchedSet.has(normKey(absPath)),
-    });
+    entries.push(makeFileEntry(repoPath, filePath, "??", "untracked", touchedSet));
   }
   return entries;
 }
@@ -455,12 +387,7 @@ async function resolveGitBaseBranch(
   if (refsRes.code !== 0) {
     return null;
   }
-  const available = new Set(
-    refsRes.stdout
-      .split(/\r?\n/)
-      .map((s) => s.trim())
-      .filter(Boolean),
-  );
+  const available = splitNonEmptyLines(refsRes.stdout);
   const baseBranch = DEFAULT_BASE_BRANCHES.find((b) => available.has(b));
   if (!baseBranch) {
     return null;
@@ -486,13 +413,8 @@ async function resolveJjBaseBranch(
   if (bmRes.code !== 0) {
     return null;
   }
-  const bookmarks = new Set(
-    bmRes.stdout
-      .split(/\r?\n/)
-      .map((s) => s.trim())
-      .filter(Boolean),
-  );
-  const baseBranch = bookmarks.has("main") ? "main" : bookmarks.has("master") ? "master" : null;
+  const bookmarks = splitNonEmptyLines(bmRes.stdout);
+  const baseBranch = DEFAULT_BASE_BRANCHES.find((b) => bookmarks.has(b)) ?? null;
   if (!baseBranch) {
     return null;
   }
@@ -522,6 +444,28 @@ async function resolveJjBaseBranch(
     return null;
   }
   return { baseBranch, baseRev };
+}
+
+function buildRepoSummary(
+  repo: DiscoveredRepo,
+  vcs: VcsKind,
+  branch: string,
+  baseInfo: { baseBranch: string; baseRev: string } | null,
+  files: GitFileEntry[],
+): GitRepoSummary {
+  return {
+    id: pathKey(repo.absPath),
+    name: path.basename(repo.absPath),
+    relPath: repo.relPath,
+    absPath: repo.absPath,
+    vcs,
+    branch,
+    ...(baseInfo ? { baseBranch: baseInfo.baseBranch, baseRev: baseInfo.baseRev } : {}),
+    isSubmodule: repo.isSubmodule,
+    isDirty: files.length > 0,
+    changedCount: new Set(files.map((f) => f.path)).size,
+    files,
+  };
 }
 
 async function getGitRepoSummary(
@@ -554,21 +498,8 @@ async function getGitRepoSummary(
     files =
       statusRes.code === 0 ? parsePorcelainZ(statusRes.stdout, repo.absPath, touchedSet) : [];
   }
-  const uniqueFiles = new Set(files.map((f) => f.path)).size;
 
-  return {
-    id: normKey(repo.absPath),
-    name: path.basename(repo.absPath),
-    relPath: repo.relPath,
-    absPath: repo.absPath,
-    vcs: "git",
-    branch,
-    ...(baseInfo ? { baseBranch: baseInfo.baseBranch, baseRev: baseInfo.baseRev } : {}),
-    isSubmodule: repo.isSubmodule,
-    isDirty: files.length > 0,
-    changedCount: uniqueFiles,
-    files,
-  };
+  return buildRepoSummary(repo, "git", branch, baseInfo, files);
 }
 
 async function getJjRepoSummary(
@@ -579,7 +510,7 @@ async function getJjRepoSummary(
   // Run diff --summary first so jj snapshots the working copy once,
   // then query @ metadata and branch base with --ignore-working-copy to avoid lock contention.
   const workingRes = await runJj(repo.absPath, ["diff", "--summary"]);
-  if (workingRes.notFound && existsSync(path.join(repo.absPath, ".git"))) {
+  if (workingRes.notFound && hasMarker(repo.absPath, ".git")) {
     return getGitRepoSummary(repo, touchedSet, uncommittedOnly);
   }
 
@@ -610,21 +541,8 @@ async function getJjRepoSummary(
     : workingRes;
   const files =
     summaryRes.code === 0 ? parseJjSummary(summaryRes.stdout, repo.absPath, touchedSet) : [];
-  const uniqueFiles = new Set(files.map((f) => f.path)).size;
 
-  return {
-    id: normKey(repo.absPath),
-    name: path.basename(repo.absPath),
-    relPath: repo.relPath,
-    absPath: repo.absPath,
-    vcs: "jj",
-    branch,
-    ...(baseInfo ? { baseBranch: baseInfo.baseBranch, baseRev: baseInfo.baseRev } : {}),
-    isSubmodule: repo.isSubmodule,
-    isDirty: files.length > 0,
-    changedCount: uniqueFiles,
-    files,
-  };
+  return buildRepoSummary(repo, "jj", branch, baseInfo, files);
 }
 
 async function discoverAcrossRoots(
@@ -637,7 +555,7 @@ async function discoverAcrossRoots(
   const seenRoots = new Set<string>();
   for (const raw of rawRoots) {
     const resolved = path.resolve(raw);
-    const key = normKey(resolved);
+    const key = pathKey(resolved);
     if (!seenRoots.has(key)) {
       seenRoots.add(key);
       uniqueRoots.push(resolved);
@@ -650,7 +568,7 @@ async function discoverAcrossRoots(
   const byRepo = new Map<string, DiscoveredRepo>();
   for (const list of lists) {
     for (const repo of list) {
-      const key = normKey(repo.absPath);
+      const key = pathKey(repo.absPath);
       if (!byRepo.has(key)) {
         byRepo.set(key, repo);
       }
@@ -671,8 +589,8 @@ export async function getWorkspaceGitRepos(
     maxDepth,
     forceRefresh,
   );
-  const primaryKey = normKey(primaryRoot);
-  const touchedSet = new Set(touchedFiles.map((p) => normKey(p)));
+  const primaryKey = pathKey(primaryRoot);
+  const touchedSet = new Set(touchedFiles.map((p) => pathKey(p)));
 
   const summaries = await Promise.all(
     discovered.map((repo) =>
@@ -687,8 +605,8 @@ export async function getWorkspaceGitRepos(
     if (a.isDirty !== b.isDirty) {
       return a.isDirty ? -1 : 1;
     }
-    const aPrimary = normKey(a.absPath) === primaryKey;
-    const bPrimary = normKey(b.absPath) === primaryKey;
+    const aPrimary = pathKey(a.absPath) === primaryKey;
+    const bPrimary = pathKey(b.absPath) === primaryKey;
     if (aPrimary !== bPrimary) {
       return aPrimary ? -1 : 1;
     }
@@ -705,7 +623,7 @@ async function getSingleRepoVcsFlags(
 ): Promise<{ hasUncommitted: boolean; hasUnpushed: boolean }> {
   if (repo.vcs === "jj") {
     const summaryRes = await runJj(repo.absPath, ["diff", "--summary"]);
-    if (summaryRes.notFound && existsSync(path.join(repo.absPath, ".git"))) {
+    if (summaryRes.notFound && hasMarker(repo.absPath, ".git")) {
       return getSingleRepoVcsFlags({ ...repo, vcs: "git" });
     }
     const hasUncommitted = summaryRes.code === 0 && summaryRes.stdout.trim().length > 0;
@@ -785,7 +703,7 @@ export async function getGitFileDiff(
     return { ...base, isBinary: true };
   }
 
-  if (section === "working" || existsSync(path.join(absRepo, ".jj"))) {
+  if (section === "working" || hasMarker(absRepo, ".jj")) {
     const filesets =
       oldPath && oldPath !== filePath
         ? [formatJjFileset(oldPath), formatJjFileset(filePath)]
@@ -794,7 +712,7 @@ export async function getGitFileDiff(
       ? ["diff", "--git", "--context=3", "--from", baseRev, "--to", "@", ...filesets]
       : ["diff", "--git", "--context=3", ...filesets];
     const res = await runJj(absRepo, jjArgs);
-    if (!res.notFound || !existsSync(path.join(absRepo, ".git"))) {
+    if (!res.notFound || !hasMarker(absRepo, ".git")) {
       const parsed = parseUnifiedDiffToSideBySide(res.stdout);
       return { ...base, ...parsed };
     }
@@ -830,11 +748,11 @@ export async function getGitFileDiff(
   return { ...base, ...parsed };
 }
 
-export function parseGitWorktreePorcelain(
+function parseGitWorktreePorcelain(
   raw: string,
   mainRootPath: string,
 ): WorkspaceWorktree[] {
-  const mainKey = normKey(mainRootPath);
+  const mainKey = pathKey(mainRootPath);
   const blocks = raw.replace(/\r\n/g, "\n").split(/\n\n+/);
   const out: WorkspaceWorktree[] = [];
 
@@ -864,8 +782,8 @@ export function parseGitWorktreePorcelain(
       continue;
     }
 
-    const isMain = normKey(wtPath) === mainKey || out.length === 0;
-    const vcs: VcsKind = existsSync(path.join(wtPath, ".jj")) ? "jj" : "git";
+    const isMain = pathKey(wtPath) === mainKey || out.length === 0;
+    const vcs: VcsKind = hasMarker(wtPath, ".jj") ? "jj" : "git";
     const name = isMain ? path.basename(wtPath) : branch || path.basename(wtPath);
     out.push({
       path: wtPath,
@@ -881,12 +799,12 @@ export function parseGitWorktreePorcelain(
 
 export async function listWorkspaceWorktrees(workspacePath: string): Promise<WorkspaceWorktree[]> {
   const root = path.resolve(workspacePath);
-  if (!existsSync(root) || normKey(root) === normKey(os.homedir())) {
+  if (!existsSync(root) || isHomeDir(root)) {
     return [];
   }
 
-  const hasGit = existsSync(path.join(root, ".git"));
-  const hasJj = existsSync(path.join(root, ".jj"));
+  const hasGit = hasMarker(root, ".git");
+  const hasJj = hasMarker(root, ".jj");
   if (!hasGit && !hasJj) {
     return [];
   }
@@ -912,11 +830,11 @@ export async function listWorkspaceWorktrees(workspacePath: string): Promise<Wor
 export async function createWorkspaceWorktree(
   workspacePath: string,
   slug: string,
-  worktreeBaseDir = path.join(os.homedir(), ".gemini", "antigravity", "worktrees"),
+  worktreeBaseDir = geminiPath("antigravity", "worktrees"),
 ): Promise<WorkspaceWorktree> {
   const root = path.resolve(workspacePath);
-  const hasGit = existsSync(path.join(root, ".git"));
-  const hasJj = existsSync(path.join(root, ".jj"));
+  const hasGit = hasMarker(root, ".git");
+  const hasJj = hasMarker(root, ".jj");
   if (!hasGit && !hasJj) {
     throw new Error(`Workspace is not a git or jj repository: ${root}`);
   }
@@ -948,29 +866,19 @@ export async function createWorkspaceWorktree(
     targetDir = path.join(parentDir, candidateName);
   }
 
-  if (hasGit) {
-    const res = await runGit(root, ["worktree", "add", "-b", candidateName, targetDir, "HEAD"]);
-    if (res.code !== 0) {
-      throw new Error(`git worktree add failed: ${res.stderr.trim() || res.stdout.trim()}`);
-    }
-    return {
-      path: path.resolve(targetDir),
-      name: candidateName,
-      branch: candidateName,
-      isMain: false,
-      vcs: "git",
-    };
-  }
-
-  const res = await runJj(root, ["workspace", "add", "--name", candidateName, targetDir]);
+  const vcs: VcsKind = hasGit ? "git" : "jj";
+  const res = hasGit
+    ? await runGit(root, ["worktree", "add", "-b", candidateName, targetDir, "HEAD"])
+    : await runJj(root, ["workspace", "add", "--name", candidateName, targetDir]);
   if (res.code !== 0) {
-    throw new Error(`jj workspace add failed: ${res.stderr.trim() || res.stdout.trim()}`);
+    const label = hasGit ? "git worktree add" : "jj workspace add";
+    throw new Error(`${label} failed: ${res.stderr.trim() || res.stdout.trim()}`);
   }
   return {
     path: path.resolve(targetDir),
     name: candidateName,
     branch: candidateName,
     isMain: false,
-    vcs: "jj",
+    vcs,
   };
 }

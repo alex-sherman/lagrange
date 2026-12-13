@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { attachLineReader } from "./proc";
 
 export type AgyStreamEvent =
   | { kind: "init"; conversationId: string }
@@ -88,7 +89,6 @@ export async function runAgyProjectTurn(
 
     let cancelled = false;
     let settled = false;
-    let buf = "";
     let errText = "";
     let conversationId: string | null = null;
     let streamedAnyText = false;
@@ -129,15 +129,7 @@ export async function runAgyProjectTurn(
       }
     };
 
-    proc.stdout.on("data", (chunk: Buffer) => {
-      buf += chunk.toString("utf8");
-      let nl: number;
-      while ((nl = buf.indexOf("\n")) !== -1) {
-        const line = buf.slice(0, nl);
-        buf = buf.slice(nl + 1);
-        handleLine(line);
-      }
-    });
+    const lineReader = attachLineReader(proc.stdout, handleLine);
 
     proc.stderr.on("data", (chunk: Buffer) => {
       errText += chunk.toString("utf8");
@@ -152,10 +144,7 @@ export async function runAgyProjectTurn(
     });
 
     proc.on("close", (code) => {
-      if (buf.trim()) {
-        handleLine(buf);
-        buf = "";
-      }
+      lineReader.flush();
       if (settled) {
         return;
       }

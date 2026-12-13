@@ -1,17 +1,20 @@
-import crypto from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type {
-  DaemonInfo,
-  GitFileSection,
-  LanInfo,
-  PromptPayload,
-  SessionArtifact,
-  Workspace,
-  WorkspaceVcsStatus,
-  WsClientMessage,
-  WsServerMessage,
+import {
+  errorMessage,
+  isWildcardHost,
+  toLoopbackHost,
+  type DaemonInfo,
+  type GitFileSection,
+  type LanInfo,
+  type PromptPayload,
+  type SessionArtifact,
+  type SessionSummary,
+  type Workspace,
+  type WorkspaceVcsStatus,
+  type WsClientMessage,
+  type WsServerMessage,
 } from "@lagrange/shared";
 import type { ServerWebSocket } from "bun";
 import {
@@ -38,6 +41,13 @@ import {
 import { SessionManager } from "./session-manager";
 import { Store } from "./store";
 import { generateTitleForPrompt, toWorktreeSlug } from "./title-generator";
+import {
+  antigravityDataPath,
+  errorDetail,
+  pathKey,
+  readJsonFile,
+  truncateTitle,
+} from "./utils";
 
 interface WsClientData {
   subscriptions: Set<string>;
@@ -67,7 +77,26 @@ const STATIC_CONTENT_TYPES: Record<string, string> = {
 };
 
 function getSessionArtifactsDir(appDataDir: string, acpSessionId: string): string {
-  return path.join(os.homedir(), ".gemini", appDataDir, "brain", acpSessionId);
+  return antigravityDataPath(appDataDir, "brain", acpSessionId);
+}
+
+function isWithinDir(baseDir: string, resolved: string): boolean {
+  return resolved === baseDir || resolved.startsWith(baseDir + path.sep);
+}
+
+function staticResponse(
+  body: string | Blob,
+  contentType: string,
+  extraHeaders?: Record<string, string>,
+): Response {
+  return new Response(body, {
+    headers: {
+      "Content-Type": contentType,
+      "Cache-Control": "no-cache",
+      "Connection": "close",
+      ...extraHeaders,
+    },
+  });
 }
 
 function listSessionArtifactsOnDisk(appDataDir: string, acpSessionId: string): SessionArtifact[] {
@@ -94,28 +123,23 @@ function listSessionArtifactsOnDisk(appDataDir: string, acpSessionId: string): S
       }
       let summary: string | undefined;
       let updatedAt = st.mtimeMs;
-      const metaPath = `${absPath}.metadata.json`;
-      if (existsSync(metaPath)) {
-        try {
-          const meta = JSON.parse(readFileSync(metaPath, "utf8")) as {
-            summary?: string;
-            updatedAt?: string;
-            userFacing?: boolean;
-          };
-          if (meta.userFacing === false) {
-            continue;
+      const meta = readJsonFile<{
+        summary?: string;
+        updatedAt?: string;
+        userFacing?: boolean;
+      }>(`${absPath}.metadata.json`);
+      if (meta) {
+        if (meta.userFacing === false) {
+          continue;
+        }
+        if (typeof meta.summary === "string" && meta.summary.trim()) {
+          summary = meta.summary.trim();
+        }
+        if (typeof meta.updatedAt === "string") {
+          const parsed = Date.parse(meta.updatedAt);
+          if (Number.isFinite(parsed) && parsed > 0) {
+            updatedAt = Math.max(updatedAt, parsed);
           }
-          if (typeof meta.summary === "string" && meta.summary.trim()) {
-            summary = meta.summary.trim();
-          }
-          if (typeof meta.updatedAt === "string") {
-            const parsed = Date.parse(meta.updatedAt);
-            if (Number.isFinite(parsed) && parsed > 0) {
-              updatedAt = Math.max(updatedAt, parsed);
-            }
-          }
-        } catch {
-          // Ignore malformed metadata sidecar
         }
       }
       const content = readFileSync(absPath, "utf8");
@@ -152,7 +176,7 @@ async function tryServeMobileWebApp(
 
   const relPath = url.pathname.slice("/app/".length) || "index.html";
   const resolved = path.resolve(MOBILE_DIST_DIR, relPath);
-  if (resolved !== MOBILE_DIST_DIR && !resolved.startsWith(MOBILE_DIST_DIR + path.sep)) {
+  if (!isWithinDir(MOBILE_DIST_DIR, resolved)) {
     return new Response("Forbidden", { status: 403 });
   }
   if (!existsSync(resolved)) {
@@ -176,36 +200,18 @@ async function tryServeMobileWebApp(
       'href="./manifest.webmanifest"',
       `href="./manifest.webmanifest?t=${encodeURIComponent(daemonToken)}"`,
     );
-    return new Response(html, {
-      headers: {
-        "Content-Type": STATIC_CONTENT_TYPES[".html"]!,
-        "Cache-Control": "no-cache",
-        "Connection": "close",
-      },
-    });
+    return staticResponse(html, STATIC_CONTENT_TYPES[".html"]!);
   }
 
   if (relPath === "manifest.webmanifest" && hasValidToken) {
     const manifest = (await Bun.file(resolved).json()) as Record<string, unknown>;
     manifest.start_url = `/app/?t=${encodeURIComponent(daemonToken)}`;
-    return new Response(JSON.stringify(manifest), {
-      headers: {
-        "Content-Type": STATIC_CONTENT_TYPES[".webmanifest"]!,
-        "Cache-Control": "no-cache",
-        "Connection": "close",
-      },
-    });
+    return staticResponse(JSON.stringify(manifest), STATIC_CONTENT_TYPES[".webmanifest"]!);
   }
 
   const ext = path.extname(resolved).toLowerCase();
   const contentType = STATIC_CONTENT_TYPES[ext] ?? "application/octet-stream";
-  return new Response(Bun.file(resolved), {
-    headers: {
-      "Content-Type": contentType,
-      "Cache-Control": "no-cache",
-      "Connection": "close",
-    },
-  });
+  return staticResponse(Bun.file(resolved), contentType);
 }
 
 function json(data: unknown, status = 200): Response {
@@ -219,6 +225,10 @@ function json(data: unknown, status = 200): Response {
       "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
     },
   });
+}
+
+function sessionOrNotFound(session: SessionSummary | null): Response {
+  return session ? json({ session }) : json({ error: "Session not found" }, 404);
 }
 
 export function startDaemonServer(options: {
@@ -253,9 +263,9 @@ export function startDaemonServer(options: {
     if (options.config.mock) {
       return [primaryRoot];
     }
-    const wsKey = path.resolve(workspacePath).toLowerCase();
+    const wsKey = pathKey(workspacePath);
     const extra = getAntigravityProjectFoldersForPath(workspacePath).filter(
-      (p) => path.resolve(p).toLowerCase() !== wsKey,
+      (p) => pathKey(p) !== wsKey,
     );
     return [primaryRoot, ...extra];
   };
@@ -306,16 +316,10 @@ export function startDaemonServer(options: {
   };
 
   let boundPort = options.config.port;
-  const getDaemonConnection = () => {
-    const loopbackHost =
-      options.config.host === "0.0.0.0" || options.config.host === "::"
-        ? "127.0.0.1"
-        : options.config.host;
-    return {
-      url: `http://${loopbackHost}:${boundPort}`,
-      token,
-    };
-  };
+  const getDaemonConnection = () => ({
+    url: `http://${toLoopbackHost(options.config.host)}:${boundPort}`,
+    token,
+  });
 
   const sessions = new SessionManager(store, options.config, broadcast, getDaemonConnection);
   sessions.syncFromAntigravityIndex();
@@ -335,11 +339,11 @@ export function startDaemonServer(options: {
           ? []
           : readAntigravityProjectOrder();
     const rank = new Map<string, number>();
-    orderSource.forEach((p, idx) => rank.set(path.resolve(p).toLowerCase(), idx));
+    orderSource.forEach((p, idx) => rank.set(pathKey(p), idx));
 
     return [...list].sort((a, b) => {
-      const aRank = rank.get(path.resolve(a.path).toLowerCase());
-      const bRank = rank.get(path.resolve(b.path).toLowerCase());
+      const aRank = rank.get(pathKey(a.path));
+      const bRank = rank.get(pathKey(b.path));
       if (aRank !== undefined && bRank !== undefined) return aRank - bRank;
       if (aRank !== undefined) return -1;
       if (bRank !== undefined) return 1;
@@ -394,11 +398,10 @@ export function startDaemonServer(options: {
       if (url.pathname === "/lan-info" && req.method === "GET") {
         const port = server.port ?? options.config.port;
         const bindHost = options.config.host;
-        const lanEnabled = bindHost === "0.0.0.0" || bindHost === "::" || (bindHost !== "127.0.0.1" && bindHost !== "localhost");
-        const urls =
-          bindHost === "0.0.0.0" || bindHost === "::"
-            ? getLanAddresses().map((ip) => `http://${ip}:${port}`)
-            : [`http://${bindHost}:${port}`];
+        const lanEnabled = bindHost !== "127.0.0.1" && bindHost !== "localhost";
+        const urls = isWildcardHost(bindHost)
+          ? getLanAddresses().map((ip) => `http://${ip}:${port}`)
+          : [`http://${bindHost}:${port}`];
         const lanInfo: LanInfo = {
           bindHost,
           port,
@@ -443,7 +446,7 @@ export function startDaemonServer(options: {
           const seen = new Set<string>();
           const pushUnique = (ws: Workspace | undefined) => {
             if (!ws) return;
-            const key = path.resolve(ws.path).toLowerCase();
+            const key = pathKey(ws.path);
             if (seen.has(key)) return;
             seen.add(key);
             ordered.push(ws);
@@ -620,10 +623,7 @@ export function startDaemonServer(options: {
                   })
                 : null;
               const fallbackLine = promptText.split(/\r?\n/)[0]?.trim() ?? "";
-              const fallbackTitle =
-                fallbackLine.length > 52
-                  ? `${fallbackLine.slice(0, 49)}...`
-                  : fallbackLine || undefined;
+              const fallbackTitle = fallbackLine ? truncateTitle(fallbackLine) : undefined;
               const slug = generated?.slug ?? toWorktreeSlug(fallbackLine || "worktree");
               createdWorktree = await createWorkspaceWorktree(targetWorkspace.path, slug);
               sessionCwd = createdWorktree.path;
@@ -649,8 +649,7 @@ export function startDaemonServer(options: {
         if (parts[0] === "sessions" && parts.length === 2) {
           const sessionId = parts[1]!;
           if (req.method === "GET") {
-            const session = sessions.getSession(sessionId);
-            return session ? json({ session }) : json({ error: "Session not found" }, 404);
+            return sessionOrNotFound(sessions.getSession(sessionId));
           }
           if (req.method === "DELETE") {
             const ok = sessions.deleteSession(sessionId);
@@ -695,21 +694,18 @@ export function startDaemonServer(options: {
             getSessionArtifactsDir(options.config.appDataDir, session.acpSessionId),
           );
           const resolved = path.resolve(dir, name);
-          if (resolved !== dir && !resolved.startsWith(dir + path.sep)) {
+          if (!isWithinDir(dir, resolved)) {
             return json({ error: "Forbidden" }, 403);
           }
           if (!existsSync(resolved)) {
             return json({ error: "Artifact file not found" }, 404);
           }
           const ext = path.extname(resolved).toLowerCase();
-          return new Response(Bun.file(resolved), {
-            headers: {
-              "Content-Type": STATIC_CONTENT_TYPES[ext] ?? "application/octet-stream",
-              "Cache-Control": "no-cache",
-              "Connection": "close",
-              "Access-Control-Allow-Origin": "*",
-            },
-          });
+          return staticResponse(
+            Bun.file(resolved),
+            STATIC_CONTENT_TYPES[ext] ?? "application/octet-stream",
+            { "Access-Control-Allow-Origin": "*" },
+          );
         }
 
         // /sessions/:id/events
@@ -751,16 +747,13 @@ export function startDaemonServer(options: {
 
         // /sessions/:id/read
         if (parts[0] === "sessions" && parts[2] === "read" && req.method === "POST") {
-          const session = sessions.markRead(parts[1]!);
-          return session ? json({ session }) : json({ error: "Session not found" }, 404);
+          return sessionOrNotFound(sessions.markRead(parts[1]!));
         }
 
         // /sessions/:id/archive
         if (parts[0] === "sessions" && parts[2] === "archive" && req.method === "POST") {
           const body = (await req.json().catch(() => ({}))) as { archived?: boolean };
-          const archived = body.archived ?? true;
-          const session = sessions.setArchived(parts[1]!, archived);
-          return session ? json({ session }) : json({ error: "Session not found" }, 404);
+          return sessionOrNotFound(sessions.setArchived(parts[1]!, body.archived ?? true));
         }
 
         // /sessions/:id/rename
@@ -770,8 +763,7 @@ export function startDaemonServer(options: {
           if (!title) {
             return json({ error: "title is required" }, 400);
           }
-          const session = sessions.renameSession(parts[1]!, title);
-          return session ? json({ session }) : json({ error: "Session not found" }, 404);
+          return sessionOrNotFound(sessions.renameSession(parts[1]!, title));
         }
 
         // /sessions/:id/config
@@ -796,10 +788,8 @@ export function startDaemonServer(options: {
 
         return json({ error: "Not found" }, 404);
       } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        const detail = err instanceof Error ? (err.stack ?? err.message) : String(err);
-        logLine("ERROR", `HTTP ${req.method} ${url.pathname} failed: ${detail}`);
-        return json({ error: message }, 500);
+        logLine("ERROR", `HTTP ${req.method} ${url.pathname} failed: ${errorDetail(err)}`);
+        return json({ error: errorMessage(err) }, 500);
       }
     },
     websocket: {

@@ -1,4 +1,5 @@
 import { useCallback, useState } from "react";
+import { errorMessage } from "@lagrange/shared";
 import {
   normalizeBaseUrl,
   parsePairingPayload,
@@ -60,7 +61,7 @@ export function ConnectionScreen({
         }
         onConnected({ baseUrl, token });
       } catch (err) {
-        const detail = err instanceof Error ? err.message : String(err);
+        const detail = errorMessage(err);
         setError(
           `Could not reach ${baseUrl}. Make sure the daemon is running with LAN enabled (bun run daemon:lan) and your phone is on the same Wi-Fi. (${detail})`,
         );

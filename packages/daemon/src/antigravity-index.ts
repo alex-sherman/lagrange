@@ -1,9 +1,17 @@
 import { Database } from "bun:sqlite";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { getAntigravityTranscriptMtime } from "./antigravity-transcript";
+import {
+  antigravityDataPath,
+  geminiPath,
+  isHomeDir,
+  pathKey,
+  readJsonFile,
+  truncateTitle,
+} from "./utils";
 
 export interface AntigravityConversationMeta {
   conversationId: string;
@@ -36,10 +44,11 @@ interface SummaryRow {
 
 function deriveSummaryTitle(title: string, preview: string): string {
   const cleanTitle = title.trim();
-  if (cleanTitle) return cleanTitle;
-  const line = preview.trim().split(/\r?\n/)[0] ?? "";
-  if (!line) return "Untitled";
-  return line.length > 52 ? `${line.slice(0, 49)}...` : line;
+  if (cleanTitle) {
+    return cleanTitle;
+  }
+  const firstLine = preview.trim().split(/\r?\n/)[0] ?? "";
+  return truncateTitle(firstLine, "Untitled");
 }
 
 function parseUriToPath(uri: string): string | null {
@@ -66,45 +75,42 @@ function parseFirstWorkspaceUri(raw: string): string | null {
 
 export function readAntigravityProjects(): Map<string, AntigravityProjectMeta> {
   const result = new Map<string, AntigravityProjectMeta>();
-  const projDir = path.join(os.homedir(), ".gemini", "config", "projects");
+  const projDir = geminiPath("config", "projects");
   if (!existsSync(projDir)) return result;
 
   try {
     for (const file of readdirSync(projDir)) {
       if (!file.endsWith(".json")) continue;
-      try {
-        const raw = JSON.parse(readFileSync(path.join(projDir, file), "utf8")) as {
-          id?: string;
-          name?: string;
-          archived?: boolean;
-          isArchived?: boolean;
-          sidecar?: unknown;
-          projectResources?: {
-            resources?: { folderUri?: string; gitFolder?: { folderUri?: string } }[];
-          };
+      const raw = readJsonFile<{
+        id?: string;
+        name?: string;
+        archived?: boolean;
+        isArchived?: boolean;
+        sidecar?: unknown;
+        projectResources?: {
+          resources?: { folderUri?: string; gitFolder?: { folderUri?: string } }[];
         };
-        if (!raw.id || raw.sidecar) continue;
-        const resources = raw.projectResources?.resources ?? [];
-        const folderPaths: string[] = [];
-        const seen = new Set<string>();
-        for (const res of resources) {
-          const uri = res?.folderUri ?? res?.gitFolder?.folderUri ?? "";
-          const resolved = parseUriToPath(uri);
-          if (resolved && !seen.has(resolved.toLowerCase())) {
-            seen.add(resolved.toLowerCase());
-            folderPaths.push(resolved);
-          }
+      }>(path.join(projDir, file));
+      if (!raw?.id || raw.sidecar) continue;
+      const resources = raw.projectResources?.resources ?? [];
+      const folderPaths: string[] = [];
+      const seen = new Set<string>();
+      for (const res of resources) {
+        const uri = res?.folderUri ?? res?.gitFolder?.folderUri ?? "";
+        const resolved = parseUriToPath(uri);
+        const key = resolved ? pathKey(resolved) : "";
+        if (resolved && !seen.has(key)) {
+          seen.add(key);
+          folderPaths.push(resolved);
         }
-        result.set(raw.id, {
-          id: raw.id,
-          name: raw.name || "",
-          primaryPath: folderPaths[0] ?? null,
-          folderPaths,
-          archived: Boolean(raw.archived || raw.isArchived),
-        });
-      } catch {
-        // Ignore malformed project file
       }
+      result.set(raw.id, {
+        id: raw.id,
+        name: raw.name || "",
+        primaryPath: folderPaths[0] ?? null,
+        folderPaths,
+        archived: Boolean(raw.archived || raw.isArchived),
+      });
     }
   } catch {
     // Ignore read errors
@@ -116,15 +122,15 @@ export function findAntigravityProjectIdForPath(
   workspacePath: string,
   projects = readAntigravityProjects(),
 ): string | null {
-  const target = path.resolve(workspacePath).toLowerCase();
-  if (target === path.resolve(os.homedir()).toLowerCase()) {
+  if (isHomeDir(workspacePath)) {
     return "outside-of-project";
   }
+  const target = pathKey(workspacePath);
   for (const proj of projects.values()) {
     if (proj.archived || proj.folderPaths.length === 0) {
       continue;
     }
-    if (proj.folderPaths.some((p) => path.resolve(p).toLowerCase() === target)) {
+    if (proj.folderPaths.some((p) => pathKey(p) === target)) {
       return proj.id;
     }
   }
@@ -136,17 +142,17 @@ export function getAntigravityProjectFoldersForPath(
   projects = readAntigravityProjects(),
 ): string[] {
   const primary = path.resolve(workspacePath);
-  const target = primary.toLowerCase();
+  const target = pathKey(primary);
   for (const proj of projects.values()) {
     if (proj.archived || proj.folderPaths.length === 0) {
       continue;
     }
-    if (proj.folderPaths.some((p) => path.resolve(p).toLowerCase() === target)) {
+    if (proj.folderPaths.some((p) => pathKey(p) === target)) {
       const out = [primary];
       const seen = new Set([target]);
       for (const folder of proj.folderPaths) {
         const resolved = path.resolve(folder);
-        const key = resolved.toLowerCase();
+        const key = pathKey(resolved);
         if (!seen.has(key) && existsSync(resolved)) {
           seen.add(key);
           out.push(resolved);
@@ -158,8 +164,12 @@ export function getAntigravityProjectFoldersForPath(
   return [primary];
 }
 
+function summaryDbPath(appDataDir: string): string {
+  return antigravityDataPath(appDataDir, "conversation_summaries.db");
+}
+
 export function getAntigravityIndexSignature(appDataDir: string): string {
-  const dbPath = path.join(os.homedir(), ".gemini", appDataDir, "conversation_summaries.db");
+  const dbPath = summaryDbPath(appDataDir);
   const walPath = `${dbPath}-wal`;
   const statPart = (p: string): string => {
     if (!existsSync(p)) {
@@ -176,7 +186,7 @@ export function getAntigravityIndexSignature(appDataDir: string): string {
 }
 
 function withSummaryDb<T>(appDataDir: string, fallback: T, fn: (db: Database) => T): T {
-  const dbPath = path.join(os.homedir(), ".gemini", appDataDir, "conversation_summaries.db");
+  const dbPath = summaryDbPath(appDataDir);
   if (!existsSync(dbPath)) return fallback;
 
   let db: Database | null = null;
@@ -266,10 +276,9 @@ export function readRecentAntigravityConversations(
 
 export function readAntigravityProjectOrder(): string[] {
   const appStorage = path.join(os.homedir(), "AppData", "Roaming", "Antigravity", "app_storage.json");
-  if (!existsSync(appStorage)) return [];
+  const raw = readJsonFile<{ projectsOrder?: string }>(appStorage);
+  if (!raw?.projectsOrder) return [];
   try {
-    const raw = JSON.parse(readFileSync(appStorage, "utf8")) as { projectsOrder?: string };
-    if (!raw.projectsOrder) return [];
     const ids = JSON.parse(raw.projectsOrder) as unknown;
     if (!Array.isArray(ids)) return [];
     const projects = readAntigravityProjects();

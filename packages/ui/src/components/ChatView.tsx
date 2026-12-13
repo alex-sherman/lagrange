@@ -1,15 +1,18 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type {
-  AgentQuestionItem,
-  ConfigOption,
-  ContextUsage,
-  PromptAttachment,
-  PromptPayload,
-  SessionEvent,
-  SessionSummary,
-  Workspace,
-  WorkspaceWorktree,
+import {
+  errorMessage,
+  type AgentQuestionItem,
+  type ConfigOption,
+  type ContextUsage,
+  type PromptAttachment,
+  type PromptPayload,
+  type SessionEvent,
+  type SessionSummary,
+  type Workspace,
+  type WorkspaceWorktree,
 } from "@lagrange/shared";
+import { handleScrollKey, isTypingTarget } from "../utils";
+import { Dropdown } from "./Dropdown";
 import { Markdown } from "./Markdown";
 import {
   formatReviewLineTag,
@@ -66,55 +69,29 @@ function ConfigDropdown({
   option: ConfigOption;
   onSelect: (value: string) => void;
 }) {
-  const [open, setOpen] = useState(false);
-  const wrapRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    const onDocClick = (e: MouseEvent) => {
-      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
-    };
-    window.addEventListener("mousedown", onDocClick);
-    return () => window.removeEventListener("mousedown", onDocClick);
-  }, [open]);
-
   const current = option.options.find((o) => o.value === option.currentValue) ?? option.options[0];
 
   return (
-    <div className="config-dropdown" ref={wrapRef}>
-      <button
-        type="button"
-        className={`config-trigger${open ? " open" : ""}`}
-        onClick={() => setOpen((o) => !o)}
-        title={option.name}
-      >
-        <span>{current?.name ?? option.currentValue}</span>
-        <span className="config-caret">▾</span>
-      </button>
-
-      {open && (
-        <div className="config-menu">
-          {option.options.map((choice) => {
-            const active = choice.value === option.currentValue;
-            return (
-              <button
-                key={choice.value}
-                type="button"
-                className={`config-menu-item${active ? " active" : ""}`}
-                onClick={() => {
-                  onSelect(choice.value);
-                  setOpen(false);
-                }}
-              >
-                <span>{choice.name}</span>
-              </button>
-            );
-          })}
-        </div>
-      )}
-    </div>
+    <Dropdown label={<span>{current?.name ?? option.currentValue}</span>} title={option.name}>
+      {(close) =>
+        option.options.map((choice) => {
+          const active = choice.value === option.currentValue;
+          return (
+            <button
+              key={choice.value}
+              type="button"
+              className={`config-menu-item${active ? " active" : ""}`}
+              onClick={() => {
+                onSelect(choice.value);
+                close();
+              }}
+            >
+              <span>{choice.name}</span>
+            </button>
+          );
+        })
+      }
+    </Dropdown>
   );
 }
 
@@ -158,41 +135,18 @@ function ProjectDropdown({
   onSelectWorkspace,
   onPickNewProject,
 }: ProjectPickerProps) {
-  const [open, setOpen] = useState(false);
-  const wrapRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    if (!open) {
-      return;
-    }
-    const onDocClick = (e: MouseEvent) => {
-      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
-    };
-    window.addEventListener("mousedown", onDocClick);
-    return () => window.removeEventListener("mousedown", onDocClick);
-  }, [open]);
-
   const projectWorkspaces = workspaces.filter((w) => w.name !== "General");
   const current = selectedWorkspaceId
     ? projectWorkspaces.find((w) => w.id === selectedWorkspaceId) ?? null
     : null;
 
   return (
-    <div className="config-dropdown" ref={wrapRef}>
-      <button
-        type="button"
-        className={`config-trigger${open ? " open" : ""}`}
-        onClick={() => setOpen((o) => !o)}
-        title={current ? current.path : "No project (General)"}
-      >
-        <span>{current ? current.name : "No project"}</span>
-        <span className="config-caret">▾</span>
-      </button>
-
-      {open && (
-        <div className="config-menu">
+    <Dropdown
+      label={<span>{current ? current.name : "No project"}</span>}
+      title={current ? current.path : "No project (General)"}
+    >
+      {(close) => (
+        <>
           {projectWorkspaces.map((ws) => {
             const active = ws.id === selectedWorkspaceId;
             return (
@@ -203,7 +157,7 @@ function ProjectDropdown({
                 title={ws.path}
                 onClick={() => {
                   onSelectWorkspace(ws.id);
-                  setOpen(false);
+                  close();
                 }}
               >
                 <span>{ws.name}</span>
@@ -216,7 +170,7 @@ function ProjectDropdown({
             className={`config-menu-item${selectedWorkspaceId === null ? " active" : ""}`}
             onClick={() => {
               onSelectWorkspace(null);
-              setOpen(false);
+              close();
             }}
           >
             <span>No project</span>
@@ -226,15 +180,15 @@ function ProjectDropdown({
             type="button"
             className="config-menu-item"
             onClick={() => {
-              setOpen(false);
+              close();
               void onPickNewProject();
             }}
           >
             <span>+ New project...</span>
           </button>
-        </div>
+        </>
       )}
-    </div>
+    </Dropdown>
   );
 }
 
@@ -250,22 +204,6 @@ export interface WorktreePickerProps {
 }
 
 function WorktreeDropdown({ worktrees, selection, onSelect }: WorktreePickerProps) {
-  const [open, setOpen] = useState(false);
-  const wrapRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    if (!open) {
-      return;
-    }
-    const onDocClick = (e: MouseEvent) => {
-      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
-    };
-    window.addEventListener("mousedown", onDocClick);
-    return () => window.removeEventListener("mousedown", onDocClick);
-  }, [open]);
-
   const mainWt = worktrees.find((w) => w.isMain) ?? worktrees[0] ?? null;
   const extraWorktrees = worktrees.filter((w) => !w.isMain);
 
@@ -284,26 +222,16 @@ function WorktreeDropdown({ worktrees, selection, onSelect }: WorktreePickerProp
         : mainWt?.path ?? "Main repository tree";
 
   return (
-    <div className="config-dropdown" ref={wrapRef}>
-      <button
-        type="button"
-        className={`config-trigger${open ? " open" : ""}`}
-        onClick={() => setOpen((o) => !o)}
-        title={title}
-      >
-        <span>{label}</span>
-        <span className="config-caret">▾</span>
-      </button>
-
-      {open && (
-        <div className="config-menu">
+    <Dropdown label={<span>{label}</span>} title={title}>
+      {(close) => (
+        <>
           <button
             type="button"
             className={`config-menu-item${selection.mode === "main" ? " active" : ""}`}
             title={mainWt?.path}
             onClick={() => {
               onSelect({ mode: "main" });
-              setOpen(false);
+              close();
             }}
           >
             <span>Main tree</span>
@@ -314,7 +242,7 @@ function WorktreeDropdown({ worktrees, selection, onSelect }: WorktreePickerProp
             title="Create a new worktree named from your first prompt"
             onClick={() => {
               onSelect({ mode: "new" });
-              setOpen(false);
+              close();
             }}
           >
             <span>+ New worktree</span>
@@ -330,16 +258,16 @@ function WorktreeDropdown({ worktrees, selection, onSelect }: WorktreePickerProp
                 title={wt.path}
                 onClick={() => {
                   onSelect({ mode: "existing", path: wt.path, label: wt.name });
-                  setOpen(false);
+                  close();
                 }}
               >
                 <span>{wt.name}</span>
               </button>
             );
           })}
-        </div>
+        </>
       )}
-    </div>
+    </Dropdown>
   );
 }
 
@@ -363,17 +291,6 @@ interface ChatViewProps {
   onResolvePermission: (requestId: string, optionId: string) => Promise<void>;
   onToggleArchive: () => Promise<void>;
   onOpenArtifact?: (artifactName: string) => void;
-}
-
-function isOtherTypingTarget(
-  target: EventTarget | null,
-  composer: HTMLTextAreaElement | null,
-): boolean {
-  if (!(target instanceof HTMLElement) || target === composer) {
-    return false;
-  }
-  const tag = target.tagName;
-  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
 }
 
 type TimelineItem =
@@ -498,7 +415,7 @@ function QuestionCard({
         return;
       }
       const composer = composerRef.current;
-      if (isOtherTypingTarget(e.target, composer)) {
+      if (isTypingTarget(e.target, composer)) {
         return;
       }
       if (e.target === composer && composer && composer.value.length > 0) {
@@ -771,21 +688,12 @@ export function ChatView({
       }
 
       const composer = composerRef.current;
-      if (isOtherTypingTarget(e.target, composer)) {
+      if (isTypingTarget(e.target, composer)) {
         return;
       }
 
-      if (e.key === "PageDown" || e.key === "PageUp") {
-        e.preventDefault();
-        const step = Math.max(120, Math.floor(el.clientHeight * 0.85));
-        el.scrollBy({ top: e.key === "PageDown" ? step : -step });
-      } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-        if (e.target === composer && composer && composer.value.length > 0) {
-          return;
-        }
-        e.preventDefault();
-        el.scrollBy({ top: e.key === "ArrowDown" ? 80 : -80 });
-      }
+      const allowArrows = !(e.target === composer && composer && composer.value.length > 0);
+      handleScrollKey(e, el, { allowArrows });
     };
 
     window.addEventListener("keydown", onKeyDown);
@@ -818,7 +726,7 @@ export function ChatView({
     } catch (err) {
       setText(prevText);
       setAttachments(prevAttachments);
-      setSendError(err instanceof Error ? err.message : String(err));
+      setSendError(errorMessage(err));
     } finally {
       setSending(false);
     }
@@ -1004,7 +912,7 @@ export function ChatView({
         ) : (
           <div className="composer-inner">
             {sendError && (
-              <div style={{ color: "#ff8a80", fontSize: 12, fontFamily: "var(--font-mono)" }}>
+              <div style={{ color: "var(--danger-text)", fontSize: 12, fontFamily: "var(--font-mono)" }}>
                 {sendError}
               </div>
             )}

@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { SessionArtifact } from "@lagrange/shared";
+import { errorMessage, type SessionArtifact } from "@lagrange/shared";
 import type { LagrangeClient } from "../api";
 import { usePlatform } from "../platform";
+import { handleScrollKey, isTypingTarget } from "../utils";
+import { Dropdown } from "./Dropdown";
 import { Markdown } from "./Markdown";
 
 interface ArtifactsViewProps {
@@ -10,14 +12,6 @@ interface ArtifactsViewProps {
   initialArtifactName?: string | null;
   open?: boolean;
   onClose: () => void;
-}
-
-function isTypingTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) {
-    return false;
-  }
-  const tag = target.tagName;
-  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
 }
 
 function formatArtifactTitle(name: string): string {
@@ -36,9 +30,7 @@ export function ArtifactsView({
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [selectedName, setSelectedName] = useState<string | null>(initialArtifactName ?? null);
-  const [menuOpen, setMenuOpen] = useState(false);
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  const dropdownRef = useRef<HTMLDivElement | null>(null);
   const reqIdRef = useRef(0);
 
   const loadArtifacts = useCallback(async () => {
@@ -52,7 +44,7 @@ export function ArtifactsView({
       }
     } catch (err) {
       if (reqId === reqIdRef.current) {
-        setErrorMsg(err instanceof Error ? err.message : String(err));
+        setErrorMsg(errorMessage(err));
       }
     } finally {
       if (reqId === reqIdRef.current) {
@@ -120,21 +112,7 @@ export function ArtifactsView({
   );
 
   useEffect(() => {
-    if (!menuOpen) {
-      return;
-    }
-    const onDocClick = (e: MouseEvent) => {
-      if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
-        setMenuOpen(false);
-      }
-    };
-    window.addEventListener("mousedown", onDocClick);
-    return () => window.removeEventListener("mousedown", onDocClick);
-  }, [menuOpen]);
-
-  useEffect(() => {
     if (!open) {
-      setMenuOpen(false);
       return;
     }
     const onKeyDown = (e: KeyboardEvent) => {
@@ -162,28 +140,8 @@ export function ArtifactsView({
             scrollRef.current.scrollTop = 0;
           }
         }
-      } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-        const el = scrollRef.current;
-        if (!el) {
-          return;
-        }
-        e.preventDefault();
-        el.scrollBy({ top: e.key === "ArrowDown" ? 80 : -80 });
-      } else if (e.key === "PageDown" || e.key === "PageUp") {
-        const el = scrollRef.current;
-        if (!el) {
-          return;
-        }
-        e.preventDefault();
-        const step = Math.max(120, Math.floor(el.clientHeight * 0.85));
-        el.scrollBy({ top: e.key === "PageDown" ? step : -step });
-      } else if (e.key === "Home" || e.key === "End") {
-        const el = scrollRef.current;
-        if (!el) {
-          return;
-        }
-        e.preventDefault();
-        el.scrollTop = e.key === "Home" ? 0 : el.scrollHeight;
+      } else {
+        handleScrollKey(e, scrollRef.current, { homeEnd: true });
       }
     };
 
@@ -196,41 +154,38 @@ export function ArtifactsView({
       <div className="review-toolbar">
         <div className="artifacts-selector">
           {artifacts.length > 1 && activeArtifact ? (
-            <div className="config-dropdown" ref={dropdownRef}>
-              <button
-                type="button"
-                className={`config-trigger artifact-dropdown-trigger${menuOpen ? " open" : ""}`}
-                title={activeArtifact.name}
-                onClick={() => setMenuOpen((o) => !o)}
-              >
+            <Dropdown
+              label={
                 <span className="artifact-dropdown-label">
                   {formatArtifactTitle(activeArtifact.name)}
                 </span>
-                <span className="config-caret">▾</span>
-              </button>
-              {menuOpen && (
-                <div className="config-menu down">
-                  {artifacts.map((art) => (
-                    <button
-                      key={art.name}
-                      type="button"
-                      className={`config-menu-item${activeArtifact.name === art.name ? " active" : ""}`}
-                      title={art.name}
-                      onClick={() => {
-                        setSelectedName(art.name);
-                        setMenuOpen(false);
-                        if (scrollRef.current) {
-                          scrollRef.current.scrollTop = 0;
-                          scrollRef.current.focus({ preventScroll: true });
-                        }
-                      }}
-                    >
-                      <span>{formatArtifactTitle(art.name)}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
+              }
+              title={activeArtifact.name}
+              triggerClassName="artifact-dropdown-trigger"
+              menuDown
+              resetOn={open}
+            >
+              {(close) =>
+                artifacts.map((art) => (
+                  <button
+                    key={art.name}
+                    type="button"
+                    className={`config-menu-item${activeArtifact.name === art.name ? " active" : ""}`}
+                    title={art.name}
+                    onClick={() => {
+                      setSelectedName(art.name);
+                      close();
+                      if (scrollRef.current) {
+                        scrollRef.current.scrollTop = 0;
+                        scrollRef.current.focus({ preventScroll: true });
+                      }
+                    }}
+                  >
+                    <span>{formatArtifactTitle(art.name)}</span>
+                  </button>
+                ))
+              }
+            </Dropdown>
           ) : (
             <span className="review-toolbar-summary">
               {loading

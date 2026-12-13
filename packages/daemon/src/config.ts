@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import os from "node:os";
 import path from "node:path";
 import type { DaemonInfo } from "@lagrange/shared";
+import { readJsonFile } from "./utils";
 
 export interface DaemonConfig {
   host: string;
@@ -21,7 +22,7 @@ export function getDataDir(): string {
   return dir;
 }
 
-export function resolveAgyPath(override?: string): string {
+function resolveAgyPath(override?: string): string {
   if (override && existsSync(override)) return override;
   const onPath = Bun.which("agy");
   if (onPath) return onPath;
@@ -31,15 +32,6 @@ export function resolveAgyPath(override?: string): string {
     if (existsSync(candidate)) return candidate;
   }
   return override || "agy";
-}
-
-function readJsonFile<T>(filePath: string): T | null {
-  if (!existsSync(filePath)) return null;
-  try {
-    return JSON.parse(readFileSync(filePath, "utf8")) as T;
-  } catch {
-    return null;
-  }
 }
 
 export function getLanAddresses(): string[] {
@@ -95,7 +87,7 @@ export function saveConfigPatch(dataDir: string, patch: Partial<DaemonConfig>): 
   writeFileSync(cfgPath, JSON.stringify(merged, null, 2), "utf8");
 }
 
-export function daemonInfoPath(dataDir: string): string {
+function daemonInfoPath(dataDir: string): string {
   return path.join(dataDir, "daemon.json");
 }
 

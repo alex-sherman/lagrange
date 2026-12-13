@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type {
-  AcpListedSession,
-  PromptPayload,
-  SessionEvent,
-  SessionSummary,
-  Workspace,
-  WorkspaceVcsStatus,
-  WorkspaceWorktree,
+import {
+  errorMessage,
+  type AcpListedSession,
+  type PromptPayload,
+  type SessionEvent,
+  type SessionSummary,
+  type Workspace,
+  type WorkspaceVcsStatus,
+  type WorkspaceWorktree,
 } from "@lagrange/shared";
 import { LagrangeClient } from "./api";
 import { ArtifactsView } from "./components/ArtifactsView";
@@ -16,12 +17,29 @@ import { MobileConnectModal } from "./components/MobileConnectModal";
 import { QuickSwitcher, type PaletteCommand } from "./components/QuickSwitcher";
 import { ReviewView, type ReviewComment } from "./components/ReviewView";
 import { Sidebar } from "./components/Sidebar";
+import { VcsIndicators } from "./components/VcsIndicators";
 import { PlatformProvider, type DaemonConnection, type PlatformAdapter } from "./platform";
+import { readStorage, writeStorage } from "./utils";
 
 type MainMode = "chat" | "review";
 type ModalMode = null | "sessions" | "commands" | "import" | "mobile-info";
 
 const INITIAL_MESSAGE_LIMIT = 20;
+const ARTIFACTS_WIDTH_KEY = "lagrange.artifactsPanelWidth.v1";
+
+function clampArtifactsWidth(width: number): number {
+  const maxWidth =
+    typeof window !== "undefined" ? Math.max(360, window.innerWidth - 320) : width;
+  return Math.max(280, Math.min(maxWidth, Math.round(width)));
+}
+
+function upsertSession(prev: SessionSummary[], incoming: SessionSummary): SessionSummary[] {
+  const exists = prev.some((s) => s.id === incoming.id);
+  const next = exists
+    ? prev.map((s) => (s.id === incoming.id ? incoming : s))
+    : [incoming, ...prev];
+  return next.sort((a, b) => b.updatedAt - a.updatedAt);
+}
 
 interface AppCommand extends PaletteCommand {
   hotkey?: { key: string; shift?: boolean; alt?: boolean };
@@ -91,26 +109,14 @@ function AppInner({ platform }: AppProps) {
   const [loadingOlderBySession, setLoadingOlderBySession] = useState<Record<string, boolean>>({});
 
   const [sidebarOpen, setSidebarOpen] = useState(!isCompact);
-  const [mainMode, setMainMode] = useState<MainMode>(() => {
-    try {
-      const saved = sessionStorage.getItem("lagrange:mainMode");
-      if (saved === "review") {
-        return saved;
-      }
-      return "chat";
-    } catch {
-      return "chat";
-    }
-  });
+  const [mainMode, setMainMode] = useState<MainMode>(() =>
+    readStorage(sessionStorage, "lagrange:mainMode") === "review" ? "review" : "chat",
+  );
   const [artifactsOpen, setArtifactsOpen] = useState(false);
   const [artifactsPanelWidth, setArtifactsPanelWidth] = useState<number>(() => {
     const fallback = typeof window !== "undefined" ? Math.round(window.innerWidth * 0.5) : 640;
-    try {
-      const saved = Number(localStorage.getItem("lagrange.artifactsPanelWidth.v1"));
-      return Number.isFinite(saved) && saved >= 280 ? saved : fallback;
-    } catch {
-      return fallback;
-    }
+    const saved = Number(readStorage(localStorage, ARTIFACTS_WIDTH_KEY));
+    return Number.isFinite(saved) && saved >= 280 ? saved : fallback;
   });
   const [resizingArtifacts, setResizingArtifacts] = useState(false);
   const [selectedArtifactName, setSelectedArtifactName] = useState<string | null>(null);
@@ -215,7 +221,7 @@ function AppInner({ platform }: AppProps) {
         }
       } catch (err) {
         if (!cancelled) {
-          setBootError(err instanceof Error ? err.message : String(err));
+          setBootError(errorMessage(err));
           setConnectionLoaded(true);
         }
       }
@@ -342,13 +348,7 @@ function AppInner({ platform }: AppProps) {
               incoming = { ...incoming, unread: false };
               void instance?.markRead(incoming.id);
             }
-            setSessions((prev) => {
-              const exists = prev.some((s) => s.id === incoming.id);
-              const next = exists
-                ? prev.map((s) => (s.id === incoming.id ? incoming : s))
-                : [incoming, ...prev];
-              return next.sort((a, b) => b.updatedAt - a.updatedAt);
-            });
+            setSessions((prev) => upsertSession(prev, incoming));
           } else if (msg.type === "session_deleted") {
             setSessions((prev) => {
               const remaining = prev.filter((s) => s.id !== msg.sessionId);
@@ -387,12 +387,7 @@ function AppInner({ platform }: AppProps) {
 
         const { wsList, sessList } = await hydrateSnapshot(instance);
         if (cancelled) return;
-        let savedSessionId: string | null = null;
-        try {
-          savedSessionId = sessionStorage.getItem("lagrange:activeSessionId");
-        } catch {
-          savedSessionId = null;
-        }
+        const savedSessionId = readStorage(sessionStorage, "lagrange:activeSessionId");
         const restored = savedSessionId ? sessList.find((s) => s.id === savedSessionId) : undefined;
         const firstActive = restored ?? sessList.find((s) => !s.archived) ?? sessList[0];
         if (firstActive) {
@@ -401,7 +396,7 @@ function AppInner({ platform }: AppProps) {
         void instance.syncAcpSessions(wsList[0]?.id);
       } catch (err) {
         if (!cancelled) {
-          setBootError(err instanceof Error ? err.message : String(err));
+          setBootError(errorMessage(err));
         }
       }
     })();
@@ -483,16 +478,8 @@ function AppInner({ platform }: AppProps) {
   }, [client, activeSessionId, draftWorkspaceId]);
 
   useEffect(() => {
-    try {
-      if (activeSessionId) {
-        sessionStorage.setItem("lagrange:activeSessionId", activeSessionId);
-      } else {
-        sessionStorage.removeItem("lagrange:activeSessionId");
-      }
-      sessionStorage.setItem("lagrange:mainMode", mainMode);
-    } catch {
-      // Ignore storage errors
-    }
+    writeStorage(sessionStorage, "lagrange:activeSessionId", activeSessionId);
+    writeStorage(sessionStorage, "lagrange:mainMode", mainMode);
   }, [activeSessionId, mainMode]);
 
   // Subscribe to active session's event stream & mark read (unsubscribe on switch)
@@ -550,6 +537,46 @@ function AppInner({ platform }: AppProps) {
     el.focus();
   }, []);
 
+  const runWithComposerFocus = useCallback(
+    (update: () => void) => {
+      if (shouldAutoFocusComposer) {
+        focusComposer(update);
+      } else {
+        update();
+      }
+    },
+    [shouldAutoFocusComposer, focusComposer],
+  );
+
+  const toggleReviewMode = useCallback(() => {
+    if (mainMode === "review") {
+      runWithComposerFocus(() => setMainMode("chat"));
+    } else {
+      setMainMode("review");
+    }
+  }, [mainMode, runWithComposerFocus]);
+
+  const closeArtifacts = useCallback(() => {
+    runWithComposerFocus(() => setArtifactsOpen(false));
+  }, [runWithComposerFocus]);
+
+  const removeReviewComment = useCallback((workspaceId: string | null, id: string) => {
+    if (!workspaceId) {
+      return;
+    }
+    setReviewCommentsByWs((prev) => ({
+      ...prev,
+      [workspaceId]: (prev[workspaceId] ?? []).filter((c) => c.id !== id),
+    }));
+  }, []);
+
+  const clearReviewComments = useCallback((workspaceId: string | null) => {
+    if (!workspaceId) {
+      return;
+    }
+    setReviewCommentsByWs((prev) => ({ ...prev, [workspaceId]: [] }));
+  }, []);
+
   // Focus the chat composer whenever returning to chat mode on desktop or tablet
   useEffect(() => {
     if (shouldAutoFocusComposer && mainMode === "chat" && !modalMode) {
@@ -603,7 +630,7 @@ function AppInner({ platform }: AppProps) {
         ? workspaces.find((w) => w.id === workspaceId) ?? null
         : activeWorkspace;
       const nextDraftWsId = targetWs && targetWs.name !== "General" ? targetWs.id : null;
-      const update = () => {
+      runWithComposerFocus(() => {
         setDraftWorkspaceId(nextDraftWsId);
         setActiveSessionId(null);
         setMainMode("chat");
@@ -611,14 +638,9 @@ function AppInner({ platform }: AppProps) {
         if (isCompact) {
           setSidebarOpen(false);
         }
-      };
-      if (shouldAutoFocusComposer) {
-        focusComposer(update);
-      } else {
-        update();
-      }
+      });
     },
-    [client, workspaces, activeWorkspace, isCompact, shouldAutoFocusComposer, focusComposer],
+    [client, workspaces, activeWorkspace, isCompact, runWithComposerFocus],
   );
 
   const handlePickNewDraftProject = useCallback(async () => {
@@ -654,11 +676,7 @@ function AppInner({ platform }: AppProps) {
         createOpts,
       );
       setDraftWorktree({ mode: "main" });
-      setSessions((prev) => {
-        const exists = prev.some((s) => s.id === created.id);
-        const next = exists ? prev.map((s) => (s.id === created.id ? created : s)) : [created, ...prev];
-        return next.sort((a, b) => b.updatedAt - a.updatedAt);
-      });
+      setSessions((prev) => upsertSession(prev, created));
       client.subscribeSession(created.id, 0, INITIAL_MESSAGE_LIMIT);
       setActiveSessionId(created.id);
       await client.sendPrompt(created.id, payload);
@@ -668,21 +686,16 @@ function AppInner({ platform }: AppProps) {
 
   const handleSelectSession = useCallback(
     (session: SessionSummary) => {
-      const update = () => {
+      runWithComposerFocus(() => {
         setActiveSessionId(session.id);
         setMainMode("chat");
         setArtifactsOpen(false);
         if (isCompact) {
           setSidebarOpen(false);
         }
-      };
-      if (shouldAutoFocusComposer) {
-        focusComposer(update);
-      } else {
-        update();
-      }
+      });
     },
-    [isCompact, shouldAutoFocusComposer, focusComposer],
+    [isCompact, runWithComposerFocus],
   );
 
   const pickNextActiveSession = useCallback(
@@ -833,17 +846,7 @@ function AppInner({ platform }: AppProps) {
         label: "Toggle Chat / Multi-Repo Review",
         shortcut: "Ctrl+G",
         hotkey: { key: "g" },
-        run: () => {
-          if (mainMode === "review") {
-            if (shouldAutoFocusComposer) {
-              focusComposer(() => setMainMode("chat"));
-            } else {
-              setMainMode("chat");
-            }
-          } else {
-            setMainMode("review");
-          }
-        },
+        run: toggleReviewMode,
       },
       {
         id: "toggle-artifacts",
@@ -852,11 +855,7 @@ function AppInner({ platform }: AppProps) {
         hotkey: { key: "t" },
         run: () => {
           if (artifactsOpen) {
-            if (shouldAutoFocusComposer) {
-              focusComposer(() => setArtifactsOpen(false));
-            } else {
-              setArtifactsOpen(false);
-            }
+            closeArtifacts();
           } else if (activeSessionId) {
             setArtifactsOpen(true);
             if (isCompact) {
@@ -945,9 +944,9 @@ function AppInner({ platform }: AppProps) {
     platform.pickWorkspaceFolder,
     isMobile,
     isCompact,
-    mainMode,
     artifactsOpen,
-    shouldAutoFocusComposer,
+    toggleReviewMode,
+    closeArtifacts,
     focusComposer,
   ]);
 
@@ -1133,9 +1132,7 @@ function AppInner({ platform }: AppProps) {
       document.body.style.cursor = "col-resize";
 
       const onMove = (ev: MouseEvent) => {
-        const maxWidth = Math.max(360, window.innerWidth - 320);
-        const next = Math.max(280, Math.min(maxWidth, Math.round(startWidth + (startX - ev.clientX))));
-        setArtifactsPanelWidth(next);
+        setArtifactsPanelWidth(clampArtifactsWidth(startWidth + (startX - ev.clientX)));
       };
       const onUp = (ev: MouseEvent) => {
         window.removeEventListener("mousemove", onMove);
@@ -1143,13 +1140,8 @@ function AppInner({ platform }: AppProps) {
         setResizingArtifacts(false);
         document.body.style.userSelect = "";
         document.body.style.cursor = "";
-        const maxWidth = Math.max(360, window.innerWidth - 320);
-        const finalWidth = Math.max(280, Math.min(maxWidth, Math.round(startWidth + (startX - ev.clientX))));
-        try {
-          localStorage.setItem("lagrange.artifactsPanelWidth.v1", String(finalWidth));
-        } catch {
-          // Ignore storage errors.
-        }
+        const finalWidth = clampArtifactsWidth(startWidth + (startX - ev.clientX));
+        writeStorage(localStorage, ARTIFACTS_WIDTH_KEY, String(finalWidth));
       };
 
       window.addEventListener("mousemove", onMove);
@@ -1197,6 +1189,22 @@ function AppInner({ platform }: AppProps) {
   const backdropOpacity = Math.max(sidebarProgress, artifactsProgress);
   const anyDrawerDragging = sidebarDragPx !== null || artifactsDragPx !== null;
   const activeVcsStatus = activeWorkspace ? vcsStatusByWs[activeWorkspace.id] : undefined;
+  const sidebarNode = (
+    <Sidebar
+      workspaces={workspaces}
+      vcsStatusByWs={vcsStatusByWs}
+      sessions={sessions}
+      activeSessionId={activeSessionId}
+      activeWorkspaceId={activeWorkspace?.id ?? null}
+      onSelectSession={handleSelectSession}
+      onNewSession={(wsId) => void handleNewSession(wsId)}
+      onReorderWorkspaces={(ids) => void handleReorderWorkspaces(ids)}
+      onRenameSession={handleRenameSession}
+      onArchiveSession={handleArchiveSession}
+      onOpenSessionFolder={handleOpenSessionFolder}
+      onDeleteSession={handleDeleteSession}
+    />
+  );
 
   return (
     <div className={`app-shell${isMobile ? " platform-mobile" : ""}${isCompact ? " layout-compact" : ""}`}>
@@ -1229,27 +1237,10 @@ function AppInner({ platform }: AppProps) {
                 type="button"
                 aria-pressed={mainMode === "review"}
                 className={`topbar-diff-toggle${mainMode === "review" ? " active" : ""}`}
-                onClick={() => {
-                  if (mainMode === "review") {
-                    if (shouldAutoFocusComposer) {
-                      focusComposer(() => setMainMode("chat"));
-                    } else {
-                      setMainMode("chat");
-                    }
-                  } else {
-                    setMainMode("review");
-                  }
-                }}
+                onClick={toggleReviewMode}
               >
                 <span>Diff</span>
-                {activeVcsStatus?.hasUncommitted && (
-                  <span className="vcs-dot uncommitted" title="Uncommitted changes" />
-                )}
-                {activeVcsStatus?.hasUnpushed && (
-                  <span className="vcs-arrow unpushed" title="Unpushed commits">
-                    ↑
-                  </span>
-                )}
+                <VcsIndicators status={activeVcsStatus} />
               </button>
               {isMobile && (
                 <button
@@ -1367,38 +1358,10 @@ function AppInner({ platform }: AppProps) {
                 : undefined
             }
           >
-            <Sidebar
-              workspaces={workspaces}
-              vcsStatusByWs={vcsStatusByWs}
-              sessions={sessions}
-              activeSessionId={activeSessionId}
-              activeWorkspaceId={activeWorkspace?.id ?? null}
-              onSelectSession={handleSelectSession}
-              onNewSession={(wsId) => void handleNewSession(wsId)}
-              onReorderWorkspaces={(ids) => void handleReorderWorkspaces(ids)}
-              onRenameSession={handleRenameSession}
-              onArchiveSession={handleArchiveSession}
-              onOpenSessionFolder={handleOpenSessionFolder}
-              onDeleteSession={handleDeleteSession}
-            />
+            {sidebarNode}
           </div>
         ) : (
-          sidebarOpen && (
-            <Sidebar
-              workspaces={workspaces}
-              vcsStatusByWs={vcsStatusByWs}
-              sessions={sessions}
-              activeSessionId={activeSessionId}
-              activeWorkspaceId={activeWorkspace?.id ?? null}
-              onSelectSession={handleSelectSession}
-              onNewSession={(wsId) => void handleNewSession(wsId)}
-              onReorderWorkspaces={(ids) => void handleReorderWorkspaces(ids)}
-              onRenameSession={handleRenameSession}
-              onArchiveSession={handleArchiveSession}
-              onOpenSessionFolder={handleOpenSessionFolder}
-              onDeleteSession={handleDeleteSession}
-            />
-          )
+          sidebarOpen && sidebarNode
         )}
 
         <main className="main-pane">
@@ -1430,23 +1393,8 @@ function AppInner({ platform }: AppProps) {
               reviewComments={
                 activeWorkspace ? (reviewCommentsByWs[activeWorkspace.id] ?? []) : []
               }
-              onRemoveReviewComment={(id) => {
-                if (!activeWorkspace) {
-                  return;
-                }
-                setReviewCommentsByWs((prev) => ({
-                  ...prev,
-                  [activeWorkspace.id]: (prev[activeWorkspace.id] ?? []).filter(
-                    (c) => c.id !== id,
-                  ),
-                }));
-              }}
-              onClearReviewComments={() => {
-                if (!activeWorkspace) {
-                  return;
-                }
-                setReviewCommentsByWs((prev) => ({ ...prev, [activeWorkspace.id]: [] }));
-              }}
+              onRemoveReviewComment={(id) => removeReviewComment(activeWorkspace?.id ?? null, id)}
+              onClearReviewComments={() => clearReviewComments(activeWorkspace?.id ?? null)}
               onLoadOlder={() => handleLoadOlder(activeSession.id)}
               onSendPrompt={async (payload: PromptPayload) => {
                 await client.sendPrompt(activeSession.id, payload);
@@ -1481,21 +1429,8 @@ function AppInner({ platform }: AppProps) {
               reviewComments={
                 draftWorkspaceId ? (reviewCommentsByWs[draftWorkspaceId] ?? []) : []
               }
-              onRemoveReviewComment={(id) => {
-                if (!draftWorkspaceId) {
-                  return;
-                }
-                setReviewCommentsByWs((prev) => ({
-                  ...prev,
-                  [draftWorkspaceId]: (prev[draftWorkspaceId] ?? []).filter((c) => c.id !== id),
-                }));
-              }}
-              onClearReviewComments={() => {
-                if (!draftWorkspaceId) {
-                  return;
-                }
-                setReviewCommentsByWs((prev) => ({ ...prev, [draftWorkspaceId]: [] }));
-              }}
+              onRemoveReviewComment={(id) => removeReviewComment(draftWorkspaceId, id)}
+              onClearReviewComments={() => clearReviewComments(draftWorkspaceId)}
               projectPicker={{
                 workspaces,
                 selectedWorkspaceId: draftWorkspaceId,
@@ -1545,12 +1480,7 @@ function AppInner({ platform }: AppProps) {
           artifactsOpen && (
             <aside
               className="artifacts-panel"
-              style={{
-                width: Math.min(
-                  artifactsPanelWidth,
-                  typeof window !== "undefined" ? Math.max(360, window.innerWidth - 320) : artifactsPanelWidth,
-                ),
-              }}
+              style={{ width: clampArtifactsWidth(artifactsPanelWidth) }}
             >
               <div
                 className={`artifacts-resize-handle${resizingArtifacts ? " active" : ""}`}
@@ -1558,11 +1488,7 @@ function AppInner({ platform }: AppProps) {
                 onDoubleClick={() => {
                   const half = Math.round(window.innerWidth * 0.5);
                   setArtifactsPanelWidth(half);
-                  try {
-                    localStorage.setItem("lagrange.artifactsPanelWidth.v1", String(half));
-                  } catch {
-                    // Ignore storage errors.
-                  }
+                  writeStorage(localStorage, ARTIFACTS_WIDTH_KEY, String(half));
                 }}
                 role="separator"
                 aria-orientation="vertical"
@@ -1574,13 +1500,7 @@ function AppInner({ platform }: AppProps) {
                 sessionId={activeSession.id}
                 initialArtifactName={selectedArtifactName}
                 open={artifactsOpen}
-                onClose={() => {
-                  if (shouldAutoFocusComposer) {
-                    focusComposer(() => setArtifactsOpen(false));
-                  } else {
-                    setArtifactsOpen(false);
-                  }
-                }}
+                onClose={closeArtifacts}
               />
             </aside>
           )

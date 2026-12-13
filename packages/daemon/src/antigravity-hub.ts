@@ -1,7 +1,8 @@
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import os from "node:os";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
+import { errorMessage } from "@lagrange/shared";
 import { logLine } from "./logger";
+import { antigravityDataPath, readJsonFile } from "./utils";
 
 export interface AntigravityHubInfo {
   pid: number;
@@ -28,8 +29,7 @@ export function discoverAntigravityHub(
   appDataDir = "antigravity",
   daemonDirOverride?: string,
 ): AntigravityHubInfo | null {
-  const daemonDir =
-    daemonDirOverride ?? path.join(os.homedir(), ".gemini", appDataDir, "daemon");
+  const daemonDir = daemonDirOverride ?? antigravityDataPath(appDataDir, "daemon");
   if (!existsSync(daemonDir)) {
     return null;
   }
@@ -54,29 +54,26 @@ export function discoverAntigravityHub(
   entries.sort((a, b) => b.mtimeMs - a.mtimeMs);
 
   for (const entry of entries) {
-    try {
-      const parsed = JSON.parse(readFileSync(entry.filePath, "utf8")) as Partial<AntigravityHubInfo>;
-      if (
-        typeof parsed.pid !== "number" ||
-        typeof parsed.httpPort !== "number" ||
-        typeof parsed.csrfToken !== "string" ||
-        !parsed.csrfToken
-      ) {
-        continue;
-      }
-      if (!isPidAlive(parsed.pid)) {
-        continue;
-      }
-      return {
-        pid: parsed.pid,
-        httpPort: parsed.httpPort,
-        httpsPort: typeof parsed.httpsPort === "number" ? parsed.httpsPort : undefined,
-        lsVersion: typeof parsed.lsVersion === "string" ? parsed.lsVersion : undefined,
-        csrfToken: parsed.csrfToken,
-      };
-    } catch {
-      // Skip malformed hub files
+    const parsed = readJsonFile<Partial<AntigravityHubInfo>>(entry.filePath);
+    if (
+      !parsed ||
+      typeof parsed.pid !== "number" ||
+      typeof parsed.httpPort !== "number" ||
+      typeof parsed.csrfToken !== "string" ||
+      !parsed.csrfToken
+    ) {
+      continue;
     }
+    if (!isPidAlive(parsed.pid)) {
+      continue;
+    }
+    return {
+      pid: parsed.pid,
+      httpPort: parsed.httpPort,
+      httpsPort: typeof parsed.httpsPort === "number" ? parsed.httpsPort : undefined,
+      lsVersion: typeof parsed.lsVersion === "string" ? parsed.lsVersion : undefined,
+      csrfToken: parsed.csrfToken,
+    };
   }
 
   return null;
@@ -116,8 +113,7 @@ async function callConversationService<T>(
     }
     return (await res.json()) as T;
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    logLine("WARN", `ConversationService/${method} error (port=${hub.httpPort}): ${msg}`);
+    logLine("WARN", `ConversationService/${method} error (port=${hub.httpPort}): ${errorMessage(err)}`);
     return null;
   }
 }
