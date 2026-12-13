@@ -107,6 +107,7 @@ describe("Lagrange MCP server", () => {
       "send_message",
       "create_session",
       "rename_session",
+      "spawn_detached",
     ]);
   });
 
@@ -168,5 +169,67 @@ describe("Lagrange MCP server", () => {
     });
     expect(renamed.sessionId).toBe(created.id);
     expect(renamed.title).toBe("Renamed Worker");
+  });
+
+  test("spawns a detached process via daemon and surfaces errors for missing binaries", async () => {
+    const markerFile = path.join(tmpRoot, "detached-marker.txt");
+    const spawned = await callTool<{
+      pid: number;
+      command: string;
+      args: string[];
+      cwd: string;
+    }>("spawn_detached", {
+      command: process.execPath,
+      args: [
+        "-e",
+        `require("node:fs").writeFileSync(${JSON.stringify(markerFile)}, "ok", "utf8")`,
+      ],
+      hideWindow: true,
+    });
+    expect(spawned.pid).toBeGreaterThan(0);
+    expect(spawned.cwd).toBe(tmpRoot);
+
+    let wrote = false;
+    for (let i = 0; i < 40; i++) {
+      if (await Bun.file(markerFile).exists()) {
+        wrote = true;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    expect(wrote).toBe(true);
+
+    const errRes = await handle({
+      jsonrpc: "2.0",
+      id: 99,
+      method: "tools/call",
+      params: { name: "spawn_detached", arguments: { command: "nonexistent_lagrange_bin_xyz" } },
+    });
+    const errResult = errRes!.result as { isError?: boolean; content: Array<{ text: string }> };
+    expect(errResult.isError).toBe(true);
+  });
+
+  test("detached process does not hold the daemon listening port after daemon stops", async () => {
+    const sleeper = await callTool<{ pid: number }>("spawn_detached", {
+      command: process.execPath,
+      args: ["-e", "setTimeout(() => {}, 15000)"],
+      hideWindow: true,
+    });
+    expect(sleeper.pid).toBeGreaterThan(0);
+
+    const prevPort = daemon.info.port;
+    daemon.stop();
+    try {
+      // Re-binding the exact same port while the detached child is still alive must succeed
+      const cfg = loadConfig(tmpRoot, { host: "127.0.0.1", port: prevPort, mock: true });
+      daemon = startDaemonServer({ dataDir: tmpRoot, config: cfg });
+      expect(daemon.info.port).toBe(prevPort);
+    } finally {
+      try {
+        process.kill(sleeper.pid);
+      } catch {
+        // Already exited
+      }
+    }
   });
 });

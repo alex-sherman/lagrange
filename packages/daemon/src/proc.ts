@@ -1,5 +1,7 @@
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import os from "node:os";
+import path from "node:path";
 
 export interface ProcessResult {
   code: number;
@@ -77,6 +79,99 @@ export function runProcess(
         finish({ code: -1, stdout: "", stderr: "Failed to write stdin" });
       }
     }
+  });
+}
+
+export interface SpawnDetachedOptions {
+  cwd?: string;
+  env?: Record<string, string>;
+  hideWindow?: boolean;
+}
+
+export interface SpawnDetachedResult {
+  pid: number;
+  command: string;
+  args: string[];
+  cwd: string;
+}
+
+function quoteWinArg(arg: string): string {
+  if (arg.length === 0) {
+    return '""';
+  }
+  if (!/[\s"]/.test(arg)) {
+    return arg;
+  }
+  const escaped = arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, "$1$1");
+  return `"${escaped}"`;
+}
+
+const WIN_DETACHED_PS_SCRIPT = [
+  "$ErrorActionPreference = 'Stop'",
+  "$cfg = [Console]::In.ReadToEnd() | ConvertFrom-Json",
+  "$p = @{ FilePath = $cfg.command; WorkingDirectory = $cfg.cwd; WindowStyle = $cfg.windowStyle; PassThru = $true }",
+  "if ($cfg.argsLine) { $p.ArgumentList = $cfg.argsLine }",
+  "$proc = Start-Process @p",
+  "Write-Output $proc.Id",
+].join("; ");
+
+export async function spawnDetachedProcess(
+  command: string,
+  args: string[] = [],
+  options: SpawnDetachedOptions = {},
+): Promise<SpawnDetachedResult> {
+  const cwd = options.cwd ? path.resolve(options.cwd) : process.cwd();
+  if (!existsSync(cwd)) {
+    throw new Error(`Working directory does not exist: ${cwd}`);
+  }
+  const env = options.env ? { ...process.env, ...options.env } : process.env;
+
+  if (process.platform === "win32") {
+    // On Windows, node:child_process.spawn inherits Bun.serve's listening socket handle into
+    // detached children, blocking daemon restart on port 4555 while the child is alive.
+    // PowerShell Start-Process uses ShellExecuteEx (bInheritHandles=FALSE), so the launched
+    // process inherits zero sockets or file descriptors from the daemon.
+    const payload = JSON.stringify({
+      command,
+      argsLine: args.map(quoteWinArg).join(" "),
+      cwd,
+      windowStyle: options.hideWindow ? "Hidden" : "Normal",
+    });
+    const res = await runProcess(
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", WIN_DETACHED_PS_SCRIPT],
+      { env, stdin: payload, timeoutMs: 10_000, label: "spawn-detached" },
+    );
+    if (res.code !== 0) {
+      throw new Error(res.stderr.trim() || `Failed to spawn ${command} (exit ${res.code})`);
+    }
+    const pid = Number(res.stdout.trim().split(/\r?\n/).pop());
+    return { pid: Number.isFinite(pid) ? pid : 0, command, args, cwd };
+  }
+
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const proc = spawn(command, args, {
+      cwd,
+      env,
+      detached: true,
+      stdio: "ignore",
+    });
+    proc.once("error", (err) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      reject(err);
+    });
+    proc.once("spawn", () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      proc.unref();
+      resolve({ pid: proc.pid ?? 0, command, args, cwd });
+    });
   });
 }
 

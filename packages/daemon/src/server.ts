@@ -38,6 +38,7 @@ import {
   invalidateRepoDiscoveryCache,
   listWorkspaceWorktrees,
 } from "./git";
+import { spawnDetachedProcess } from "./proc";
 import { SessionManager } from "./session-manager";
 import { Store } from "./store";
 import { generateTitleForPrompt, toWorktreeSlug } from "./title-generator";
@@ -784,6 +785,40 @@ export function startDaemonServer(options: {
           }
           const resolved = sessions.resolvePermission(parts[1]!, body.requestId, body.optionId);
           return resolved ? json({ ok: true }) : json({ error: "No matching pending approval" }, 404);
+        }
+
+        // /process/spawn — launch a detached process outside agy acp's lifetime
+        if (parts[0] === "process" && parts[1] === "spawn" && parts.length === 2 && req.method === "POST") {
+          const body = (await req.json()) as {
+            command?: string;
+            args?: unknown;
+            cwd?: string;
+            env?: unknown;
+            hideWindow?: boolean;
+          };
+          const command = typeof body.command === "string" ? body.command.trim() : "";
+          if (!command) {
+            return json({ error: "command is required" }, 400);
+          }
+          const args = Array.isArray(body.args)
+            ? body.args.filter((a): a is string => typeof a === "string")
+            : [];
+          let env: Record<string, string> | undefined;
+          if (body.env && typeof body.env === "object" && !Array.isArray(body.env)) {
+            env = {};
+            for (const [k, v] of Object.entries(body.env as Record<string, unknown>)) {
+              if (typeof v === "string") {
+                env[k] = v;
+              }
+            }
+          }
+          const cwd = typeof body.cwd === "string" && body.cwd.trim() ? body.cwd.trim() : undefined;
+          const result = await spawnDetachedProcess(command, args, {
+            cwd,
+            env,
+            hideWindow: Boolean(body.hideWindow),
+          });
+          return json(result, 201);
         }
 
         return json({ error: "Not found" }, 404);

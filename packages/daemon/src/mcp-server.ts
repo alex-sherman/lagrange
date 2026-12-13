@@ -49,8 +49,8 @@ const SERVER_INFO = {
 };
 
 const SERVER_INSTRUCTIONS = [
-  "Lagrange session coordination MCP server.",
-  "Use these tools to inspect the current conversation, discover other Lagrange sessions, read their recent messages, or send messages to another conversation.",
+  "Lagrange session coordination and detached process launcher MCP server.",
+  "Use these tools to inspect the current conversation, discover other Lagrange sessions, read their recent messages, send messages to another conversation, or launch detached processes that outlive turn cancellation.",
   "Typical workflow: call list_sessions (optionally with a query) to find a target sessionId, call send_message to prompt it, and call read_session_messages to check its response.",
 ].join(" ");
 
@@ -59,6 +59,7 @@ export const LAGRANGE_SYSTEM_PROMPT_APPEND = [
   "This conversation is hosted inside Lagrange via `agy acp`.",
   "- For anything involving conversations or sessions (checking this conversation's title, listing other conversations, reading messages from another conversation, sending messages to another conversation, creating or renaming sessions), ALWAYS use the `lagrange` MCP server tools (`get_current_session`, `list_sessions`, `read_session_messages`, `send_message`, `create_session`, `rename_session`).",
   "- Do NOT use the built-in `conversations` skill or `ConversationService` HTTP API (`ANTIGRAVITY_LS_ADDRESS`), because `ConversationService` is not mounted in `agy acp` and `agy conversations list` reads a different app-data directory.",
+  "- To launch GUI applications (e.g. Unreal Editor) or long-running processes that must survive Stop/cancel or outlive this conversation, use the `lagrange` MCP tool `spawn_detached` instead of `run_command` (keep `hideWindow: false` for GUI apps; set `hideWindow: true` for headless background processes).",
 ].join("\n");
 
 const TOOLS: ToolDefinition[] = [
@@ -186,6 +187,42 @@ const TOOLS: ToolDefinition[] = [
         },
       },
       required: ["title"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "spawn_detached",
+    description:
+      "Launch a detached process via the Lagrange daemon so it survives Stop/cancel interruptions and outlives the conversation. Use this for GUI apps (e.g. Unreal Editor) or long-running background servers. Set hideWindow=false (default) for GUI apps so their window is visible, or hideWindow=true for headless background processes.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        command: {
+          type: "string",
+          description: "Executable path or command name to launch (e.g. UnrealEditor.exe, bun, python).",
+        },
+        args: {
+          type: "array",
+          items: { type: "string" },
+          description: "Optional command-line arguments.",
+        },
+        cwd: {
+          type: "string",
+          description:
+            "Optional working directory. Defaults to the current session's working directory or workspace path.",
+        },
+        env: {
+          type: "object",
+          additionalProperties: { type: "string" },
+          description: "Optional extra environment variables merged on top of the daemon's environment.",
+        },
+        hideWindow: {
+          type: "boolean",
+          description:
+            "Hide the spawned window on Windows (default false). Keep false for GUI apps like Unreal Editor; set true for headless background scripts/servers.",
+        },
+      },
+      required: ["command"],
       additionalProperties: false,
     },
   },
@@ -462,6 +499,45 @@ export function createLagrangeMcpHandler(config: McpServerConfig) {
         sessionId: session.id,
         title: session.title,
       });
+    }
+
+    if (name === "spawn_detached") {
+      const command = optStr(args.command);
+      if (!command) {
+        return errorResult("command is required.");
+      }
+      const cmdArgs = Array.isArray(args.args)
+        ? args.args.filter((a): a is string => typeof a === "string")
+        : [];
+      let cwd = optStr(args.cwd) || undefined;
+      if (!cwd && config.currentSessionId) {
+        try {
+          const [session, workspaces] = await Promise.all([
+            fetchSession(config.currentSessionId),
+            fetchWorkspacesMap(),
+          ]);
+          cwd = session.cwd ?? workspaces.get(session.workspaceId)?.path;
+        } catch {
+          // Fall back to daemon default cwd
+        }
+      }
+      let env: Record<string, string> | undefined;
+      if (args.env && typeof args.env === "object" && !Array.isArray(args.env)) {
+        env = {};
+        for (const [k, v] of Object.entries(args.env as Record<string, unknown>)) {
+          if (typeof v === "string") {
+            env[k] = v;
+          }
+        }
+      }
+      const hideWindow = Boolean(args.hideWindow);
+      const result = await api<{
+        pid: number;
+        command: string;
+        args: string[];
+        cwd: string;
+      }>("POST", "/process/spawn", { command, args: cmdArgs, cwd, env, hideWindow });
+      return okResult(result);
     }
 
     return errorResult(`Unknown tool: ${name}`);
