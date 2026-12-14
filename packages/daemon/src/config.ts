@@ -5,12 +5,15 @@ import path from "node:path";
 import type { DaemonInfo } from "@lagrange/shared";
 import { readJsonFile } from "./utils";
 
+export const DEFAULT_SLACK_MODEL = "gemini-4-hydrogen";
+
 export interface SlackBridgeConfig {
   enabled: boolean;
   appToken: string;
   botToken: string;
   workspacePath?: string;
   allowedUserIds: string[];
+  model?: string;
 }
 
 export interface DaemonConfig {
@@ -88,6 +91,7 @@ export function loadConfig(
                 .filter((id): id is string => typeof id === "string" && id.trim().length > 0)
                 .map((id) => id.trim())
             : [],
+          model: (process.env.LAGRANGE_SLACK_MODEL ?? rawSlack?.model)?.trim() || DEFAULT_SLACK_MODEL,
         }
       : undefined;
 

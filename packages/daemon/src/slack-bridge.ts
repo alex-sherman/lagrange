@@ -1,13 +1,8 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { DEFAULT_SLACK_MODEL, type SlackBridgeConfig } from "./config";
 
-export interface SlackBridgeConfig {
-  enabled: boolean;
-  appToken: string;
-  botToken: string;
-  workspacePath?: string;
-  allowedUserIds: string[];
-}
+export type { SlackBridgeConfig };
 
 export type SlackBridgeLogFn = (level: "INFO" | "WARN" | "ERROR", message: string) => void;
 
@@ -613,9 +608,14 @@ export class SlackBridge {
   private async createLagrangeSession(channel: string): Promise<string> {
     const workspaceId = await this.resolveWorkspaceId();
     const label = channel.startsWith("D") ? `Slack DM (${channel})` : `Slack #${channel}`;
+    const model = this.config.model?.trim() || DEFAULT_SLACK_MODEL;
     const res = await this.daemonFetch("/sessions", {
       method: "POST",
-      body: JSON.stringify({ workspaceId, title: label }),
+      body: JSON.stringify({
+        workspaceId,
+        title: label,
+        initialConfig: { model },
+      }),
     });
     if (!res.ok) {
       throw new Error(`Failed to create session (${res.status}): ${res.bodyText}`);

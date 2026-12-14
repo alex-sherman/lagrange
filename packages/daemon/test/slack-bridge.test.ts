@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { loadConfig } from "../src/config";
+import { DEFAULT_SLACK_MODEL, loadConfig } from "../src/config";
 import {
   chunkSlackText,
   markdownToMrkdwn,
@@ -59,6 +59,7 @@ interface RecordedCall {
 function createHarness(options?: {
   allowedUserIds?: string[];
   workspacePath?: string;
+  model?: string;
   staleSessionIds?: Set<string>;
   reactionError?: boolean;
   throttleMs?: number;
@@ -155,6 +156,7 @@ function createHarness(options?: {
       botToken: "xoxb-test-token",
       workspacePath: options?.workspacePath,
       allowedUserIds: options?.allowedUserIds ?? ["UALLOWED1"],
+      model: options?.model,
     },
     log: () => {},
     fetchImpl,
@@ -537,6 +539,40 @@ describe("SlackBridge allowlist, routing, deduplication, and commands", () => {
 
     h.bridge.stop();
   });
+
+  test("passes default and configured model in initialConfig when creating sessions", async () => {
+    const defaultHarness = createHarness();
+    await defaultHarness.bridge.start();
+    await defaultHarness.bridge.handleSlackEvent({
+      type: "message",
+      user: "UALLOWED1",
+      channel: "DMODEL1",
+      channel_type: "im",
+      text: "hello",
+      ts: "1700000100.0001",
+    });
+    const defaultCreate = defaultHarness.calls.find(
+      (c) => c.url === "http://127.0.0.1:4555/sessions" && c.method === "POST",
+    );
+    expect(defaultCreate?.body?.initialConfig).toEqual({ model: DEFAULT_SLACK_MODEL });
+    defaultHarness.bridge.stop();
+
+    const customHarness = createHarness({ model: "gemini-4-neon" });
+    await customHarness.bridge.start();
+    await customHarness.bridge.handleSlackEvent({
+      type: "message",
+      user: "UALLOWED1",
+      channel: "DMODEL2",
+      channel_type: "im",
+      text: "hello custom",
+      ts: "1700000100.0002",
+    });
+    const customCreate = customHarness.calls.find(
+      (c) => c.url === "http://127.0.0.1:4555/sessions" && c.method === "POST",
+    );
+    expect(customCreate?.body?.initialConfig).toEqual({ model: "gemini-4-neon" });
+    customHarness.bridge.stop();
+  });
 });
 
 describe("loadConfig slack support", () => {
@@ -546,8 +582,10 @@ describe("loadConfig slack support", () => {
 
     const prevApp = process.env.LAGRANGE_SLACK_APP_TOKEN;
     const prevBot = process.env.LAGRANGE_SLACK_BOT_TOKEN;
+    const prevModel = process.env.LAGRANGE_SLACK_MODEL;
     delete process.env.LAGRANGE_SLACK_APP_TOKEN;
     delete process.env.LAGRANGE_SLACK_BOT_TOKEN;
+    delete process.env.LAGRANGE_SLACK_MODEL;
 
     try {
       const emptyCfg = loadConfig(dir);
@@ -574,13 +612,32 @@ describe("loadConfig slack support", () => {
         botToken: "xoxb-file",
         workspacePath: "C:\\Code\\lagrange",
         allowedUserIds: ["U123"],
+        model: DEFAULT_SLACK_MODEL,
       });
+
+      writeFileSync(
+        path.join(dir, "config.json"),
+        JSON.stringify({
+          slack: {
+            enabled: true,
+            appToken: "xapp-file",
+            botToken: "xoxb-file",
+            workspacePath: "C:\\Code\\lagrange",
+            allowedUserIds: ["U123"],
+            model: "gemini-4-carbon",
+          },
+        }),
+        "utf8",
+      );
+      expect(loadConfig(dir).slack?.model).toBe("gemini-4-carbon");
 
       process.env.LAGRANGE_SLACK_APP_TOKEN = "xapp-env";
       process.env.LAGRANGE_SLACK_BOT_TOKEN = "xoxb-env";
+      process.env.LAGRANGE_SLACK_MODEL = "gemini-4-neon";
       const envCfg = loadConfig(dir);
       expect(envCfg.slack?.appToken).toBe("xapp-env");
       expect(envCfg.slack?.botToken).toBe("xoxb-env");
+      expect(envCfg.slack?.model).toBe("gemini-4-neon");
     } finally {
       if (prevApp !== undefined) {
         process.env.LAGRANGE_SLACK_APP_TOKEN = prevApp;
@@ -591,6 +648,11 @@ describe("loadConfig slack support", () => {
         process.env.LAGRANGE_SLACK_BOT_TOKEN = prevBot;
       } else {
         delete process.env.LAGRANGE_SLACK_BOT_TOKEN;
+      }
+      if (prevModel !== undefined) {
+        process.env.LAGRANGE_SLACK_MODEL = prevModel;
+      } else {
+        delete process.env.LAGRANGE_SLACK_MODEL;
       }
     }
   });
