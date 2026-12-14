@@ -1,6 +1,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   errorMessage,
+  MAX_DIFF_LINES,
   type DiffLineKind,
   type GitFileDiff,
   type GitFileEntry,
@@ -902,7 +903,7 @@ export function ReviewView({
                       )}
                       {entry?.status === "loaded" && diff?.isTooLarge && (
                         <div className="diff-card-placeholder">
-                          Diff skipped ({(diff.totalLines ?? diff.additions + diff.deletions).toLocaleString()} lines exceeds 1,000-line limit).
+                          Diff skipped ({(diff.totalLines ?? diff.additions + diff.deletions).toLocaleString()} lines exceeds {MAX_DIFF_LINES.toLocaleString()}-line limit).
                         </div>
                       )}
                       {entry?.status === "loaded" &&

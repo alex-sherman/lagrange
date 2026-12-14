@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   buildUntrackedSideBySide,
   isLikelyBinaryPath,
+  MAX_DIFF_LINES,
   parseUnifiedDiffToSideBySide,
 } from "@lagrange/shared";
 
@@ -61,28 +62,30 @@ describe("parseUnifiedDiffToSideBySide", () => {
     expect(parsed.hunks[0]?.rows[1]?.right).toEqual({ num: 2, text: "line 2", kind: "add" });
   });
 
-  test("detects binary extensions and skips diffs over 1,000 lines", () => {
+  test("detects binary extensions and skips diffs over MAX_DIFF_LINES", () => {
     expect(isLikelyBinaryPath("Content/BP_Hero.uasset")).toBe(true);
     expect(isLikelyBinaryPath("Case/Bottom.STL")).toBe(true);
     expect(isLikelyBinaryPath("src/index.ts")).toBe(false);
 
+    const bigUnifiedCount = MAX_DIFF_LINES + 5;
     const bigUnified = [
       "diff --git a/big.ts b/big.ts",
       "--- a/big.ts",
       "+++ b/big.ts",
-      "@@ -0,0 +1,1005 @@",
-      ...Array.from({ length: 1005 }, (_, i) => `+line ${i}`),
+      `@@ -0,0 +1,${bigUnifiedCount} @@`,
+      ...Array.from({ length: bigUnifiedCount }, (_, i) => `+line ${i}`),
     ].join("\n");
     const parsedBig = parseUnifiedDiffToSideBySide(bigUnified);
     expect(parsedBig.isTooLarge).toBe(true);
-    expect(parsedBig.totalLines).toBe(1005);
-    expect(parsedBig.additions).toBe(1005);
+    expect(parsedBig.totalLines).toBe(bigUnifiedCount);
+    expect(parsedBig.additions).toBe(bigUnifiedCount);
     expect(parsedBig.hunks).toHaveLength(0);
 
-    const bigUntracked = Array.from({ length: 1002 }, (_, i) => `row ${i}`).join("\n");
+    const bigUntrackedCount = MAX_DIFF_LINES + 2;
+    const bigUntracked = Array.from({ length: bigUntrackedCount }, (_, i) => `row ${i}`).join("\n");
     const parsedUntracked = buildUntrackedSideBySide(bigUntracked);
     expect(parsedUntracked.isTooLarge).toBe(true);
-    expect(parsedUntracked.totalLines).toBe(1002);
+    expect(parsedUntracked.totalLines).toBe(bigUntrackedCount);
     expect(parsedUntracked.hunks).toHaveLength(0);
   });
 });

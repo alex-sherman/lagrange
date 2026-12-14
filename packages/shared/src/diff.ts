@@ -3,7 +3,7 @@ import type { SideBySideCell, SideBySideHunk, SideBySideRow } from "./protocol";
 const EMPTY_CELL: SideBySideCell = { num: null, text: "", kind: "empty" };
 const HUNK_RE = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$/;
 
-export const MAX_DIFF_LINES = 1000;
+export const MAX_DIFF_LINES = 5000;
 
 const BINARY_EXTENSIONS = new Set([
   ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".bmp", ".tif", ".tiff", ".psd", ".tga", ".exr", ".hdr", ".dds",
