@@ -1,0 +1,597 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { loadConfig } from "../src/config";
+import {
+  chunkSlackText,
+  markdownToMrkdwn,
+  parseSlackCommand,
+  SlackBridge,
+  stripBotMention,
+  type WebSocketLike,
+} from "../src/slack-bridge";
+
+const tmpRoot = path.resolve(import.meta.dir, "../../../.test-tmp/slack-bridge-suite");
+
+class MockWebSocket implements WebSocketLike {
+  readyState = 1;
+  sent: string[] = [];
+  closed = false;
+  onopen: ((ev: unknown) => void) | null = null;
+  onmessage: ((ev: { data: unknown }) => void) | null = null;
+  onerror: ((ev: unknown) => void) | null = null;
+  onclose: ((ev: unknown) => void) | null = null;
+
+  constructor(public readonly url: string) {
+    queueMicrotask(() => {
+      if (!this.closed) {
+        this.onopen?.({});
+      }
+    });
+  }
+
+  send(data: string): void {
+    this.sent.push(data);
+  }
+
+  close(): void {
+    if (this.closed) {
+      return;
+    }
+    this.closed = true;
+    this.readyState = 3;
+    this.onclose?.({});
+  }
+
+  emitMessage(data: unknown): void {
+    const raw = typeof data === "string" ? data : JSON.stringify(data);
+    this.onmessage?.({ data: raw });
+  }
+}
+
+interface RecordedCall {
+  url: string;
+  method: string;
+  headers: Record<string, string>;
+  body: Record<string, unknown> | null;
+}
+
+function createHarness(options?: {
+  allowedUserIds?: string[];
+  workspacePath?: string;
+  staleSessionIds?: Set<string>;
+  reactionError?: boolean;
+  throttleMs?: number;
+  maxChunkLength?: number;
+}) {
+  const dataDir = path.join(tmpRoot, `case-${Math.random().toString(36).slice(2, 8)}`);
+  mkdirSync(dataDir, { recursive: true });
+
+  const calls: RecordedCall[] = [];
+  const slackSockets: MockWebSocket[] = [];
+  const daemonSockets: MockWebSocket[] = [];
+  let sessionCounter = 0;
+  let msgCounter = 0;
+  const staleIds = options?.staleSessionIds ?? new Set<string>();
+
+  const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    const method = init?.method ?? "GET";
+    const headers = (init?.headers ?? {}) as Record<string, string>;
+    const body =
+      typeof init?.body === "string" && init.body
+        ? (JSON.parse(init.body) as Record<string, unknown>)
+        : null;
+    calls.push({ url, method, headers, body });
+
+    const jsonRes = (data: unknown, status = 200) =>
+      new Response(JSON.stringify(data), {
+        status,
+        headers: { "Content-Type": "application/json" },
+      });
+
+    // Slack Web API mocks
+    if (url === "https://slack.com/api/auth.test") {
+      return jsonRes({ ok: true, user_id: "UBOT999" });
+    }
+    if (url === "https://slack.com/api/apps.connections.open") {
+      return jsonRes({ ok: true, url: "wss://mock-slack.example/socket" });
+    }
+    if (url === "https://slack.com/api/reactions.add") {
+      if (options?.reactionError) {
+        return jsonRes({ ok: false, error: "missing_scope" });
+      }
+      return jsonRes({ ok: true });
+    }
+    if (url === "https://slack.com/api/chat.postMessage") {
+      msgCounter += 1;
+      return jsonRes({ ok: true, ts: `1700000000.000${msgCounter}` });
+    }
+    if (url === "https://slack.com/api/chat.update") {
+      return jsonRes({ ok: true });
+    }
+
+    // Lagrange daemon REST mocks
+    if (url === "http://127.0.0.1:4555/workspaces" && method === "POST") {
+      return jsonRes({ workspace: { id: "ws-1", path: body?.path } }, 201);
+    }
+    if (url === "http://127.0.0.1:4555/sessions" && method === "POST") {
+      sessionCounter += 1;
+      return jsonRes({ session: { id: `sess-${sessionCounter}` } }, 201);
+    }
+    const promptMatch = url.match(/^http:\/\/127\.0\.0\.1:4555\/sessions\/([^/]+)\/prompt$/);
+    if (promptMatch && method === "POST") {
+      const sid = decodeURIComponent(promptMatch[1]!);
+      if (staleIds.has(sid)) {
+        return jsonRes({ error: "Session not found" }, 404);
+      }
+      return jsonRes({ session: { id: sid } }, 200);
+    }
+    const cancelMatch = url.match(/^http:\/\/127\.0\.0\.1:4555\/sessions\/([^/]+)\/cancel$/);
+    if (cancelMatch && method === "POST") {
+      return jsonRes({ ok: true }, 200);
+    }
+
+    return jsonRes({ error: "Not found" }, 404);
+  }) as unknown as typeof fetch;
+
+  const webSocketFactory = (url: string): WebSocketLike => {
+    const ws = new MockWebSocket(url);
+    if (url.startsWith("wss://mock-slack")) {
+      slackSockets.push(ws);
+    } else {
+      daemonSockets.push(ws);
+    }
+    return ws;
+  };
+
+  const bridge = new SlackBridge({
+    daemonUrl: "http://127.0.0.1:4555",
+    daemonToken: "test-daemon-token",
+    dataDir,
+    config: {
+      enabled: true,
+      appToken: "xapp-test-token",
+      botToken: "xoxb-test-token",
+      workspacePath: options?.workspacePath,
+      allowedUserIds: options?.allowedUserIds ?? ["UALLOWED1"],
+    },
+    log: () => {},
+    fetchImpl,
+    webSocketFactory,
+    throttleMs: options?.throttleMs ?? 1500,
+    reconnectBaseMs: 20,
+    maxChunkLength: options?.maxChunkLength ?? 3500,
+  });
+
+  return { bridge, dataDir, calls, slackSockets, daemonSockets };
+}
+
+beforeEach(() => {
+  rmSync(tmpRoot, { recursive: true, force: true });
+  mkdirSync(tmpRoot, { recursive: true });
+});
+
+afterEach(() => {
+  rmSync(tmpRoot, { recursive: true, force: true });
+});
+
+describe("markdownToMrkdwn", () => {
+  test("converts bold, links, headings, strikethrough while preserving code", () => {
+    const md = [
+      "# Heading One",
+      "## **Bold Heading**",
+      "Here is **bold text**, ~~strike~~, and [Lagrange](https://example.com/lagrange).",
+      "Inline code `**not bold** [not link](https://x.com)` stays verbatim.",
+      "```ts",
+      "// **also not bold**",
+      "# not a heading",
+      "const link = '[a](https://b.com)';",
+      "```",
+    ].join("\n");
+
+    const out = markdownToMrkdwn(md);
+    expect(out).toContain("*Heading One*");
+    expect(out).toContain("*Bold Heading*");
+    expect(out).toContain("Here is *bold text*, ~strike~, and <https://example.com/lagrange|Lagrange>.");
+    expect(out).toContain("`**not bold** [not link](https://x.com)`");
+    expect(out).toContain("// **also not bold**\n# not a heading\nconst link = '[a](https://b.com)';");
+  });
+});
+
+describe("chunkSlackText", () => {
+  test("returns single chunk when under limit and splits cleanly when over limit", () => {
+    expect(chunkSlackText("short message", 3500)).toEqual(["short message"]);
+
+    const paraA = "A".repeat(1200);
+    const paraB = "B".repeat(1200);
+    const paraC = "C".repeat(1200);
+    const combined = `${paraA}\n\n${paraB}\n\n${paraC}`;
+    const chunks = chunkSlackText(combined, 2500);
+    expect(chunks.length).toBe(2);
+    expect(chunks[0]!.length).toBeLessThanOrEqual(2500);
+    expect(chunks[1]!.length).toBeLessThanOrEqual(2500);
+    expect(chunks[0]).toContain(paraA);
+    expect(chunks[0]).toContain(paraB);
+    expect(chunks[1]).toBe(paraC);
+  });
+
+  test("closes and reopens fenced code blocks across chunks", () => {
+    const codeLines = Array.from({ length: 40 }, (_, i) => `console.log("line-${i}");`).join("\n");
+    const fenced = `\`\`\`js\n${codeLines}\n\`\`\``;
+    const chunks = chunkSlackText(fenced, 400);
+    expect(chunks.length).toBeGreaterThan(1);
+    expect(chunks[0]!.endsWith("\n```")).toBe(true);
+    expect(chunks[1]!.startsWith("```\n")).toBe(true);
+  });
+});
+
+describe("stripBotMention and parseSlackCommand", () => {
+  test("strips leading bot mention and parses !new and !stop commands", () => {
+    expect(stripBotMention("<@UBOT999> hello world", "UBOT999")).toBe("hello world");
+    expect(stripBotMention("  <@UBOT999>   !new fix tests  ", "UBOT999")).toBe("!new fix tests");
+    expect(parseSlackCommand("!stop")).toEqual({ kind: "stop" });
+    expect(parseSlackCommand("!new")).toEqual({ kind: "new", prompt: "" });
+    expect(parseSlackCommand("!new summarize repo")).toEqual({
+      kind: "new",
+      prompt: "summarize repo",
+    });
+    expect(parseSlackCommand("regular prompt")).toEqual({
+      kind: "prompt",
+      text: "regular prompt",
+    });
+  });
+});
+
+describe("SlackBridge allowlist, routing, deduplication, and commands", () => {
+  test("enforces strict allowlist and ignores empty allowlist, bots, and subtypes", async () => {
+    const h1 = createHarness({ allowedUserIds: ["UALLOWED1"] });
+    await h1.bridge.handleSlackEvent({
+      type: "message",
+      channel: "D111",
+      channel_type: "im",
+      user: "UINTRUDER",
+      text: "hello",
+      ts: "1.1",
+    });
+    await h1.bridge.handleSlackEvent({
+      type: "message",
+      channel: "D111",
+      channel_type: "im",
+      user: "UALLOWED1",
+      bot_id: "B123",
+      text: "bot echo",
+      ts: "1.2",
+    });
+    await h1.bridge.handleSlackEvent({
+      type: "message",
+      channel: "D111",
+      channel_type: "im",
+      user: "UALLOWED1",
+      subtype: "message_changed",
+      text: "edited",
+      ts: "1.3",
+    });
+    expect(h1.calls.length).toBe(0);
+
+    // Empty allowlist ignores everyone by default
+    const h2 = createHarness({ allowedUserIds: [] });
+    await h2.bridge.handleSlackEvent({
+      type: "message",
+      channel: "D111",
+      channel_type: "im",
+      user: "UALLOWED1",
+      text: "hello",
+      ts: "1.4",
+    });
+    expect(h2.calls.length).toBe(0);
+  });
+
+  test("routes channels via app_mention only and DMs via message.im without double-firing", async () => {
+    const h = createHarness({
+      allowedUserIds: ["UALLOWED1"],
+      workspacePath: "C:\\Code\\project",
+      reactionError: true, // Verify missing_scope errors are silently ignored
+    });
+    h.bridge.start();
+    await Bun.sleep(10);
+
+    // Non-mention message in channel should be ignored
+    await h.bridge.handleSlackEvent({
+      type: "message",
+      channel: "C100",
+      user: "UALLOWED1",
+      text: "just chatting",
+      ts: "2.1",
+    });
+    expect(h.calls.filter((c) => c.url.includes("/prompt")).length).toBe(0);
+
+    // app_mention in channel strips bot mention and creates session for C100
+    await h.bridge.handleSlackEvent({
+      type: "app_mention",
+      channel: "C100",
+      user: "UALLOWED1",
+      text: "<@UBOT999> check build status",
+      ts: "2.2",
+    });
+
+    // DM message creates a separate session for D200
+    await h.bridge.handleSlackEvent({
+      type: "message",
+      channel: "D200",
+      channel_type: "im",
+      user: "UALLOWED1",
+      text: "<@UBOT999> dm hello",
+      ts: "2.3",
+    });
+
+    // app_mention in DM must be skipped (no double-fire)
+    await h.bridge.handleSlackEvent({
+      type: "app_mention",
+      channel: "D200",
+      user: "UALLOWED1",
+      text: "<@UBOT999> dm hello",
+      ts: "2.3",
+    });
+
+    // Duplicate event.ts in DM must be deduplicated
+    await h.bridge.handleSlackEvent({
+      type: "message",
+      channel: "D200",
+      channel_type: "im",
+      user: "UALLOWED1",
+      text: "dm hello",
+      ts: "2.3",
+    });
+
+    const promptCalls = h.calls.filter((c) => c.url.includes("/prompt"));
+    expect(promptCalls.length).toBe(2);
+    expect(promptCalls[0]!.body).toEqual({ text: "check build status" });
+    expect(promptCalls[1]!.body).toEqual({ text: "dm hello" });
+
+    // Workspace resolved once via POST /workspaces
+    const wsCalls = h.calls.filter((c) => c.url.endsWith("/workspaces"));
+    expect(wsCalls.length).toBe(1);
+    expect(wsCalls[0]!.body).toEqual({ path: "C:\\Code\\project" });
+
+    // Verify slack-map.json persisted distinct sessions for C100 and D200
+    const persisted = JSON.parse(readFileSync(path.join(h.dataDir, "slack-map.json"), "utf8")) as Record<
+      string,
+      string
+    >;
+    expect(persisted.C100).toBe("sess-1");
+    expect(persisted.D200).toBe("sess-2");
+
+    h.bridge.stop();
+  });
+
+  test("handles !new, !new <prompt>, !stop, and stale 404 session recovery", async () => {
+    const stale = new Set(["sess-stale"]);
+    const h = createHarness({ staleSessionIds: stale });
+
+    // Pre-populate stale mapping on disk before constructing a new bridge
+    writeFileSync(
+      path.join(h.dataDir, "slack-map.json"),
+      JSON.stringify({ C300: "sess-stale" }),
+      "utf8",
+    );
+    const bridge = new SlackBridge({
+      daemonUrl: "http://127.0.0.1:4555",
+      daemonToken: "test-daemon-token",
+      dataDir: h.dataDir,
+      config: {
+        enabled: true,
+        appToken: "xapp-test",
+        botToken: "xoxb-test",
+        allowedUserIds: ["UALLOWED1"],
+      },
+      log: () => {},
+      fetchImpl: h.bridge["fetchImpl"],
+      webSocketFactory: h.bridge["webSocketFactory"],
+    });
+
+    // Prompt hits 404 on sess-stale -> transparently creates sess-1 and retries
+    await bridge.handleSlackEvent({
+      type: "app_mention",
+      channel: "C300",
+      user: "UALLOWED1",
+      text: "<@UBOT999> recover me",
+      ts: "3.1",
+    });
+    expect(bridge.getChannelSessionId("C300")).toBe("sess-1");
+    const promptUrls = h.calls.filter((c) => c.url.includes("/prompt")).map((c) => c.url);
+    expect(promptUrls).toEqual([
+      "http://127.0.0.1:4555/sessions/sess-stale/prompt",
+      "http://127.0.0.1:4555/sessions/sess-1/prompt",
+    ]);
+
+    // !stop cancels sess-1
+    await bridge.handleSlackEvent({
+      type: "app_mention",
+      channel: "C300",
+      user: "UALLOWED1",
+      text: "<@UBOT999> !stop",
+      ts: "3.2",
+    });
+    expect(h.calls.some((c) => c.url === "http://127.0.0.1:4555/sessions/sess-1/cancel")).toBe(true);
+
+    // !new without prompt starts sess-2 and posts confirmation
+    await bridge.handleSlackEvent({
+      type: "app_mention",
+      channel: "C300",
+      user: "UALLOWED1",
+      text: "<@UBOT999> !new",
+      ts: "3.3",
+    });
+    expect(bridge.getChannelSessionId("C300")).toBe("sess-2");
+
+    // !new with prompt starts sess-3 and immediately sends prompt
+    await bridge.handleSlackEvent({
+      type: "app_mention",
+      channel: "C300",
+      user: "UALLOWED1",
+      text: "<@UBOT999> !new fresh start",
+      ts: "3.4",
+    });
+    expect(bridge.getChannelSessionId("C300")).toBe("sess-3");
+    const lastPrompt = h.calls.filter((c) => c.url.includes("/prompt")).at(-1);
+    expect(lastPrompt?.url).toBe("http://127.0.0.1:4555/sessions/sess-3/prompt");
+    expect(lastPrompt?.body).toEqual({ text: "fresh start" });
+
+    bridge.stop();
+  });
+
+  test("acknowledges Socket Mode envelopes, streams throttled updates, and chunks final output without threads", async () => {
+    const h = createHarness({
+      throttleMs: 5000,
+      maxChunkLength: 150,
+    });
+    h.bridge.start();
+    await Bun.sleep(10);
+
+    const slackWs = h.slackSockets[0]!;
+    const daemonWs = h.daemonSockets[0]!;
+    expect(slackWs).toBeDefined();
+    expect(daemonWs).toBeDefined();
+
+    // Deliver an app_mention via Socket Mode envelope
+    slackWs.emitMessage({
+      envelope_id: "env-42",
+      type: "events_api",
+      payload: {
+        event: {
+          type: "app_mention",
+          channel: "C500",
+          user: "UALLOWED1",
+          text: "<@UBOT999> write a report",
+          ts: "4.1",
+        },
+      },
+    });
+    await Bun.sleep(10);
+
+    // Envelope must be acknowledged
+    expect(slackWs.sent.map((s) => JSON.parse(s))).toContainEqual({ envelope_id: "env-42" });
+
+    const sessionId = h.bridge.getChannelSessionId("C500")!;
+    expect(sessionId).toBe("sess-1");
+
+    // Stream tool activity first and let the initial Slack message post
+    daemonWs.emitMessage({
+      type: "session_event",
+      event: { type: "tool_call", sessionId, title: "Read files" },
+    });
+    await h.bridge.waitForIdle();
+
+    // Stream multiple chunks + turn_end from Lagrange /ws
+    daemonWs.emitMessage({
+      type: "session_event",
+      event: {
+        type: "agent_message_chunk",
+        sessionId,
+        text: "# Report\n\nHere is **part one** " + "x".repeat(120) + "\n\n",
+      },
+    });
+    daemonWs.emitMessage({
+      type: "session_event",
+      event: {
+        type: "agent_message_chunk",
+        sessionId,
+        text: "And [part two](https://example.com) " + "y".repeat(120),
+      },
+    });
+    daemonWs.emitMessage({
+      type: "session_event",
+      event: { type: "turn_end", sessionId, stopReason: "end_turn" },
+    });
+
+    await h.bridge.waitForIdle();
+
+    const posts = h.calls.filter((c) => c.url === "https://slack.com/api/chat.postMessage");
+    const updates = h.calls.filter((c) => c.url === "https://slack.com/api/chat.update");
+
+    // First post was the streaming message, then updated with chunk 1, then follow-up posts for remaining chunks
+    expect(posts.length).toBeGreaterThanOrEqual(2);
+    expect(updates.length).toBeGreaterThanOrEqual(1);
+
+    // No postMessage call should ever include thread_ts
+    for (const post of posts) {
+      expect(post.body?.thread_ts).toBeUndefined();
+      expect(post.body?.channel).toBe("C500");
+    }
+
+    // Verify Markdown->mrkdwn conversion appeared in final output
+    const combinedFinal = [
+      String(updates.at(-1)?.body?.text ?? ""),
+      ...posts.slice(1).map((p) => String(p.body?.text ?? "")),
+    ].join("\n");
+    expect(combinedFinal).toContain("*Report*");
+    expect(combinedFinal).toContain("*part one*");
+    expect(combinedFinal).toContain("<https://example.com|part two>");
+
+    // Verify Socket Mode disconnect triggers reconnect
+    slackWs.emitMessage({ type: "disconnect" });
+    expect(slackWs.closed).toBe(true);
+    await Bun.sleep(50);
+    expect(h.slackSockets.length).toBeGreaterThanOrEqual(2);
+
+    h.bridge.stop();
+  });
+});
+
+describe("loadConfig slack support", () => {
+  test("defaults slack to undefined when unconfigured and loads config + env overrides", () => {
+    const dir = path.join(tmpRoot, "cfg-test");
+    mkdirSync(dir, { recursive: true });
+
+    const prevApp = process.env.LAGRANGE_SLACK_APP_TOKEN;
+    const prevBot = process.env.LAGRANGE_SLACK_BOT_TOKEN;
+    delete process.env.LAGRANGE_SLACK_APP_TOKEN;
+    delete process.env.LAGRANGE_SLACK_BOT_TOKEN;
+
+    try {
+      const emptyCfg = loadConfig(dir);
+      expect(emptyCfg.slack).toBeUndefined();
+
+      writeFileSync(
+        path.join(dir, "config.json"),
+        JSON.stringify({
+          slack: {
+            enabled: true,
+            appToken: "xapp-file",
+            botToken: "xoxb-file",
+            workspacePath: "C:\\Code\\lagrange",
+            allowedUserIds: ["U123"],
+          },
+        }),
+        "utf8",
+      );
+
+      const fileCfg = loadConfig(dir);
+      expect(fileCfg.slack).toEqual({
+        enabled: true,
+        appToken: "xapp-file",
+        botToken: "xoxb-file",
+        workspacePath: "C:\\Code\\lagrange",
+        allowedUserIds: ["U123"],
+      });
+
+      process.env.LAGRANGE_SLACK_APP_TOKEN = "xapp-env";
+      process.env.LAGRANGE_SLACK_BOT_TOKEN = "xoxb-env";
+      const envCfg = loadConfig(dir);
+      expect(envCfg.slack?.appToken).toBe("xapp-env");
+      expect(envCfg.slack?.botToken).toBe("xoxb-env");
+    } finally {
+      if (prevApp !== undefined) {
+        process.env.LAGRANGE_SLACK_APP_TOKEN = prevApp;
+      } else {
+        delete process.env.LAGRANGE_SLACK_APP_TOKEN;
+      }
+      if (prevBot !== undefined) {
+        process.env.LAGRANGE_SLACK_BOT_TOKEN = prevBot;
+      } else {
+        delete process.env.LAGRANGE_SLACK_BOT_TOKEN;
+      }
+    }
+  });
+});

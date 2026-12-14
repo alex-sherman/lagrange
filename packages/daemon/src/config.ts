@@ -5,6 +5,14 @@ import path from "node:path";
 import type { DaemonInfo } from "@lagrange/shared";
 import { readJsonFile } from "./utils";
 
+export interface SlackBridgeConfig {
+  enabled: boolean;
+  appToken: string;
+  botToken: string;
+  workspacePath?: string;
+  allowedUserIds: string[];
+}
+
 export interface DaemonConfig {
   host: string;
   port: number;
@@ -14,6 +22,7 @@ export interface DaemonConfig {
   scanDepth: number;
   mock: boolean;
   workspaceOrder: string[];
+  slack?: SlackBridgeConfig;
 }
 
 export function getDataDir(): string {
@@ -64,6 +73,24 @@ export function loadConfig(
   const lanMode = Boolean(overrides?.lan || process.env.LAGRANGE_LAN === "1");
   const defaultHost = lanMode ? "0.0.0.0" : "127.0.0.1";
 
+  const rawSlack = overrides?.slack ?? fileCfg.slack;
+  const slackAppToken = process.env.LAGRANGE_SLACK_APP_TOKEN ?? rawSlack?.appToken ?? "";
+  const slackBotToken = process.env.LAGRANGE_SLACK_BOT_TOKEN ?? rawSlack?.botToken ?? "";
+  const slack: SlackBridgeConfig | undefined =
+    rawSlack || slackAppToken || slackBotToken
+      ? {
+          enabled: Boolean(rawSlack?.enabled),
+          appToken: slackAppToken,
+          botToken: slackBotToken,
+          workspacePath: rawSlack?.workspacePath?.trim() || undefined,
+          allowedUserIds: Array.isArray(rawSlack?.allowedUserIds)
+            ? rawSlack.allowedUserIds
+                .filter((id): id is string => typeof id === "string" && id.trim().length > 0)
+                .map((id) => id.trim())
+            : [],
+        }
+      : undefined;
+
   return {
     host: overrides?.host ?? process.env.LAGRANGE_HOST ?? fileCfg.host ?? defaultHost,
     port: overrides?.port ?? (process.env.LAGRANGE_PORT ? Number(process.env.LAGRANGE_PORT) : fileCfg.port ?? 4555),
@@ -77,6 +104,7 @@ export function loadConfig(
       : Array.isArray(fileCfg.workspaceOrder)
         ? fileCfg.workspaceOrder
         : [],
+    slack,
   };
 }
 

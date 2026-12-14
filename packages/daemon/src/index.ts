@@ -2,6 +2,7 @@ import { isWildcardHost } from "@lagrange/shared";
 import { getDataDir, getLanAddresses, loadConfig } from "./config";
 import { initLogger, logLine } from "./logger";
 import { startDaemonServer } from "./server";
+import { startSlackBridge } from "./slack-bridge";
 import { errorDetail } from "./utils";
 
 const mock = process.argv.includes("--mock");
@@ -35,8 +36,19 @@ if (isWildcardHost(running.info.host)) {
   }
 }
 
+const slackBridge = config.slack?.enabled
+  ? startSlackBridge({
+      daemonUrl: `http://127.0.0.1:${running.info.port}`,
+      daemonToken: running.info.token,
+      dataDir,
+      config: config.slack,
+      log: logLine,
+    })
+  : null;
+
 const shutdown = (signal: string) => {
   logLine("INFO", `received ${signal}, shutting down`);
+  slackBridge?.stop();
   running.stop();
   process.exit(0);
 };
