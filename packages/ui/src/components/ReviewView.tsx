@@ -124,6 +124,93 @@ interface FlatFileItem {
   key: string;
 }
 
+interface DiffTreeDir {
+  kind: "dir";
+  id: string;
+  name: string;
+  children: DiffTreeNode[];
+}
+
+interface DiffTreeFile {
+  kind: "file";
+  name: string;
+  item: FlatFileItem;
+  fileIdx: number;
+}
+
+type DiffTreeNode = DiffTreeDir | DiffTreeFile;
+
+function buildRepoFileTree(
+  repo: GitRepoSummary,
+  flatIdxByKey: Map<string, number>,
+): DiffTreeNode[] {
+  interface MutableDir {
+    id: string;
+    name: string;
+    dirs: Map<string, MutableDir>;
+    files: DiffTreeFile[];
+  }
+
+  const root: MutableDir = { id: repo.absPath, name: "", dirs: new Map(), files: [] };
+
+  for (const file of repo.files) {
+    const key = `${repo.absPath}::${file.section}::${file.path}`;
+    const fileIdx = flatIdxByKey.get(key) ?? -1;
+    const parts = file.path.split("/").filter(Boolean);
+    const fileName = parts.pop() ?? file.path;
+    let cursor = root;
+    let dirPath = repo.absPath;
+    for (const seg of parts) {
+      dirPath = `${dirPath}/${seg}`;
+      let next = cursor.dirs.get(seg);
+      if (!next) {
+        next = { id: dirPath, name: seg, dirs: new Map(), files: [] };
+        cursor.dirs.set(seg, next);
+      }
+      cursor = next;
+    }
+    cursor.files.push({
+      kind: "file",
+      name: fileName,
+      item: { repo, file, key },
+      fileIdx,
+    });
+  }
+
+  const finalize = (dir: MutableDir): DiffTreeNode[] => {
+    const dirNodes: DiffTreeDir[] = [...dir.dirs.values()]
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map((child) => {
+        let merged = child;
+        let label = child.name;
+        while (merged.files.length === 0 && merged.dirs.size === 1) {
+          const [only] = merged.dirs.values();
+          if (!only) {
+            break;
+          }
+          label = `${label}/${only.name}`;
+          merged = only;
+        }
+        return {
+          kind: "dir",
+          id: merged.id,
+          name: label,
+          children: finalize(merged),
+        };
+      });
+
+    const fileNodes = [...dir.files].sort((a, b) => a.name.localeCompare(b.name));
+    return [...dirNodes, ...fileNodes];
+  };
+
+  return finalize(root);
+}
+
+function statusLetter(status: string): string {
+  if (status === "??") return "U";
+  return status.slice(0, 1);
+}
+
 interface UnifiedDiffLine {
   kind: "context" | "add" | "del";
   oldNum?: number | null;
@@ -196,17 +283,22 @@ export function ReviewView({
   const [collapsedKeys, setCollapsedKeys] = useState<Record<string, boolean>>({});
   const [focusedIdx, setFocusedIdx] = useState(0);
   const [diffLayout, setDiffLayout] = useState<"split" | "unified">(compact ? "unified" : "split");
+  const [treeOpen, setTreeOpen] = useState(!compact);
+  const [collapsedDirs, setCollapsedDirs] = useState<Record<string, boolean>>({});
   const [uncommittedOnly, setUncommittedOnly] = useState(false);
   const [draftTarget, setDraftTarget] = useState<CommentDraftTarget | null>(null);
   const [editingCommentId, setEditingCommentId] = useState<string | null>(null);
 
   useEffect(() => {
     setDiffLayout(compact ? "unified" : "split");
+    setTreeOpen(!compact);
   }, [compact]);
 
   const feedScrollRef = useRef<HTMLDivElement | null>(null);
   const fileCardRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const reqIdRef = useRef(0);
+  const scrollRafRef = useRef<number | null>(null);
+  const ignoreScrollSyncUntilRef = useRef(0);
 
   const loadRepos = useCallback(
     async (forceRefresh = false) => {
@@ -262,6 +354,15 @@ export function ReviewView({
     flatFiles.forEach((item, idx) => map.set(item.key, idx));
     return map;
   }, [flatFiles]);
+
+  const repoTrees = useMemo(
+    () =>
+      visibleRepos.map((repo) => ({
+        repo,
+        nodes: buildRepoFileTree(repo, flatIdxByKey),
+      })),
+    [visibleRepos, flatIdxByKey],
+  );
 
   useEffect(() => {
     setFocusedIdx((prev) => {
@@ -483,11 +584,54 @@ export function ReviewView({
     [onCommentsChange],
   );
 
+  const jumpToFile = useCallback(
+    (key: string, idx: number) => {
+      ignoreScrollSyncUntilRef.current = performance.now() + 200;
+      if (idx >= 0) {
+        setFocusedIdx(idx);
+      }
+      setCollapsedKeys((prev) => (prev[key] ? { ...prev, [key]: false } : prev));
+      if (compact) {
+        setTreeOpen(false);
+      }
+      requestAnimationFrame(() => {
+        fileCardRefs.current[key]?.scrollIntoView({
+          behavior: "auto",
+          block: "start",
+        });
+      });
+    },
+    [compact],
+  );
+
+  const handleFeedScroll = useCallback(() => {
+    if (performance.now() < ignoreScrollSyncUntilRef.current) {
+      return;
+    }
+    if (scrollRafRef.current !== null) {
+      return;
+    }
+    scrollRafRef.current = requestAnimationFrame(() => {
+      scrollRafRef.current = null;
+      const topIdx = findVisibleFileIndex("top");
+      setFocusedIdx((prev) => (prev === topIdx ? prev : topIdx));
+    });
+  }, [findVisibleFileIndex]);
+
+  useEffect(() => {
+    return () => {
+      if (scrollRafRef.current !== null) {
+        cancelAnimationFrame(scrollRafRef.current);
+      }
+    };
+  }, []);
+
   const jumpFile = useCallback(
     (delta: number) => {
       if (flatFiles.length === 0) {
         return;
       }
+      ignoreScrollSyncUntilRef.current = performance.now() + 200;
       if (!isCardVisible(focusedIdx)) {
         const next = findVisibleFileIndex(delta < 0 ? "top" : "bottom");
         setFocusedIdx(next);
@@ -575,6 +719,11 @@ export function ReviewView({
       } else if (e.key === "u") {
         e.preventDefault();
         setUncommittedOnly((v) => !v);
+      } else if (e.key === "f") {
+        if (flatFiles.length > 0) {
+          e.preventDefault();
+          setTreeOpen((v) => !v);
+        }
       } else if (e.key === "o") {
         if (flatFiles.length === 0) {
           return;
@@ -629,6 +778,14 @@ export function ReviewView({
             <>
               <button
                 type="button"
+                className={`secondary-btn${treeOpen ? " active" : ""}`}
+                title="Toggle file tree (f)"
+                onClick={() => setTreeOpen((v) => !v)}
+              >
+                Files
+              </button>
+              <button
+                type="button"
                 className="secondary-btn"
                 onClick={() => setDiffLayout((m) => (m === "split" ? "unified" : "split"))}
               >
@@ -654,7 +811,77 @@ export function ReviewView({
         </div>
       </div>
 
-      <div className="review-feed" ref={feedScrollRef}>
+      <div className="review-body">
+        {treeOpen && flatFiles.length > 0 && (
+          <aside className="review-tree" aria-label="Changed files">
+            {repoTrees.map(({ repo, nodes }) => {
+              const renderNodes = (list: DiffTreeNode[], depth: number): React.ReactNode =>
+                list.map((node) => {
+                  if (node.kind === "dir") {
+                    const collapsed = Boolean(collapsedDirs[node.id]);
+                    return (
+                      <div key={node.id} className="review-tree-group">
+                        <button
+                          type="button"
+                          className="review-tree-dir"
+                          style={{ paddingLeft: 10 + depth * 12 }}
+                          onClick={() =>
+                            setCollapsedDirs((prev) => ({ ...prev, [node.id]: !prev[node.id] }))
+                          }
+                          title={node.name}
+                        >
+                          <span className="review-tree-caret">{collapsed ? "▸" : "▾"}</span>
+                          <span className="review-tree-name">{node.name}</span>
+                        </button>
+                        {!collapsed && renderNodes(node.children, depth + 1)}
+                      </div>
+                    );
+                  }
+                  const { item, fileIdx } = node;
+                  const isActive = fileIdx === focusedIdx;
+                  const commentCount = commentsByFile.get(item.key)?.length ?? 0;
+                  const displayPath =
+                    item.repo.relPath === "."
+                      ? item.file.path
+                      : `${item.repo.relPath}/${item.file.path}`;
+                  return (
+                    <button
+                      key={item.key}
+                      type="button"
+                      className={`review-tree-file${isActive ? " active" : ""}`}
+                      style={{ paddingLeft: 10 + depth * 12 }}
+                      onClick={() => jumpToFile(item.key, fileIdx)}
+                      title={displayPath}
+                    >
+                      <span className={statusClass(item.file.status)}>
+                        {statusLetter(item.file.status)}
+                      </span>
+                      <span className="review-tree-name">{node.name}</span>
+                      {commentCount > 0 && (
+                        <span className="review-tree-badge">{commentCount}</span>
+                      )}
+                    </button>
+                  );
+                });
+
+              return (
+                <div key={repo.id} className="review-tree-repo">
+                  {visibleRepos.length > 1 && (
+                    <div className="review-tree-repo-head" title={repo.absPath}>
+                      <span className="review-tree-name">
+                        {repo.relPath === "." ? repo.name : repo.relPath}
+                      </span>
+                      <span className="review-tree-count">{repo.changedCount}</span>
+                    </div>
+                  )}
+                  {renderNodes(nodes, 0)}
+                </div>
+              );
+            })}
+          </aside>
+        )}
+
+        <div className="review-feed" ref={feedScrollRef} onScroll={handleFeedScroll}>
         {errorMsg && (
           <div className="connect-error" style={{ margin: "4px 0" }}>
             {errorMsg}
@@ -1063,6 +1290,7 @@ export function ReviewView({
             })}
           </section>
         ))}
+        </div>
       </div>
     </div>
   );
