@@ -1652,6 +1652,11 @@ button {
   position: static;
   width: 100%;
   height: 100%;
+  box-shadow: none;
+}
+
+.app-shell.layout-compact .sidebar-drawer.open .sidebar,
+.app-shell.layout-compact .sidebar-drawer.dragging .sidebar {
   box-shadow: 12px 0 36px rgba(0, 0, 0, 0.55);
 }
 
@@ -1706,10 +1711,15 @@ button {
   right: 0;
   width: 100%;
   background: var(--bg-canvas);
-  box-shadow: -12px 0 36px rgba(0, 0, 0, 0.55);
+  box-shadow: none;
   display: flex;
   flex-direction: column;
   transform: translateX(100%);
+}
+
+.app-shell.layout-compact .artifacts-drawer.open,
+.app-shell.layout-compact .artifacts-drawer.dragging {
+  box-shadow: -12px 0 36px rgba(0, 0, 0, 0.55);
 }
 
 .app-shell.platform-mobile .composer-wrap {
