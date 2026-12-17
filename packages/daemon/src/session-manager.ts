@@ -17,16 +17,8 @@ import {
   type AcpMcpServerConfig,
   type AcpSessionHandle,
 } from "./acp-client";
-import { runAgyProjectTurn } from "./agy-print";
-import {
-  createHubConversation,
-  deleteHubConversation,
-  updateHubConversation,
-} from "./antigravity-hub";
 import { logLine } from "./logger";
 import {
-  ensureAntigravityProject,
-  findAntigravityProjectIdForPath,
   getAntigravityIndexSignature,
   readAntigravityConversationProjects,
   readAntigravityProjects,
@@ -57,7 +49,6 @@ interface LiveSession {
   pendingApproval: PendingApproval | null;
   approvalResolver: ((optionId: string) => void) | null;
   pendingConfig: Record<string, string> | null;
-  cancelActiveTurn: (() => void) | null;
   lastLocalTurnAt: number;
   lastLocalUserText: string | null;
 }
@@ -99,7 +90,6 @@ export class SessionManager {
         pendingApproval: null,
         approvalResolver: null,
         pendingConfig: null,
-        cancelActiveTurn: null,
         lastLocalTurnAt: 0,
         lastLocalUserText: null,
       };
@@ -213,6 +203,7 @@ export class SessionManager {
       opts.updatedAt,
       opts.archived,
       opts.cwd,
+      !opts.workspacePath,
     );
     return this.broadcastSession(session);
   }
@@ -441,14 +432,10 @@ export class SessionManager {
   }
 
   setArchived(sessionId: string, archived: boolean): SessionSummary | null {
-    const updated = this.updateAndBroadcast(sessionId, {
+    return this.updateAndBroadcast(sessionId, {
       archived,
       ...(archived ? { unread: false } : {}),
     });
-    if (updated && !this.config.mock && updated.acpSessionId) {
-      void updateHubConversation(this.config.appDataDir, updated.acpSessionId, { archived });
-    }
-    return updated;
   }
 
   renameSession(sessionId: string, title: string): SessionSummary | null {
@@ -456,18 +443,13 @@ export class SessionManager {
     if (!trimmed) {
       return null;
     }
-    const updated = this.updateAndBroadcast(sessionId, { title: trimmed, lockTitle: true });
-    if (updated && !this.config.mock && updated.acpSessionId) {
-      void updateHubConversation(this.config.appDataDir, updated.acpSessionId, { title: trimmed });
-    }
-    return updated;
+    return this.updateAndBroadcast(sessionId, { title: trimmed, lockTitle: true });
   }
 
   deleteSession(sessionId: string, rememberDeletedAcp = true): boolean {
     const existing = this.store.getSession(sessionId);
     const live = this.live.get(sessionId);
     if (live) {
-      live.cancelActiveTurn?.();
       live.handle?.close();
       this.live.delete(sessionId);
     }
@@ -475,12 +457,7 @@ export class SessionManager {
     const deleted = this.store.deleteSession(sessionId, rememberDeletedAcp);
     if (deleted) {
       if (rememberDeletedAcp && !this.config.mock && existing?.acpSessionId) {
-        const acpId = existing.acpSessionId;
-        void deleteHubConversation(this.config.appDataDir, acpId).then((ok) => {
-          if (!ok) {
-            cleanAgyConversation(this.config.agyPath, acpId);
-          }
-        });
+        cleanAgyConversation(this.config.agyPath, existing.acpSessionId);
       }
       this.broadcast({ type: "session_deleted", sessionId });
     }
@@ -707,11 +684,6 @@ export class SessionManager {
     const current = this.store.getSession(sessionId);
     if (current && current.title !== generated.title) {
       this.updateAndBroadcast(sessionId, { title: generated.title, lockTitle: true });
-      if (!this.config.mock && current.acpSessionId) {
-        void updateHubConversation(this.config.appDataDir, current.acpSessionId, {
-          title: generated.title,
-        });
-      }
     }
   }
 
@@ -742,71 +714,9 @@ export class SessionManager {
     this.emitEvent(sessionId, { type: "turn_start" });
 
     try {
-      const workspace = existing ? this.store.getWorkspace(existing.workspaceId) : null;
-      const isNewConversation = Boolean(
-        !this.config.mock && existing && !existing.acpSessionId && !live.handle,
-      );
-      const projectId =
-        isNewConversation && workspace
-          ? findAntigravityProjectIdForPath(workspace.path) ??
-            ensureAntigravityProject(workspace.path, workspace.name)
-          : null;
-      const resolvedProjectId =
-        projectId && projectId !== "outside-of-project" ? projectId : undefined;
-
-      // Prefer Antigravity Desktop's ConversationService so new conversations appear natively
-      // under the right project in Antigravity Desktop, then drive turn 1 via agy acp resume.
-      let createdViaHub = false;
-      if (isNewConversation) {
-        const presetTitle =
-          existing && existing.title && existing.title !== "New session"
-            ? existing.title
-            : undefined;
-        const created = await createHubConversation(this.config.appDataDir, {
-          projectId: resolvedProjectId,
-          title: presetTitle,
-        });
-        if (created) {
-          this.updateAndBroadcast(sessionId, { acpSessionId: created.id });
-          createdViaHub = true;
-        }
-      }
-
-      let stopReason: string | undefined = "end_turn";
-      if (
-        !createdViaHub &&
-        resolvedProjectId &&
-        workspace &&
-        (!payload.attachments || payload.attachments.length === 0)
-      ) {
-        const sessionCwd = resolveSessionCwd(existing?.cwd, workspace.path);
-        const turnRes = await runAgyProjectTurn({
-          agyPath: this.config.agyPath,
-          cwd: sessionCwd,
-          projectId: resolvedProjectId,
-          promptText: payload.text,
-          model: live.pendingConfig?.model,
-          effort: live.pendingConfig?.thought_level ?? "medium",
-          autoApprove: this.config.autoApprove,
-          onConversationId: (convId) => {
-            this.updateAndBroadcast(sessionId, { acpSessionId: convId });
-          },
-          onTextDelta: (text) => {
-            this.emitEvent(sessionId, { type: "agent_message_chunk", text });
-          },
-          onStepDone: () => {
-            this.broadcast({ type: "git_dirty", workspaceId: workspace.id });
-          },
-          onRegisterCancel: (fn) => {
-            live.cancelActiveTurn = fn;
-          },
-        });
-        stopReason = turnRes.stopReason;
-      } else {
-        const handle = await this.ensureHandle(sessionId);
-        const res = await handle.prompt(payload);
-        stopReason = res.stopReason;
-      }
+      const handle = await this.ensureHandle(sessionId);
+      const res = await handle.prompt(payload);
+      const stopReason = res.stopReason ?? "end_turn";
 
       this.emitEvent(sessionId, { type: "turn_end", stopReason });
       const finished = this.updateAndBroadcast(sessionId, {
@@ -818,7 +728,7 @@ export class SessionManager {
         this.broadcast({ type: "git_dirty", workspaceId: finished.workspaceId });
       }
       this.syncTitleFromAntigravity(sessionId);
-      if (shouldAutoName && !createdViaHub) {
+      if (shouldAutoName) {
         void this.autoNameSession(sessionId, payload.text);
       }
     } catch (err) {
@@ -831,7 +741,6 @@ export class SessionManager {
       this.emitEvent(sessionId, { type: "turn_end", stopReason: "error" });
       this.updateAndBroadcast(sessionId, { status: "error" });
     } finally {
-      live.cancelActiveTurn = null;
       live.lastLocalTurnAt = Date.now();
       const latest = this.store.getSession(sessionId);
       if (!this.config.mock && latest?.acpSessionId) {
@@ -855,10 +764,6 @@ export class SessionManager {
     const live = this.live.get(sessionId);
     if (!live) return;
     live.queue = [];
-    if (live.cancelActiveTurn) {
-      live.cancelActiveTurn();
-      live.cancelActiveTurn = null;
-    }
     if (live.handle) {
       await live.handle.cancel();
     }

@@ -257,6 +257,7 @@ export class Store {
     updatedAt?: number,
     archived = false,
     cwd?: string | null,
+    preserveExistingWorkspace = false,
   ): SessionSummary {
     const ts = updatedAt && Number.isFinite(updatedAt) ? updatedAt : Date.now();
     const nextCwd = cwd ? path.resolve(cwd) : null;
@@ -265,6 +266,7 @@ export class Store {
       .get(acpSessionId);
     if (existingRow) {
       const existing = this.toSession(existingRow);
+      const nextWorkspaceId = preserveExistingWorkspace ? existing.workspaceId : workspaceId;
       const nextTitle =
         existingRow.title_locked === 1
           ? existing.title
@@ -277,7 +279,7 @@ export class Store {
       const resolvedCwd = existing.cwd ?? nextCwd;
       const nextArchived = existing.archived || archived;
       if (
-        existing.workspaceId !== workspaceId ||
+        existing.workspaceId !== nextWorkspaceId ||
         existing.title !== nextTitle ||
         existing.updatedAt !== nextUpdatedAt ||
         existing.cwd !== resolvedCwd ||
@@ -285,7 +287,7 @@ export class Store {
       ) {
         this.db.run(
           "UPDATE sessions SET workspace_id = ?, cwd = ?, title = ?, archived = ?, updated_at = ? WHERE id = ?",
-          [workspaceId, resolvedCwd, nextTitle, nextArchived ? 1 : 0, nextUpdatedAt, existing.id],
+          [nextWorkspaceId, resolvedCwd, nextTitle, nextArchived ? 1 : 0, nextUpdatedAt, existing.id],
         );
       }
       return this.getSession(existing.id)!;

@@ -268,4 +268,38 @@ describe("daemon HTTP + WebSocket + mock ACP", () => {
       store.close();
     }
   });
+
+  test("importSession preserves existing workspace when syncing outside-of-project conversations", () => {
+    const store = new Store(path.join(tmpRoot, "preserve-ws-test.sqlite"));
+    try {
+      const projectWs = store.upsertWorkspace(path.join(tmpRoot, "proj-a"), "proj-a");
+      const generalWs = store.upsertWorkspace(path.join(tmpRoot, "general"), "General");
+      const created = store.createSession(projectWs.id, "Lagrange Chat");
+      store.updateSession(created.id, { acpSessionId: "acp-outside-1" });
+
+      const preserved = store.importSession(
+        generalWs.id,
+        "acp-outside-1",
+        "Lagrange Chat",
+        Date.now(),
+        false,
+        null,
+        true,
+      );
+      expect(preserved.workspaceId).toBe(projectWs.id);
+
+      const moved = store.importSession(
+        generalWs.id,
+        "acp-outside-1",
+        "Lagrange Chat",
+        Date.now(),
+        false,
+        null,
+        false,
+      );
+      expect(moved.workspaceId).toBe(generalWs.id);
+    } finally {
+      store.close();
+    }
+  });
 });

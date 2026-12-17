@@ -1,9 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, mkdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { parseAgyStreamJsonLine } from "../src/agy-print";
-import { discoverAntigravityHub } from "../src/antigravity-hub";
 import { loadWorkspaceMcpServers } from "../src/workspace-mcp";
 import {
   ensureAntigravityProject,
@@ -76,36 +74,6 @@ describe("title & worktree slug generator", () => {
     expect(findAntigravityProjectIdForPath(os.homedir(), projects)).toBe("outside-of-project");
   });
 
-  test("parses agy stream-json init, text_delta, step_done, and result lines", () => {
-    expect(
-      parseAgyStreamJsonLine('{"event":"init","conversation_id":"conv-123","init":{}}'),
-    ).toEqual({ kind: "init", conversationId: "conv-123" });
-
-    expect(
-      parseAgyStreamJsonLine(
-        '{"event":"step_update","step_update":{"conversation_id":"conv-123","state":"ACTIVE","step_type":"agent_response","text_delta":"Hello"}}',
-      ),
-    ).toEqual({ kind: "text_delta", conversationId: "conv-123", text: "Hello" });
-
-    expect(
-      parseAgyStreamJsonLine(
-        '{"event":"step_update","step_update":{"conversation_id":"conv-123","state":"DONE","step_type":"tool_call"}}',
-      ),
-    ).toEqual({ kind: "step_done", conversationId: "conv-123", stepType: "tool_call" });
-
-    expect(
-      parseAgyStreamJsonLine(
-        '{"event":"result","result":{"conversation_id":"conv-123","status":"SUCCESS","response":"Hello"}}',
-      ),
-    ).toEqual({
-      kind: "result",
-      conversationId: "conv-123",
-      status: "SUCCESS",
-      response: "Hello",
-      error: undefined,
-    });
-  });
-
   test("parses Antigravity transcript.jsonl user requests and planner responses", () => {
     expect(
       extractUserRequestText(
@@ -165,40 +133,6 @@ describe("title & worktree slug generator", () => {
         questions: [{ question: "Which repo?", options: ["Plugin only", "Both"], isMultiSelect: false }],
       },
     ]);
-  });
-
-  test("discovers newest live Antigravity hub file and skips dead PIDs", () => {
-    const tmpDir = mkdtempSync(path.join(os.tmpdir(), "lagrange-hub-test-"));
-    try {
-      const staleFile = path.join(tmpDir, "hub_50001.json");
-      const liveOlderFile = path.join(tmpDir, "hub_50002.json");
-      const liveNewerFile = path.join(tmpDir, "hub_50003.json");
-
-      writeFileSync(
-        staleFile,
-        JSON.stringify({ pid: 99999999, httpPort: 50001, csrfToken: "stale-tok" }),
-      );
-      writeFileSync(
-        liveOlderFile,
-        JSON.stringify({ pid: process.pid, httpPort: 50002, csrfToken: "older-tok" }),
-      );
-      writeFileSync(
-        liveNewerFile,
-        JSON.stringify({ pid: process.pid, httpPort: 50003, csrfToken: "newer-tok" }),
-      );
-
-      const now = Date.now() / 1000;
-      utimesSync(liveOlderFile, now - 30, now - 30);
-      utimesSync(liveNewerFile, now - 10, now - 10);
-      utimesSync(staleFile, now, now);
-
-      const hub = discoverAntigravityHub("antigravity", tmpDir);
-      expect(hub).not.toBeNull();
-      expect(hub?.httpPort).toBe(50003);
-      expect(hub?.csrfToken).toBe("newer-tok");
-    } finally {
-      rmSync(tmpDir, { recursive: true, force: true });
-    }
   });
 
   test("loads workspace-scoped .agents MCP servers and skips disabled plugins", () => {
