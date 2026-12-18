@@ -1,22 +1,32 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { ChatBinding } from "@lagrange/shared";
+import {
+  AsyncTaskTracker,
+  type BridgeLogFn,
+  cancelStreamingTurn,
+  ChatBindingStore,
+  chunkMarkdownText,
+  computeReconnectDelay,
+  createDefaultBridgeLog,
+  createStreamingTurnState,
+  DaemonBridgeClient,
+  DEFAULT_RECONNECT_BASE_MS,
+  deliverFinalTurnChunks,
+  enqueueStreamingPreviewFlush,
+  isSessionNotFound,
+  type LagrangeSessionEvent,
+  parseBangCommand,
+  scheduleTurnFlush,
+  type StreamingTurnState,
+  WS_OPEN,
+  type WebSocketLike,
+} from "./chat-bridge-core";
 import { DEFAULT_SLACK_MODEL, type SlackBridgeConfig } from "./config";
 import type { ChatBindingController } from "./server";
 
-export type { SlackBridgeConfig };
+export type { SlackBridgeConfig, WebSocketLike };
 
-export type SlackBridgeLogFn = (level: "INFO" | "WARN" | "ERROR", message: string) => void;
-
-export interface WebSocketLike {
-  readyState: number;
-  send(data: string): void;
-  close(): void;
-  onopen: ((ev: unknown) => void) | null;
-  onmessage: ((ev: { data: unknown }) => void) | null;
-  onerror: ((ev: unknown) => void) | null;
-  onclose: ((ev: unknown) => void) | null;
-}
+export type SlackBridgeLogFn = BridgeLogFn;
 
 export interface SlackBridgeOptions {
   daemonUrl: string;
@@ -50,35 +60,6 @@ interface SocketModeEnvelope {
   };
 }
 
-interface LagrangeSessionEvent {
-  type: string;
-  sessionId: string;
-  text?: string;
-  title?: string;
-  kind?: string;
-  status?: string;
-  stopReason?: string;
-  message?: string;
-}
-
-interface LagrangeWsMessage {
-  type: string;
-  event?: LagrangeSessionEvent;
-}
-
-interface ActiveTurn {
-  channel: string;
-  rawText: string;
-  toolStatus: string | null;
-  error: string | null;
-  messageTs: string | null;
-  lastFlushAt: number;
-  lastRenderedText: string;
-  timer: ReturnType<typeof setTimeout> | null;
-  finished: boolean;
-  flushChain: Promise<void>;
-}
-
 export type ParsedSlackCommand =
   | { kind: "new"; prompt: string }
   | { kind: "stop" }
@@ -86,11 +67,8 @@ export type ParsedSlackCommand =
 
 const SLACK_API_BASE = "https://slack.com/api";
 const DEFAULT_THROTTLE_MS = 1500;
-const DEFAULT_RECONNECT_BASE_MS = 1000;
-const MAX_RECONNECT_DELAY_MS = 30_000;
 const DEFAULT_MAX_CHUNK_LENGTH = 3500;
 const MAX_DEDUP_KEYS = 500;
-const WS_OPEN = 1;
 
 export function stripBotMention(text: string, botUserId?: string | null): string {
   const trimmed = text.trim();
@@ -103,12 +81,12 @@ export function stripBotMention(text: string, botUserId?: string | null): string
 
 export function parseSlackCommand(text: string): ParsedSlackCommand {
   const trimmed = text.trim();
-  if (/^!stop$/i.test(trimmed)) {
+  const parsed = parseBangCommand(trimmed);
+  if (parsed?.command === "stop" && !parsed.args) {
     return { kind: "stop" };
   }
-  const newMatch = trimmed.match(/^!new(?:\s+([\s\S]*))?$/i);
-  if (newMatch) {
-    return { kind: "new", prompt: (newMatch[1] ?? "").trim() };
+  if (parsed?.command === "new") {
+    return { kind: "new", prompt: parsed.args };
   }
   return { kind: "prompt", text: trimmed };
 }
@@ -159,74 +137,12 @@ export function markdownToMrkdwn(markdown: string): string {
 }
 
 export function chunkSlackText(text: string, maxLen = DEFAULT_MAX_CHUNK_LENGTH): string[] {
-  const limit = Math.max(100, maxLen);
-  if (text.length <= limit) {
-    return [text];
-  }
-
-  const chunks: string[] = [];
-  let remaining = text;
-
-  while (remaining.length > limit) {
-    // Reserve space in case we need to close an open fenced code block.
-    const reserve = 6;
-    const windowLimit = Math.max(1, limit - reserve);
-    const slice = remaining.slice(0, windowLimit);
-
-    let splitAt = slice.lastIndexOf("\n\n");
-    if (splitAt < windowLimit * 0.4) {
-      splitAt = slice.lastIndexOf("\n");
-    }
-    if (splitAt < windowLimit * 0.4) {
-      splitAt = slice.lastIndexOf(" ");
-    }
-    if (splitAt <= 0) {
-      splitAt = windowLimit;
-    }
-
-    let part = remaining.slice(0, splitAt).trimEnd();
-    let rest = remaining.slice(splitAt).trimStart();
-
-    // If splitting inside an unclosed fenced code block, close it and reopen in the next chunk.
-    const fenceCount = (part.match(/```/g) ?? []).length;
-    if (fenceCount % 2 === 1) {
-      part = `${part}\n\`\`\``;
-      rest = `\`\`\`\n${rest}`;
-    }
-
-    if (part.length > 0) {
-      chunks.push(part);
-    }
-    remaining = rest;
-  }
-
-  if (remaining.length > 0) {
-    chunks.push(remaining);
-  }
-
-  return chunks;
-}
-
-function defaultLog(level: "INFO" | "WARN" | "ERROR", message: string): void {
-  if (level === "ERROR" || level === "WARN") {
-    console.error(`[slack-bridge] ${message}`);
-  } else {
-    console.log(`[slack-bridge] ${message}`);
-  }
-}
-
-interface PersistedSlackBinding {
-  sessionId: string;
-  channelName: string;
-  paused?: boolean;
+  return chunkMarkdownText(text, maxLen, { minLen: 100, reserve: 6, trimStart: true });
 }
 
 export class SlackBridge implements ChatBindingController {
   readonly platform = "slack" as const;
 
-  private readonly daemonUrl: string;
-  private readonly daemonToken: string;
-  private readonly mapPath: string;
   private readonly config: SlackBridgeConfig;
   private readonly log: SlackBridgeLogFn;
   private readonly fetchImpl: typeof fetch;
@@ -235,32 +151,25 @@ export class SlackBridge implements ChatBindingController {
   private readonly reconnectBaseMs: number;
   private readonly maxChunkLength: number;
   private readonly allowedUsers: Set<string>;
+  private readonly bindingStore: ChatBindingStore;
+  private readonly daemon: DaemonBridgeClient;
+  private readonly flushes = new AsyncTaskTracker();
 
-  private bindings = new Map<string, PersistedSlackBinding>();
-  private bindingListeners = new Set<(bindings: ChatBinding[]) => void>();
   private channelTitleCache = new Map<string, string>();
   private seenEvents: string[] = [];
   private seenEventSet = new Set<string>();
-  private activeTurns = new Map<string, ActiveTurn[]>();
-  private subscribedSessions = new Set<string>();
-  private pendingFlushes = new Set<Promise<void>>();
+  private activeTurns = new Map<string, StreamingTurnState[]>();
 
   private botUserId: string | null = null;
   private workspaceId: string | null | undefined = undefined;
   private slackWs: WebSocketLike | null = null;
-  private daemonWs: WebSocketLike | null = null;
   private slackReconnectTimer: ReturnType<typeof setTimeout> | null = null;
-  private daemonReconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private slackReconnectAttempt = 0;
-  private daemonReconnectAttempt = 0;
   private stopped = false;
 
   constructor(options: SlackBridgeOptions) {
-    this.daemonUrl = options.daemonUrl.replace(/\/+$/, "");
-    this.daemonToken = options.daemonToken;
-    this.mapPath = path.join(options.dataDir, "slack-map.json");
     this.config = options.config;
-    this.log = options.log ?? defaultLog;
+    this.log = options.log ?? createDefaultBridgeLog("slack-bridge");
     this.fetchImpl = options.fetchImpl ?? fetch;
     this.webSocketFactory =
       options.webSocketFactory ?? ((url) => new WebSocket(url) as unknown as WebSocketLike);
@@ -270,7 +179,23 @@ export class SlackBridge implements ChatBindingController {
     this.allowedUsers = new Set(
       (options.config.allowedUserIds ?? []).map((id) => id.trim()).filter(Boolean),
     );
-    this.loadChannelMap();
+    this.bindingStore = new ChatBindingStore({
+      platform: "slack",
+      mapPath: path.join(options.dataDir, "slack-map.json"),
+      log: this.log,
+      defaultChannelName: (channelId) =>
+        channelId.startsWith("D") ? `DM (${channelId})` : `#${channelId}`,
+    });
+    this.daemon = new DaemonBridgeClient({
+      daemonUrl: options.daemonUrl,
+      daemonToken: options.daemonToken,
+      fetchImpl: this.fetchImpl,
+      webSocketFactory: this.webSocketFactory,
+      reconnectBaseMs: this.reconnectBaseMs,
+      log: this.log,
+      onSessionEvent: (event) => this.handleSessionEvent(event),
+    });
+    this.bindingStore.load();
   }
 
   start(): void {
@@ -280,11 +205,9 @@ export class SlackBridge implements ChatBindingController {
     }
     this.stopped = false;
     this.log("INFO", "Starting Slack Socket Mode bridge");
-    for (const binding of this.bindings.values()) {
-      this.subscribedSessions.add(binding.sessionId);
-    }
+    const initialSessions = Array.from(this.bindingStore.values(), (b) => b.sessionId);
     void this.resolveBotUserId();
-    this.connectDaemonWs();
+    this.daemon.start(initialSessions);
     void this.connectSlackSocket();
   }
 
@@ -294,16 +217,9 @@ export class SlackBridge implements ChatBindingController {
       clearTimeout(this.slackReconnectTimer);
       this.slackReconnectTimer = null;
     }
-    if (this.daemonReconnectTimer) {
-      clearTimeout(this.daemonReconnectTimer);
-      this.daemonReconnectTimer = null;
-    }
     for (const queue of this.activeTurns.values()) {
       for (const turn of queue) {
-        if (turn.timer) {
-          clearTimeout(turn.timer);
-          turn.timer = null;
-        }
+        cancelStreamingTurn(turn);
       }
     }
     this.activeTurns.clear();
@@ -315,89 +231,35 @@ export class SlackBridge implements ChatBindingController {
       }
       this.slackWs = null;
     }
-    if (this.daemonWs) {
-      try {
-        this.daemonWs.close();
-      } catch {
-        // Ignore close errors
-      }
-      this.daemonWs = null;
-    }
+    this.daemon.stop();
   }
 
   getChannelSessionId(channelId: string): string | undefined {
-    return this.bindings.get(channelId)?.sessionId;
+    return this.bindingStore.getChannelSessionId(channelId);
   }
 
   listBindings(): ChatBinding[] {
-    const out: ChatBinding[] = [];
-    for (const [channelId, b] of this.bindings.entries()) {
-      out.push({
-        platform: "slack",
-        sessionId: b.sessionId,
-        channelId,
-        channelName: b.channelName || (channelId.startsWith("D") ? `DM (${channelId})` : `#${channelId}`),
-        paused: Boolean(b.paused),
-      });
-    }
-    return out;
+    return this.bindingStore.listBindings();
   }
 
   setSessionPaused(sessionId: string, paused: boolean): boolean {
-    let matched = false;
-    for (const [channelId, b] of this.bindings.entries()) {
-      if (b.sessionId === sessionId) {
-        matched = true;
-        b.paused = paused;
-        if (paused) {
-          this.cancelActiveTurnsForChannel(sessionId, channelId);
-        }
-      }
-    }
-    if (!matched) {
-      return false;
-    }
-    this.saveChannelMap();
-    this.emitBindingsChanged();
-    return true;
+    return this.bindingStore.setSessionPaused(sessionId, paused, (channelId) => {
+      this.cancelActiveTurnsForChannel(sessionId, channelId);
+    });
   }
 
   unbindSession(sessionId: string): boolean {
-    const toRemove: string[] = [];
-    for (const [channelId, b] of this.bindings.entries()) {
-      if (b.sessionId === sessionId) {
-        toRemove.push(channelId);
-      }
-    }
-    if (toRemove.length === 0) {
-      return false;
-    }
-    for (const channelId of toRemove) {
-      this.bindings.delete(channelId);
+    const removed = this.bindingStore.unbindSession(sessionId, (channelId) => {
       this.cancelActiveTurnsForChannel(sessionId, channelId);
+    });
+    if (removed) {
+      this.daemon.unsubscribeSession(sessionId);
     }
-    this.saveChannelMap();
-    this.sendDaemonUnsubscribe(sessionId);
-    this.emitBindingsChanged();
-    return true;
+    return removed;
   }
 
   onBindingsChanged(listener: (bindings: ChatBinding[]) => void): () => void {
-    this.bindingListeners.add(listener);
-    return () => {
-      this.bindingListeners.delete(listener);
-    };
-  }
-
-  private emitBindingsChanged(): void {
-    const snapshot = this.listBindings();
-    for (const listener of this.bindingListeners) {
-      try {
-        listener(snapshot);
-      } catch {
-        // Ignore listener errors
-      }
-    }
+    return this.bindingStore.onBindingsChanged(listener);
   }
 
   private cancelActiveTurnsForChannel(sessionId: string, channelId: string): void {
@@ -405,14 +267,10 @@ export class SlackBridge implements ChatBindingController {
     if (!queue) {
       return;
     }
-    const remaining: ActiveTurn[] = [];
+    const remaining: StreamingTurnState[] = [];
     for (const turn of queue) {
-      if (turn.channel === channelId) {
-        turn.finished = true;
-        if (turn.timer) {
-          clearTimeout(turn.timer);
-          turn.timer = null;
-        }
+      if (turn.channelId === channelId) {
+        cancelStreamingTurn(turn);
       } else {
         remaining.push(turn);
       }
@@ -421,80 +279,6 @@ export class SlackBridge implements ChatBindingController {
       this.activeTurns.delete(sessionId);
     } else {
       this.activeTurns.set(sessionId, remaining);
-    }
-  }
-
-  private sendDaemonUnsubscribe(sessionId: string): void {
-    this.subscribedSessions.delete(sessionId);
-    if (this.daemonWs && this.daemonWs.readyState === WS_OPEN) {
-      try {
-        this.daemonWs.send(
-          JSON.stringify({
-            type: "unsubscribe_session",
-            sessionId,
-          }),
-        );
-      } catch {
-        // Ignore
-      }
-    }
-  }
-
-  private loadChannelMap(): void {
-    this.bindings.clear();
-    if (!existsSync(this.mapPath)) {
-      return;
-    }
-    try {
-      const parsed = JSON.parse(readFileSync(this.mapPath, "utf8")) as unknown;
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
-          if (typeof v === "string" && v.trim()) {
-            this.bindings.set(k, {
-              sessionId: v.trim(),
-              channelName: k.startsWith("D") ? `DM (${k})` : `#${k}`,
-              paused: false,
-            });
-          } else if (v && typeof v === "object" && !Array.isArray(v)) {
-            const obj = v as Record<string, unknown>;
-            const sid = typeof obj.sessionId === "string" ? obj.sessionId.trim() : "";
-            if (!sid) {
-              continue;
-            }
-            const channelName =
-              typeof obj.channelName === "string" && obj.channelName.trim()
-                ? obj.channelName.trim()
-                : k.startsWith("D")
-                  ? `DM (${k})`
-                  : `#${k}`;
-            this.bindings.set(k, {
-              sessionId: sid,
-              channelName,
-              paused: Boolean(obj.paused),
-            });
-          }
-        }
-      }
-    } catch (err) {
-      this.log("WARN", `Failed to read ${this.mapPath}, starting empty: ${String(err)}`);
-      this.bindings.clear();
-    }
-  }
-
-  private saveChannelMap(): void {
-    try {
-      mkdirSync(path.dirname(this.mapPath), { recursive: true });
-      const serializable: Record<string, PersistedSlackBinding> = {};
-      for (const [channelId, b] of this.bindings.entries()) {
-        serializable[channelId] = {
-          sessionId: b.sessionId,
-          channelName: b.channelName,
-          ...(b.paused ? { paused: true } : {}),
-        };
-      }
-      writeFileSync(this.mapPath, JSON.stringify(serializable, null, 2), "utf8");
-    } catch (err) {
-      this.log("ERROR", `Failed to write ${this.mapPath}: ${String(err)}`);
     }
   }
 
@@ -530,8 +314,7 @@ export class SlackBridge implements ChatBindingController {
       },
       body: body ? JSON.stringify(body) : "{}",
     });
-    const data = (await res.json()) as T & { ok: boolean; error?: string };
-    return data;
+    return (await res.json()) as T & { ok: boolean; error?: string };
   }
 
   private async slackApiGet<T = Record<string, unknown>>(
@@ -546,8 +329,7 @@ export class SlackBridge implements ChatBindingController {
         Authorization: `Bearer ${token}`,
       },
     });
-    const data = (await res.json()) as T & { ok: boolean; error?: string };
-    return data;
+    return (await res.json()) as T & { ok: boolean; error?: string };
   }
 
   private async resolveBotUserId(): Promise<void> {
@@ -618,10 +400,7 @@ export class SlackBridge implements ChatBindingController {
     if (this.stopped || this.slackReconnectTimer) {
       return;
     }
-    const delay = Math.min(
-      MAX_RECONNECT_DELAY_MS,
-      this.reconnectBaseMs * Math.pow(2, this.slackReconnectAttempt),
-    );
+    const delay = computeReconnectDelay(this.slackReconnectAttempt, this.reconnectBaseMs);
     this.slackReconnectAttempt += 1;
     this.slackReconnectTimer = setTimeout(() => {
       this.slackReconnectTimer = null;
@@ -660,99 +439,6 @@ export class SlackBridge implements ChatBindingController {
     }
   }
 
-  private connectDaemonWs(): void {
-    if (this.stopped) {
-      return;
-    }
-    const wsUrl = `${this.daemonUrl.replace(/^http/i, "ws")}/ws?token=${encodeURIComponent(this.daemonToken)}`;
-    try {
-      const ws = this.webSocketFactory(wsUrl);
-      this.daemonWs = ws;
-
-      ws.onopen = () => {
-        this.daemonReconnectAttempt = 0;
-        for (const sessionId of this.subscribedSessions) {
-          this.sendDaemonSubscribe(sessionId);
-        }
-      };
-
-      ws.onmessage = (ev) => {
-        this.handleDaemonWsRaw(String(ev.data));
-      };
-
-      ws.onerror = () => {
-        // onclose handles reconnect
-      };
-
-      ws.onclose = () => {
-        if (this.daemonWs === ws) {
-          this.daemonWs = null;
-        }
-        if (!this.stopped) {
-          this.scheduleDaemonReconnect();
-        }
-      };
-    } catch (err) {
-      this.log("ERROR", `Lagrange WS connect error: ${String(err)}`);
-      this.scheduleDaemonReconnect();
-    }
-  }
-
-  private scheduleDaemonReconnect(): void {
-    if (this.stopped || this.daemonReconnectTimer) {
-      return;
-    }
-    const delay = Math.min(
-      MAX_RECONNECT_DELAY_MS,
-      this.reconnectBaseMs * Math.pow(2, this.daemonReconnectAttempt),
-    );
-    this.daemonReconnectAttempt += 1;
-    this.daemonReconnectTimer = setTimeout(() => {
-      this.daemonReconnectTimer = null;
-      this.connectDaemonWs();
-    }, delay);
-  }
-
-  private sendDaemonSubscribe(sessionId: string): void {
-    this.subscribedSessions.add(sessionId);
-    if (this.daemonWs && this.daemonWs.readyState === WS_OPEN) {
-      try {
-        this.daemonWs.send(
-          JSON.stringify({
-            type: "subscribe_session",
-            sessionId,
-            sinceSeq: 0,
-            limit: 1,
-          }),
-        );
-      } catch {
-        // Will re-subscribe on reconnect
-      }
-    }
-  }
-
-  private async daemonFetch(
-    apiPath: string,
-    init?: RequestInit,
-  ): Promise<{ status: number; ok: boolean; bodyText: string; json: unknown }> {
-    const res = await this.fetchImpl(`${this.daemonUrl}${apiPath}`, {
-      ...init,
-      headers: {
-        Authorization: `Bearer ${this.daemonToken}`,
-        "Content-Type": "application/json",
-        ...(init?.headers ?? {}),
-      },
-    });
-    const bodyText = await res.text();
-    let parsed: unknown = null;
-    try {
-      parsed = bodyText ? JSON.parse(bodyText) : null;
-    } catch {
-      parsed = null;
-    }
-    return { status: res.status, ok: res.ok, bodyText, json: parsed };
-  }
-
   private async resolveWorkspaceId(): Promise<string | null> {
     if (this.workspaceId !== undefined) {
       return this.workspaceId;
@@ -762,7 +448,7 @@ export class SlackBridge implements ChatBindingController {
       this.workspaceId = null;
       return null;
     }
-    const res = await this.daemonFetch("/workspaces", {
+    const res = await this.daemon.fetch("/workspaces", {
       method: "POST",
       body: JSON.stringify({ path: wsPath }),
     });
@@ -830,7 +516,7 @@ export class SlackBridge implements ChatBindingController {
     const workspaceId = await this.resolveWorkspaceId();
     const title = await this.resolveChannelTitle(channel, userId);
     const model = this.config.model?.trim() || DEFAULT_SLACK_MODEL;
-    const res = await this.daemonFetch("/sessions", {
+    const res = await this.daemon.fetch("/sessions", {
       method: "POST",
       body: JSON.stringify({
         workspaceId,
@@ -846,34 +532,25 @@ export class SlackBridge implements ChatBindingController {
     if (!sessionId) {
       throw new Error("Create session response missing session.id");
     }
-    const prev = this.bindings.get(channel);
-    this.bindings.set(channel, {
+    const prev = this.bindingStore.get(channel);
+    this.bindingStore.set(channel, {
       sessionId,
       channelName: title,
       paused: false,
     });
-    this.saveChannelMap();
-    this.sendDaemonSubscribe(sessionId);
-    if (prev && prev.sessionId !== sessionId) {
-      let stillUsed = false;
-      for (const b of this.bindings.values()) {
-        if (b.sessionId === prev.sessionId) {
-          stillUsed = true;
-          break;
-        }
-      }
-      if (!stillUsed) {
-        this.sendDaemonUnsubscribe(prev.sessionId);
-      }
+    this.bindingStore.save();
+    this.daemon.subscribeSession(sessionId);
+    if (prev && prev.sessionId !== sessionId && !this.bindingStore.hasSession(prev.sessionId)) {
+      this.daemon.unsubscribeSession(prev.sessionId);
     }
-    this.emitBindingsChanged();
+    this.bindingStore.emitChanged();
     return sessionId;
   }
 
   private async getOrCreateSession(channel: string, userId?: string): Promise<string> {
-    const existing = this.bindings.get(channel)?.sessionId;
+    const existing = this.bindingStore.getChannelSessionId(channel);
     if (existing) {
-      this.sendDaemonSubscribe(existing);
+      this.daemon.subscribeSession(existing);
       return existing;
     }
     return this.createLagrangeSession(channel, userId);
@@ -906,7 +583,7 @@ export class SlackBridge implements ChatBindingController {
     return res.ts ?? null;
   }
 
-  private async updateSlackMessage(channel: string, ts: string, text: string): Promise<void> {
+  private async updateSlackMessage(channel: string, ts: string, text: string): Promise<boolean> {
     const res = await this.slackApi("chat.update", {
       channel,
       ts,
@@ -914,7 +591,9 @@ export class SlackBridge implements ChatBindingController {
     });
     if (!res.ok) {
       this.log("WARN", `Slack chat.update failed (${channel}/${ts}): ${res.error ?? "unknown"}`);
+      return false;
     }
+    return true;
   }
 
   async handleSlackEvent(event: SlackEventPayload): Promise<void> {
@@ -973,23 +652,26 @@ export class SlackBridge implements ChatBindingController {
         await this.handleNewCommand(channel, cmd.prompt, event.user);
         return;
       }
-      if (this.bindings.get(channel)?.paused) {
+      if (this.bindingStore.get(channel)?.paused) {
         return;
       }
       await this.dispatchPrompt(channel, cmd.text, event.user);
     } catch (err) {
       this.log("ERROR", `Failed handling Slack event in ${channel}: ${String(err)}`);
-      await this.postSlackMessage(channel, `Error: ${err instanceof Error ? err.message : String(err)}`);
+      await this.postSlackMessage(
+        channel,
+        `Error: ${err instanceof Error ? err.message : String(err)}`,
+      );
     }
   }
 
   private async handleStopCommand(channel: string): Promise<void> {
-    const sessionId = this.bindings.get(channel)?.sessionId;
+    const sessionId = this.bindingStore.getChannelSessionId(channel);
     if (!sessionId) {
       await this.postSlackMessage(channel, "No active Lagrange session for this channel.");
       return;
     }
-    const res = await this.daemonFetch(`/sessions/${encodeURIComponent(sessionId)}/cancel`, {
+    const res = await this.daemon.fetch(`/sessions/${encodeURIComponent(sessionId)}/cancel`, {
       method: "POST",
     });
     if (!res.ok) {
@@ -1013,26 +695,15 @@ export class SlackBridge implements ChatBindingController {
     await this.sendPromptToSession(channel, sessionId, text, true, userId);
   }
 
-  private registerTurn(sessionId: string, channel: string): ActiveTurn {
-    const turn: ActiveTurn = {
-      channel,
-      rawText: "",
-      toolStatus: null,
-      error: null,
-      messageTs: null,
-      lastFlushAt: 0,
-      lastRenderedText: "",
-      timer: null,
-      finished: false,
-      flushChain: Promise.resolve(),
-    };
+  private registerTurn(sessionId: string, channel: string): StreamingTurnState {
+    const turn = createStreamingTurnState(channel, sessionId);
     const queue = this.activeTurns.get(sessionId) ?? [];
     queue.push(turn);
     this.activeTurns.set(sessionId, queue);
     return turn;
   }
 
-  private removeTurn(sessionId: string, turn: ActiveTurn): void {
+  private removeTurn(sessionId: string, turn: StreamingTurnState): void {
     const queue = this.activeTurns.get(sessionId);
     if (!queue) {
       return;
@@ -1046,13 +717,6 @@ export class SlackBridge implements ChatBindingController {
     }
   }
 
-  private isSessionNotFound(status: number, bodyText: string): boolean {
-    if (status === 404) {
-      return true;
-    }
-    return status === 500 && /session not found/i.test(bodyText);
-  }
-
   private async sendPromptToSession(
     channel: string,
     sessionId: string,
@@ -1060,10 +724,10 @@ export class SlackBridge implements ChatBindingController {
     allowRecreateOnNotFound: boolean,
     userId?: string,
   ): Promise<void> {
-    this.sendDaemonSubscribe(sessionId);
+    this.daemon.subscribeSession(sessionId);
     const turn = this.registerTurn(sessionId, channel);
 
-    const res = await this.daemonFetch(`/sessions/${encodeURIComponent(sessionId)}/prompt`, {
+    const res = await this.daemon.fetch(`/sessions/${encodeURIComponent(sessionId)}/prompt`, {
       method: "POST",
       body: JSON.stringify({ text }),
     });
@@ -1074,7 +738,7 @@ export class SlackBridge implements ChatBindingController {
 
     this.removeTurn(sessionId, turn);
 
-    if (allowRecreateOnNotFound && this.isSessionNotFound(res.status, res.bodyText)) {
+    if (allowRecreateOnNotFound && isSessionNotFound(res.status, res.bodyText)) {
       this.log("INFO", `Session ${sessionId} not found for ${channel}; creating a new session`);
       const freshSessionId = await this.createLagrangeSession(channel, userId);
       await this.sendPromptToSession(channel, freshSessionId, text, false, userId);
@@ -1085,16 +749,7 @@ export class SlackBridge implements ChatBindingController {
   }
 
   handleDaemonWsRaw(raw: string): void {
-    let msg: LagrangeWsMessage;
-    try {
-      msg = JSON.parse(raw) as LagrangeWsMessage;
-    } catch {
-      return;
-    }
-    if (msg.type !== "session_event" || !msg.event) {
-      return;
-    }
-    this.handleSessionEvent(msg.event);
+    this.daemon.handleWsRaw(raw);
   }
 
   private handleSessionEvent(event: LagrangeSessionEvent): void {
@@ -1103,21 +758,21 @@ export class SlackBridge implements ChatBindingController {
     if (!turn || turn.finished) {
       return;
     }
-    if (this.bindings.get(turn.channel)?.paused) {
+    if (this.bindingStore.get(turn.channelId)?.paused) {
       return;
     }
 
     if (event.type === "agent_message_chunk" && typeof event.text === "string") {
       turn.rawText += event.text;
       turn.toolStatus = null;
-      this.scheduleTurnFlush(turn);
+      this.scheduleFlush(turn);
       return;
     }
 
     if (event.type === "tool_call") {
       const label = (event.title || event.kind || "Working").trim();
       turn.toolStatus = label;
-      this.scheduleTurnFlush(turn);
+      this.scheduleFlush(turn);
       return;
     }
 
@@ -1127,7 +782,7 @@ export class SlackBridge implements ChatBindingController {
       } else if (event.title) {
         turn.toolStatus = event.title.trim();
       }
-      this.scheduleTurnFlush(turn);
+      this.scheduleFlush(turn);
       return;
     }
 
@@ -1142,7 +797,7 @@ export class SlackBridge implements ChatBindingController {
     }
   }
 
-  private formatStreamingPreview(turn: ActiveTurn): string {
+  private formatStreamingPreview(turn: StreamingTurnState): string {
     const body = markdownToMrkdwn(turn.rawText.trim());
     const statusLine = turn.toolStatus ? `_Running: ${turn.toolStatus}..._` : "";
     let combined = body;
@@ -1155,72 +810,26 @@ export class SlackBridge implements ChatBindingController {
     return combined;
   }
 
-  private scheduleTurnFlush(turn: ActiveTurn): void {
-    if (turn.finished) {
-      return;
-    }
-    const now = Date.now();
-    const elapsed = now - turn.lastFlushAt;
-    if (elapsed >= this.throttleMs) {
-      if (turn.timer) {
-        clearTimeout(turn.timer);
-        turn.timer = null;
-      }
-      this.enqueueStreamingFlush(turn);
-      return;
-    }
-    if (!turn.timer) {
-      const waitMs = Math.max(10, this.throttleMs - elapsed);
-      turn.timer = setTimeout(() => {
-        turn.timer = null;
-        if (!turn.finished) {
-          this.enqueueStreamingFlush(turn);
-        }
-      }, waitMs);
-    }
-  }
-
-  private trackFlush(promise: Promise<void>): Promise<void> {
-    const tracked = promise.finally(() => {
-      this.pendingFlushes.delete(tracked);
+  private scheduleFlush(turn: StreamingTurnState): void {
+    scheduleTurnFlush(turn, this.throttleMs, 10, () => {
+      enqueueStreamingPreviewFlush(
+        turn,
+        this.flushes,
+        () => this.formatStreamingPreview(turn),
+        (text) => this.postSlackMessage(turn.channelId, text),
+        (ts, text) => this.updateSlackMessage(turn.channelId, ts, text),
+      );
     });
-    this.pendingFlushes.add(tracked);
-    return tracked;
   }
 
-  private enqueueStreamingFlush(turn: ActiveTurn): void {
-    turn.lastFlushAt = Date.now();
-    turn.flushChain = this.trackFlush(
-      turn.flushChain.then(async () => {
-        if (turn.finished) {
-          return;
-        }
-        const preview = this.formatStreamingPreview(turn);
-        if (!preview || preview === turn.lastRenderedText) {
-          return;
-        }
-        turn.lastRenderedText = preview;
-        if (!turn.messageTs) {
-          turn.messageTs = await this.postSlackMessage(turn.channel, preview);
-        } else {
-          await this.updateSlackMessage(turn.channel, turn.messageTs, preview);
-        }
-      }),
-    );
-  }
-
-  private finalizeTurn(sessionId: string, turn: ActiveTurn, stopReason?: string): void {
+  private finalizeTurn(sessionId: string, turn: StreamingTurnState, stopReason?: string): void {
     if (turn.finished) {
       return;
     }
-    turn.finished = true;
-    if (turn.timer) {
-      clearTimeout(turn.timer);
-      turn.timer = null;
-    }
+    cancelStreamingTurn(turn);
     this.removeTurn(sessionId, turn);
 
-    turn.flushChain = this.trackFlush(
+    turn.flushChain = this.flushes.track(
       turn.flushChain.then(async () => {
         let finalText = markdownToMrkdwn(turn.rawText.trim());
         if (turn.error) {
@@ -1229,7 +838,7 @@ export class SlackBridge implements ChatBindingController {
         } else if (!finalText) {
           if (stopReason === "cancelled") {
             finalText = "_Stopped._";
-          } else if (turn.messageTs) {
+          } else if (turn.messageId) {
             finalText = "_Done._";
           } else {
             return;
@@ -1237,31 +846,19 @@ export class SlackBridge implements ChatBindingController {
         }
 
         const chunks = chunkSlackText(finalText, this.maxChunkLength);
-        const first = chunks[0];
-        if (!first) {
-          return;
-        }
-
-        if (turn.messageTs) {
-          if (first !== turn.lastRenderedText) {
-            await this.updateSlackMessage(turn.channel, turn.messageTs, first);
-          }
-        } else {
-          turn.messageTs = await this.postSlackMessage(turn.channel, first);
-        }
-
-        for (let i = 1; i < chunks.length; i += 1) {
-          await this.postSlackMessage(turn.channel, chunks[i]!);
-        }
+        await deliverFinalTurnChunks(
+          turn,
+          chunks,
+          (text) => this.postSlackMessage(turn.channelId, text),
+          (ts, text) => this.updateSlackMessage(turn.channelId, ts, text),
+        );
       }),
     );
   }
 
   /** Resolves once all currently queued Slack message flushes have settled (useful in tests). */
   async waitForIdle(): Promise<void> {
-    while (this.pendingFlushes.size > 0) {
-      await Promise.all([...this.pendingFlushes]);
-    }
+    await this.flushes.waitForIdle();
   }
 }
 

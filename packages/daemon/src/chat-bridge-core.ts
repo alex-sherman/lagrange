@@ -1,0 +1,811 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import type { AgentQuestionItem, ChatBinding, ChatPlatform } from "@lagrange/shared";
+
+export type BridgeLogFn = (level: "INFO" | "WARN" | "ERROR", message: string) => void;
+
+export interface WebSocketLike {
+  readyState: number;
+  send(data: string): void;
+  close(): void;
+  onopen: ((ev: unknown) => void) | null;
+  onmessage: ((ev: { data: unknown }) => void) | null;
+  onerror: ((ev: unknown) => void) | null;
+  onclose: ((ev: unknown) => void) | null;
+}
+
+export interface LagrangeSessionEvent {
+  type: string;
+  sessionId: string;
+  text?: string;
+  title?: string;
+  kind?: string;
+  status?: string;
+  stopReason?: string;
+  message?: string;
+  questions?: AgentQuestionItem[];
+  approval?: { title?: string };
+}
+
+export interface LagrangeWsMessage {
+  type: string;
+  event?: LagrangeSessionEvent;
+}
+
+export interface WorkspaceProject {
+  id: string;
+  name: string;
+  folder: string;
+}
+
+export interface PersistedChatBinding {
+  sessionId: string;
+  channelName: string;
+  guildName?: string;
+  paused?: boolean;
+}
+
+export const WS_OPEN = 1;
+export const DEFAULT_RECONNECT_BASE_MS = 1000;
+export const MAX_RECONNECT_DELAY_MS = 30_000;
+
+export function createDefaultBridgeLog(prefix: string): BridgeLogFn {
+  return (level, message) => {
+    if (level === "ERROR" || level === "WARN") {
+      console.error(`[${prefix}] ${message}`);
+    } else {
+      console.log(`[${prefix}] ${message}`);
+    }
+  };
+}
+
+export function computeReconnectDelay(
+  attempt: number,
+  baseMs = DEFAULT_RECONNECT_BASE_MS,
+  maxMs = MAX_RECONNECT_DELAY_MS,
+): number {
+  return Math.min(maxMs, baseMs * Math.pow(2, attempt));
+}
+
+export function isSessionNotFound(status: number, bodyText: string): boolean {
+  if (status === 404) {
+    return true;
+  }
+  return status === 500 && /session not found/i.test(bodyText);
+}
+
+// ------------------------------------------------------------------
+// Command, text, question & workspace helpers
+// ------------------------------------------------------------------
+
+export interface ParsedBangCommand {
+  command: string;
+  args: string;
+}
+
+export function parseBangCommand(text: string): ParsedBangCommand | null {
+  const trimmed = text.trim();
+  const match = trimmed.match(/^!([a-z]+)(?:\s+([\s\S]*))?$/i);
+  if (!match) {
+    return null;
+  }
+  return {
+    command: match[1]!.toLowerCase(),
+    args: (match[2] ?? "").trim(),
+  };
+}
+
+export interface ChunkMarkdownOptions {
+  minLen?: number;
+  reserve?: number;
+  trimStart?: boolean;
+}
+
+export function chunkMarkdownText(
+  text: string,
+  maxLen: number,
+  options: ChunkMarkdownOptions = {},
+): string[] {
+  const minLen = options.minLen ?? 50;
+  const reserve = options.reserve ?? 8;
+  const trimStart = options.trimStart ?? false;
+  const limit = Math.max(minLen, maxLen);
+
+  if (text.length <= limit) {
+    return [text];
+  }
+
+  const chunks: string[] = [];
+  let remaining = text;
+
+  while (remaining.length > limit) {
+    // Reserve space in case we need to close an open fenced code block.
+    const windowLimit = Math.max(1, limit - reserve);
+    const slice = remaining.slice(0, windowLimit);
+
+    let splitAt = slice.lastIndexOf("\n\n");
+    if (splitAt < windowLimit * 0.4) {
+      splitAt = slice.lastIndexOf("\n");
+    }
+    if (splitAt < windowLimit * 0.4) {
+      splitAt = slice.lastIndexOf(" ");
+    }
+    if (splitAt <= 0) {
+      splitAt = windowLimit;
+    }
+
+    let part = remaining.slice(0, splitAt).trimEnd();
+    let rest = trimStart
+      ? remaining.slice(splitAt).trimStart()
+      : remaining.slice(splitAt).replace(/^\n+/, "");
+
+    // If splitting inside an unclosed fenced code block, close it and reopen in the next chunk.
+    const fenceCount = (part.match(/```/g) ?? []).length;
+    if (fenceCount % 2 === 1) {
+      part = `${part}\n\`\`\``;
+      rest = `\`\`\`\n${rest}`;
+    }
+
+    if (part.length > 0) {
+      chunks.push(part);
+    }
+    remaining = rest;
+  }
+
+  if (remaining.length > 0) {
+    chunks.push(remaining);
+  }
+
+  return chunks;
+}
+
+export function formatAgentQuestions(questions: AgentQuestionItem[]): string {
+  const blocks: string[] = [];
+  for (const item of questions) {
+    const qText = (item.question ?? "").trim();
+    if (!qText) {
+      continue;
+    }
+    const options = (item.options ?? []).map((o) => String(o).trim()).filter(Boolean);
+    const lines = [`**${qText}**`];
+    options.forEach((opt, idx) => {
+      lines.push(`${idx + 1}. ${opt}`);
+    });
+    blocks.push(lines.join("\n"));
+  }
+  return blocks.join("\n\n");
+}
+
+export function slugifyWorkspaceName(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
+export function matchWorkspaceByChannelName(
+  projects: WorkspaceProject[],
+  channelName: string,
+): WorkspaceProject | null {
+  const raw = channelName.trim().toLowerCase();
+  if (!raw || raw === "general") {
+    return null;
+  }
+  const slug = slugifyWorkspaceName(raw);
+  const strippedSlug = slug.replace(/^(?:proj|project)-/, "");
+  const candidates = new Set<string>([slug]);
+  if (strippedSlug) {
+    candidates.add(strippedSlug);
+  }
+
+  const eligible = projects.filter((p) => p.name.toLowerCase() !== "general");
+
+  for (const p of eligible) {
+    const folderName = p.folder ? path.basename(p.folder).toLowerCase() : "";
+    if (p.name.toLowerCase() === raw || (folderName && folderName === raw)) {
+      return p;
+    }
+  }
+
+  for (const p of eligible) {
+    const nameSlug = slugifyWorkspaceName(p.name);
+    const folderSlug = p.folder ? slugifyWorkspaceName(path.basename(p.folder)) : "";
+    if (candidates.has(nameSlug) || (folderSlug && candidates.has(folderSlug))) {
+      return p;
+    }
+  }
+
+  return null;
+}
+
+export function matchWorkspaceByQuery(
+  projects: WorkspaceProject[],
+  query: string,
+): WorkspaceProject | null {
+  const q = query.trim().toLowerCase();
+  if (!q) {
+    return null;
+  }
+
+  for (const p of projects) {
+    if (p.name.toLowerCase() === q || p.id.toLowerCase() === q) {
+      return p;
+    }
+  }
+  for (const p of projects) {
+    if (p.folder && path.basename(p.folder).toLowerCase() === q) {
+      return p;
+    }
+  }
+  const slug = slugifyWorkspaceName(q);
+  for (const p of projects) {
+    const nameSlug = slugifyWorkspaceName(p.name);
+    const folderSlug = p.folder ? slugifyWorkspaceName(path.basename(p.folder)) : "";
+    if (slug && (nameSlug === slug || (folderSlug && folderSlug === slug))) {
+      return p;
+    }
+  }
+  for (const p of projects) {
+    const folderName = p.folder ? path.basename(p.folder).toLowerCase() : "";
+    if (p.name.toLowerCase().includes(q) || (folderName && folderName.includes(q))) {
+      return p;
+    }
+  }
+  return null;
+}
+
+// ------------------------------------------------------------------
+// Async task tracking & streaming turn accumulator / throttling
+// ------------------------------------------------------------------
+
+export class AsyncTaskTracker {
+  private pending = new Set<Promise<void>>();
+
+  track(promise: Promise<void>): Promise<void> {
+    const tracked = promise.finally(() => {
+      this.pending.delete(tracked);
+    });
+    this.pending.add(tracked);
+    return tracked;
+  }
+
+  async waitForIdle(): Promise<void> {
+    while (this.pending.size > 0) {
+      await Promise.all([...this.pending]);
+    }
+  }
+}
+
+export interface StreamingTurnState {
+  channelId: string;
+  sessionId: string;
+  messageId: string | null;
+  rawText: string;
+  toolStatus: string | null;
+  approvalNote: string | null;
+  error: string | null;
+  lastFlushAt: number;
+  lastRendered: string;
+  timer: ReturnType<typeof setTimeout> | null;
+  finished: boolean;
+  flushChain: Promise<void>;
+}
+
+export function createStreamingTurnState(
+  channelId: string,
+  sessionId: string,
+  messageId: string | null = null,
+): StreamingTurnState {
+  return {
+    channelId,
+    sessionId,
+    messageId,
+    rawText: "",
+    toolStatus: null,
+    approvalNote: null,
+    error: null,
+    lastFlushAt: 0,
+    lastRendered: "",
+    timer: null,
+    finished: false,
+    flushChain: Promise.resolve(),
+  };
+}
+
+export function cancelStreamingTurn(turn: StreamingTurnState): void {
+  turn.finished = true;
+  if (turn.timer) {
+    clearTimeout(turn.timer);
+    turn.timer = null;
+  }
+}
+
+export function scheduleTurnFlush(
+  turn: StreamingTurnState,
+  throttleMs: number,
+  minWaitMs: number,
+  onFlush: () => void,
+): void {
+  if (turn.finished) {
+    return;
+  }
+  const elapsed = Date.now() - turn.lastFlushAt;
+  if (elapsed >= throttleMs) {
+    if (turn.timer) {
+      clearTimeout(turn.timer);
+      turn.timer = null;
+    }
+    onFlush();
+    return;
+  }
+  if (!turn.timer) {
+    const waitMs = Math.max(minWaitMs, throttleMs - elapsed);
+    turn.timer = setTimeout(() => {
+      turn.timer = null;
+      if (!turn.finished) {
+        onFlush();
+      }
+    }, waitMs);
+  }
+}
+
+export function enqueueStreamingPreviewFlush(
+  turn: StreamingTurnState,
+  tracker: AsyncTaskTracker,
+  renderPreview: () => string,
+  send: (text: string) => Promise<string | null>,
+  edit: (messageId: string, text: string) => Promise<unknown>,
+): void {
+  turn.lastFlushAt = Date.now();
+  turn.flushChain = tracker.track(
+    turn.flushChain.then(async () => {
+      if (turn.finished) {
+        return;
+      }
+      const preview = renderPreview();
+      if (!preview || preview === turn.lastRendered) {
+        return;
+      }
+      turn.lastRendered = preview;
+      if (!turn.messageId) {
+        turn.messageId = await send(preview);
+      } else {
+        await edit(turn.messageId, preview);
+      }
+    }),
+  );
+}
+
+export async function deliverFinalTurnChunks(
+  turn: StreamingTurnState,
+  chunks: string[],
+  send: (text: string) => Promise<string | null>,
+  edit: (messageId: string, text: string) => Promise<boolean>,
+  fallbackSendAllOnEditFail = false,
+): Promise<void> {
+  const first = chunks[0];
+  if (!first) {
+    return;
+  }
+
+  if (turn.messageId) {
+    const edited =
+      first === turn.lastRendered ? true : await edit(turn.messageId, first);
+    if (!edited && fallbackSendAllOnEditFail) {
+      for (const chunk of chunks) {
+        await send(chunk);
+      }
+      return;
+    }
+    for (let i = 1; i < chunks.length; i += 1) {
+      await send(chunks[i]!);
+    }
+  } else {
+    turn.messageId = await send(first);
+    for (let i = 1; i < chunks.length; i += 1) {
+      await send(chunks[i]!);
+    }
+  }
+}
+
+// ------------------------------------------------------------------
+// Persisted channel-to-session binding store
+// ------------------------------------------------------------------
+
+export interface ChatBindingStoreOptions {
+  platform: ChatPlatform;
+  mapPath: string;
+  log: BridgeLogFn;
+  defaultChannelName: (channelId: string) => string;
+  persistGuildName?: boolean;
+}
+
+export class ChatBindingStore {
+  private bindings = new Map<string, PersistedChatBinding>();
+  private listeners = new Set<(bindings: ChatBinding[]) => void>();
+
+  constructor(private readonly options: ChatBindingStoreOptions) {}
+
+  get size(): number {
+    return this.bindings.size;
+  }
+
+  get(channelId: string): PersistedChatBinding | undefined {
+    return this.bindings.get(channelId);
+  }
+
+  getChannelSessionId(channelId: string): string | undefined {
+    return this.bindings.get(channelId)?.sessionId;
+  }
+
+  entries(): IterableIterator<[string, PersistedChatBinding]> {
+    return this.bindings.entries();
+  }
+
+  values(): IterableIterator<PersistedChatBinding> {
+    return this.bindings.values();
+  }
+
+  set(channelId: string, binding: PersistedChatBinding): void {
+    this.bindings.set(channelId, binding);
+  }
+
+  delete(channelId: string): boolean {
+    return this.bindings.delete(channelId);
+  }
+
+  hasSession(sessionId: string): boolean {
+    for (const b of this.bindings.values()) {
+      if (b.sessionId === sessionId) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  getActiveChannelIdsForSession(sessionId: string): string[] {
+    const ids: string[] = [];
+    for (const [channelId, binding] of this.bindings.entries()) {
+      if (binding.sessionId === sessionId && !binding.paused) {
+        ids.push(channelId);
+      }
+    }
+    return ids;
+  }
+
+  listBindings(): ChatBinding[] {
+    const out: ChatBinding[] = [];
+    for (const [channelId, b] of this.bindings.entries()) {
+      out.push({
+        platform: this.options.platform,
+        sessionId: b.sessionId,
+        channelId,
+        channelName: b.channelName || this.options.defaultChannelName(channelId),
+        ...(b.guildName !== undefined ? { guildName: b.guildName } : {}),
+        paused: Boolean(b.paused),
+      });
+    }
+    return out;
+  }
+
+  setSessionPaused(
+    sessionId: string,
+    paused: boolean,
+    onChannelPaused?: (channelId: string) => void,
+  ): boolean {
+    let matched = false;
+    for (const [channelId, binding] of this.bindings.entries()) {
+      if (binding.sessionId === sessionId) {
+        matched = true;
+        binding.paused = paused;
+        if (paused) {
+          onChannelPaused?.(channelId);
+        }
+      }
+    }
+    if (!matched) {
+      return false;
+    }
+    this.save();
+    this.emitChanged();
+    return true;
+  }
+
+  unbindSession(
+    sessionId: string,
+    onChannelUnbound?: (channelId: string) => void,
+  ): boolean {
+    const toRemove: string[] = [];
+    for (const [channelId, binding] of this.bindings.entries()) {
+      if (binding.sessionId === sessionId) {
+        toRemove.push(channelId);
+      }
+    }
+    if (toRemove.length === 0) {
+      return false;
+    }
+    for (const channelId of toRemove) {
+      this.bindings.delete(channelId);
+      onChannelUnbound?.(channelId);
+    }
+    this.save();
+    this.emitChanged();
+    return true;
+  }
+
+  onBindingsChanged(listener: (bindings: ChatBinding[]) => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  emitChanged(): void {
+    const snapshot = this.listBindings();
+    for (const listener of this.listeners) {
+      try {
+        listener(snapshot);
+      } catch {
+        // Ignore listener errors
+      }
+    }
+  }
+
+  load(): void {
+    this.bindings.clear();
+    if (!existsSync(this.options.mapPath)) {
+      return;
+    }
+    try {
+      const parsed = JSON.parse(readFileSync(this.options.mapPath, "utf8")) as unknown;
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        return;
+      }
+      for (const [channelId, value] of Object.entries(parsed as Record<string, unknown>)) {
+        if (typeof value === "string" && value.trim()) {
+          this.bindings.set(channelId, {
+            sessionId: value.trim(),
+            channelName: this.options.defaultChannelName(channelId),
+            paused: false,
+          });
+        } else if (value && typeof value === "object" && !Array.isArray(value)) {
+          const obj = value as Record<string, unknown>;
+          const sessionId = typeof obj.sessionId === "string" ? obj.sessionId.trim() : "";
+          if (!sessionId) {
+            continue;
+          }
+          const channelName =
+            typeof obj.channelName === "string" && obj.channelName.trim()
+              ? obj.channelName.trim()
+              : this.options.defaultChannelName(channelId);
+          const guildName =
+            this.options.persistGuildName &&
+            typeof obj.guildName === "string" &&
+            obj.guildName.trim()
+              ? obj.guildName.trim()
+              : undefined;
+          this.bindings.set(channelId, {
+            sessionId,
+            channelName,
+            ...(guildName !== undefined ? { guildName } : {}),
+            paused: Boolean(obj.paused),
+          });
+        }
+      }
+    } catch (err) {
+      this.options.log(
+        "WARN",
+        `Failed to read ${this.options.mapPath}, starting empty: ${String(err)}`,
+      );
+      this.bindings.clear();
+    }
+  }
+
+  save(): void {
+    try {
+      mkdirSync(path.dirname(this.options.mapPath), { recursive: true });
+      const serializable: Record<string, PersistedChatBinding> = {};
+      for (const [channelId, binding] of this.bindings.entries()) {
+        serializable[channelId] = {
+          sessionId: binding.sessionId,
+          channelName: binding.channelName,
+          ...(this.options.persistGuildName && binding.guildName
+            ? { guildName: binding.guildName }
+            : {}),
+          ...(binding.paused ? { paused: true } : {}),
+        };
+      }
+      writeFileSync(this.options.mapPath, JSON.stringify(serializable, null, 2), "utf8");
+    } catch (err) {
+      this.options.log("ERROR", `Failed to write ${this.options.mapPath}: ${String(err)}`);
+    }
+  }
+}
+
+// ------------------------------------------------------------------
+// Lagrange daemon HTTP + WebSocket client
+// ------------------------------------------------------------------
+
+export interface DaemonFetchResult {
+  status: number;
+  ok: boolean;
+  bodyText: string;
+  json: unknown;
+}
+
+export interface DaemonBridgeClientOptions {
+  daemonUrl: string;
+  daemonToken: string;
+  fetchImpl: typeof fetch;
+  webSocketFactory: (url: string) => WebSocketLike;
+  reconnectBaseMs: number;
+  log: BridgeLogFn;
+  onSessionEvent: (event: LagrangeSessionEvent) => void;
+}
+
+export class DaemonBridgeClient {
+  private readonly daemonUrl: string;
+  private readonly daemonToken: string;
+  private readonly fetchImpl: typeof fetch;
+  private readonly webSocketFactory: (url: string) => WebSocketLike;
+  private readonly reconnectBaseMs: number;
+  private readonly log: BridgeLogFn;
+  private readonly onSessionEvent: (event: LagrangeSessionEvent) => void;
+
+  private subscribedSessions = new Set<string>();
+  private ws: WebSocketLike | null = null;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private reconnectAttempt = 0;
+  private stopped = false;
+
+  constructor(options: DaemonBridgeClientOptions) {
+    this.daemonUrl = options.daemonUrl.replace(/\/+$/, "");
+    this.daemonToken = options.daemonToken;
+    this.fetchImpl = options.fetchImpl;
+    this.webSocketFactory = options.webSocketFactory;
+    this.reconnectBaseMs = options.reconnectBaseMs;
+    this.log = options.log;
+    this.onSessionEvent = options.onSessionEvent;
+  }
+
+  start(initialSessionIds: Iterable<string>): void {
+    this.stopped = false;
+    for (const sessionId of initialSessionIds) {
+      this.subscribedSessions.add(sessionId);
+    }
+    this.connectWs();
+  }
+
+  stop(): void {
+    this.stopped = true;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.ws) {
+      try {
+        this.ws.close();
+      } catch {
+        // Ignore close errors
+      }
+      this.ws = null;
+    }
+  }
+
+  subscribeSession(sessionId: string): void {
+    this.subscribedSessions.add(sessionId);
+    if (this.ws && this.ws.readyState === WS_OPEN) {
+      try {
+        this.ws.send(
+          JSON.stringify({
+            type: "subscribe_session",
+            sessionId,
+            sinceSeq: 0,
+            limit: 1,
+          }),
+        );
+      } catch {
+        // Will re-subscribe on reconnect
+      }
+    }
+  }
+
+  unsubscribeSession(sessionId: string): void {
+    this.subscribedSessions.delete(sessionId);
+    if (this.ws && this.ws.readyState === WS_OPEN) {
+      try {
+        this.ws.send(
+          JSON.stringify({
+            type: "unsubscribe_session",
+            sessionId,
+          }),
+        );
+      } catch {
+        // Ignore
+      }
+    }
+  }
+
+  handleWsRaw(raw: string): void {
+    let msg: LagrangeWsMessage;
+    try {
+      msg = JSON.parse(raw) as LagrangeWsMessage;
+    } catch {
+      return;
+    }
+    if (msg.type !== "session_event" || !msg.event) {
+      return;
+    }
+    this.onSessionEvent(msg.event);
+  }
+
+  async fetch(apiPath: string, init?: RequestInit): Promise<DaemonFetchResult> {
+    const res = await this.fetchImpl(`${this.daemonUrl}${apiPath}`, {
+      ...init,
+      headers: {
+        Authorization: `Bearer ${this.daemonToken}`,
+        "Content-Type": "application/json",
+        ...(init?.headers ?? {}),
+      },
+    });
+    const bodyText = await res.text();
+    let parsed: unknown = null;
+    try {
+      parsed = bodyText ? JSON.parse(bodyText) : null;
+    } catch {
+      parsed = null;
+    }
+    return { status: res.status, ok: res.ok, bodyText, json: parsed };
+  }
+
+  private connectWs(): void {
+    if (this.stopped) {
+      return;
+    }
+    const wsUrl = `${this.daemonUrl.replace(/^http/i, "ws")}/ws?token=${encodeURIComponent(this.daemonToken)}`;
+    try {
+      const ws = this.webSocketFactory(wsUrl);
+      this.ws = ws;
+
+      ws.onopen = () => {
+        this.reconnectAttempt = 0;
+        for (const sessionId of this.subscribedSessions) {
+          this.subscribeSession(sessionId);
+        }
+      };
+
+      ws.onmessage = (ev) => {
+        this.handleWsRaw(String(ev.data));
+      };
+
+      ws.onerror = () => {
+        // onclose handles reconnect
+      };
+
+      ws.onclose = () => {
+        if (this.ws === ws) {
+          this.ws = null;
+        }
+        if (!this.stopped) {
+          this.scheduleReconnect();
+        }
+      };
+    } catch (err) {
+      this.log("ERROR", `Lagrange WS connect error: ${String(err)}`);
+      this.scheduleReconnect();
+    }
+  }
+
+  private scheduleReconnect(): void {
+    if (this.stopped || this.reconnectTimer) {
+      return;
+    }
+    const delay = computeReconnectDelay(this.reconnectAttempt, this.reconnectBaseMs);
+    this.reconnectAttempt += 1;
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      this.connectWs();
+    }, delay);
+  }
+}
