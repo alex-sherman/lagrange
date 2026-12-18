@@ -56,9 +56,10 @@ function loadSavedConnection(): DaemonConnection | null {
   return null;
 }
 
-// On mobile browsers (especially iOS Safari / standalone PWA), the virtual keyboard shrinks
-// visualViewport without resizing 100%/100dvh, so mirror visualViewport.height into --app-height.
-if (!isNative && window.visualViewport) {
+// On iOS (both Safari/PWA and native Capacitor WKWebView) and mobile browsers, the virtual
+// keyboard shrinks visualViewport without resizing 100%/100dvh, so mirror visualViewport.height
+// into --app-height. (Android native handles IME resizing via MainActivity window insets.)
+if (Capacitor.getPlatform() !== "android" && window.visualViewport) {
   const vv = window.visualViewport;
   const syncViewportHeight = () => {
     document.documentElement.style.setProperty("--app-height", `${Math.round(vv.height)}px`);

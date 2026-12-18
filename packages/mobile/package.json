@@ -13,6 +13,7 @@
     "@capacitor/android": "^7.4.0",
     "@capacitor/barcode-scanner": "^2.2.0",
     "@capacitor/core": "^7.4.0",
+    "@capacitor/ios": "^7.4.0",
     "@lagrange/shared": "workspace:*",
     "@lagrange/ui": "workspace:*",
     "react": "^19.1.0",
