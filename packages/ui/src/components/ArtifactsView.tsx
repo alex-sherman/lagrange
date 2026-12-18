@@ -32,26 +32,46 @@ export function ArtifactsView({
   const [selectedName, setSelectedName] = useState<string | null>(initialArtifactName ?? null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const reqIdRef = useRef(0);
+  const etagRef = useRef<string | null>(null);
 
-  const loadArtifacts = useCallback(async () => {
-    const reqId = ++reqIdRef.current;
-    setLoading(true);
-    setErrorMsg(null);
-    try {
-      const list = await client.listSessionArtifacts(sessionId);
-      if (reqId === reqIdRef.current) {
-        setArtifacts(list);
+  useEffect(() => {
+    etagRef.current = null;
+    setArtifacts([]);
+  }, [sessionId]);
+
+  const loadArtifacts = useCallback(
+    async (force = false) => {
+      const reqId = ++reqIdRef.current;
+      const hasCached = etagRef.current !== null;
+      if (!hasCached) {
+        setLoading(true);
       }
-    } catch (err) {
-      if (reqId === reqIdRef.current) {
-        setErrorMsg(errorMessage(err));
+      setErrorMsg(null);
+      try {
+        const res = await client.listSessionArtifacts(
+          sessionId,
+          force ? null : etagRef.current,
+        );
+        if (reqId === reqIdRef.current) {
+          if (res.etag) {
+            etagRef.current = res.etag;
+          }
+          if (!res.unchanged && res.artifacts) {
+            setArtifacts(res.artifacts);
+          }
+        }
+      } catch (err) {
+        if (reqId === reqIdRef.current) {
+          setErrorMsg(errorMessage(err));
+        }
+      } finally {
+        if (reqId === reqIdRef.current) {
+          setLoading(false);
+        }
       }
-    } finally {
-      if (reqId === reqIdRef.current) {
-        setLoading(false);
-      }
-    }
-  }, [client, sessionId]);
+    },
+    [client, sessionId],
+  );
 
   const handleOpenArtifact = useCallback((name: string) => {
     setSelectedName(name);
@@ -71,10 +91,11 @@ export function ArtifactsView({
     if (initialArtifactName) {
       setSelectedName(initialArtifactName);
       if (open) {
+        void loadArtifacts();
         scrollRef.current?.focus({ preventScroll: true });
       }
     }
-  }, [initialArtifactName, open]);
+  }, [initialArtifactName, open, loadArtifacts]);
 
   const activeArtifact = useMemo(() => {
     if (artifacts.length === 0) {
@@ -99,8 +120,12 @@ export function ArtifactsView({
 
   const resolveImageSrc = useCallback(
     (src: string): string =>
-      resolveSessionAssetSrc((sid, name) => client.getArtifactFileUrl(sid, name), sessionId, src),
-    [client, sessionId],
+      resolveSessionAssetSrc(
+        (sid, name) => client.getArtifactFileUrl(sid, name, activeArtifact?.updatedAt),
+        sessionId,
+        src,
+      ),
+    [client, sessionId, activeArtifact?.updatedAt],
   );
 
   useEffect(() => {
@@ -120,7 +145,7 @@ export function ArtifactsView({
         onClose();
       } else if (e.key === "r") {
         e.preventDefault();
-        void loadArtifacts();
+        void loadArtifacts(true);
       } else if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && artifacts.length > 1) {
         e.preventDefault();
         const delta = e.key === "ArrowRight" ? 1 : -1;

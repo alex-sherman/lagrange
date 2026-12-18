@@ -388,15 +388,22 @@ export class LagrangeClient {
     return res.bindings;
   }
 
-  async listSessionArtifacts(sessionId: string): Promise<SessionArtifact[]> {
-    const res = await this.request<{ artifacts: SessionArtifact[] }>(
-      `/sessions/${sessionId}/artifacts`,
+  async listSessionArtifacts(
+    sessionId: string,
+    etag?: string | null,
+  ): Promise<{ artifacts?: SessionArtifact[]; etag?: string; unchanged?: boolean }> {
+    const q = etag ? `?etag=${encodeURIComponent(etag)}` : "";
+    return this.request<{ artifacts?: SessionArtifact[]; etag?: string; unchanged?: boolean }>(
+      `/sessions/${sessionId}/artifacts${q}`,
+      { cache: "no-store" },
     );
-    return res.artifacts;
   }
 
-  getArtifactFileUrl(sessionId: string, filename: string): string {
+  getArtifactFileUrl(sessionId: string, filename: string, version?: number): string {
     const q = new URLSearchParams({ name: filename, token: this.connection.token });
+    if (version !== undefined) {
+      q.set("v", String(version));
+    }
     return `${this.baseUrl}/sessions/${sessionId}/artifacts/file?${q.toString()}`;
   }
 

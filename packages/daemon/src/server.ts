@@ -112,6 +112,43 @@ function staticResponse(
   });
 }
 
+function computeArtifactsEtag(appDataDir: string, acpSessionId: string): string {
+  const dir = getSessionArtifactsDir(appDataDir, acpSessionId);
+  if (!existsSync(dir)) {
+    return "empty";
+  }
+  let entries: string[];
+  try {
+    entries = readdirSync(dir);
+  } catch {
+    return "empty";
+  }
+  const sigs: string[] = [];
+  for (const name of entries) {
+    if (name.startsWith(".") || !name.toLowerCase().endsWith(".md")) {
+      continue;
+    }
+    const absPath = path.join(dir, name);
+    try {
+      const st = statSync(absPath);
+      if (!st.isFile()) {
+        continue;
+      }
+      let metaMtime = 0;
+      try {
+        metaMtime = statSync(`${absPath}.metadata.json`).mtimeMs;
+      } catch {
+        // Metadata file is optional
+      }
+      sigs.push(`${name}:${st.mtimeMs}:${st.size}:${metaMtime}`);
+    } catch {
+      // Ignore unreadable file
+    }
+  }
+  sigs.sort();
+  return sigs.length > 0 ? sigs.join("|") : "empty";
+}
+
 function listSessionArtifactsOnDisk(appDataDir: string, acpSessionId: string): SessionArtifact[] {
   const dir = getSessionArtifactsDir(appDataDir, acpSessionId);
   if (!existsSync(dir)) {
@@ -232,6 +269,7 @@ function json(data: unknown, status = 200): Response {
     status,
     headers: {
       "Content-Type": "application/json",
+      "Cache-Control": "no-store",
       "Connection": "close",
       "Access-Control-Allow-Origin": "*",
       "Access-Control-Allow-Headers": "Authorization, Content-Type",
@@ -734,10 +772,17 @@ export function startDaemonServer(options: {
           if (!session) {
             return json({ error: "Session not found" }, 404);
           }
+          const etag = session.acpSessionId
+            ? computeArtifactsEtag(options.config.appDataDir, session.acpSessionId)
+            : "empty";
+          const clientEtag = url.searchParams.get("etag");
+          if (clientEtag && clientEtag === etag) {
+            return json({ unchanged: true, etag });
+          }
           const artifacts = session.acpSessionId
             ? listSessionArtifactsOnDisk(options.config.appDataDir, session.acpSessionId)
             : [];
-          return json({ artifacts });
+          return json({ artifacts, etag });
         }
 
         // /sessions/:id/artifacts/file?name=<filename-or-workspace-path>
