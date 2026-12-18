@@ -40,4 +40,5 @@ for (const res of builds) {
 
 copyFileSync(path.join(desktopDir, "src/index.html"), path.join(distRenderer, "index.html"));
 copyFileSync(path.join(uiDir, "src/styles.css"), path.join(distRenderer, "styles.css"));
+copyFileSync(path.resolve(desktopDir, "../../assets/lagrange-logo.svg"), path.join(distRenderer, "favicon.svg"));
 console.log("Built @lagrange/desktop cleanly.");

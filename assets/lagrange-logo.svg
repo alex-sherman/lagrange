@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <clipPath id="orbit-front">
+      <rect x="-220" y="0" width="440" height="220" />
+    </clipPath>
+  </defs>
+
+  <g transform="translate(256 256) scale(1.72) translate(-256 -256)">
+    <!-- Back half of tilted orbital ring (passes behind L stem) -->
+    <g transform="translate(256 256) rotate(-45)">
+      <ellipse
+        cx="0"
+        cy="0"
+        rx="166"
+        ry="76"
+        fill="none"
+        stroke="#0cce61"
+        stroke-width="12"
+      />
+    </g>
+
+    <!-- Geometric L monogram -->
+    <path
+      d="M172 172 H210 V304 H340 V340 H172 Z"
+      fill="#f1f3f5"
+    />
+
+    <!-- Front half of tilted orbital ring (passes in front of L foot) -->
+    <g transform="translate(256 256) rotate(-45)" clip-path="url(#orbit-front)">
+      <ellipse
+        cx="0"
+        cy="0"
+        rx="166"
+        ry="76"
+        fill="none"
+        stroke="#0cce61"
+        stroke-width="12"
+      />
+    </g>
+
+    <!-- Central Lagrange equilibrium point -->
+    <circle cx="256" cy="256" r="22" fill="#0cce61" />
+  </g>
+</svg>

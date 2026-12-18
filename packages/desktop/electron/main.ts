@@ -122,12 +122,17 @@ let cachedDaemonInfo: DaemonInfo | null = null;
 async function createWindow() {
   cachedDaemonInfo = await ensureDaemon();
 
+  const repoRoot = path.resolve(app.getAppPath(), "../..");
+  const iconFile = process.platform === "win32" ? "lagrange-icon.ico" : "lagrange-icon.png";
+  const iconPath = path.join(repoRoot, "assets", iconFile);
+
   mainWindow = new BrowserWindow({
     width: 1440,
     height: 920,
     minWidth: 960,
     minHeight: 620,
     title: "Lagrange",
+    icon: existsSync(iconPath) ? iconPath : undefined,
     frame: false,
     backgroundColor: "#1b1d1e",
     autoHideMenuBar: true,
@@ -329,6 +334,10 @@ ipcMain.handle("lagrange:windowToggleMaximize", () => {
 ipcMain.handle("lagrange:windowClose", () => {
   mainWindow?.close();
 });
+
+if (process.platform === "win32") {
+  app.setAppUserModelId("com.lagrange.desktop");
+}
 
 app.whenReady().then(() => {
   void createWindow();
