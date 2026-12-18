@@ -1,0 +1,225 @@
+import { describe, expect, test } from "bun:test";
+import type { GitRepoSummary, SessionEvent } from "@lagrange/shared";
+import { buildTimeline, formatToolDuration } from "../src/components/chat-timeline";
+import {
+  buildRepoFileTree,
+  formatReviewLineTag,
+  formatReviewPrompt,
+  toUnifiedLines,
+} from "../src/components/review-utils";
+import { resolveSessionAssetSrc } from "../src/utils";
+
+describe("chat-timeline", () => {
+  test("groups consecutive tool calls, updates in-place by toolCallId, and tracks timing", () => {
+    const events: SessionEvent[] = [
+      { seq: 1, sessionId: "s1", ts: 1000, type: "user_message", text: "Fix bug" },
+      {
+        seq: 2,
+        sessionId: "s1",
+        ts: 1100,
+        type: "tool_call",
+        toolCallId: "tc-1",
+        title: "read_file app.ts",
+        status: "in_progress",
+      },
+      {
+        seq: 3,
+        sessionId: "s1",
+        ts: 1550,
+        type: "tool_call_update",
+        toolCallId: "tc-1",
+        status: "completed",
+      },
+      {
+        seq: 4,
+        sessionId: "s1",
+        ts: 1600,
+        type: "tool_call",
+        toolCallId: "tc-2",
+        title: "ask_question",
+        status: "completed",
+      },
+      {
+        seq: 5,
+        sessionId: "s1",
+        ts: 1700,
+        type: "tool_call",
+        toolCallId: "tc-3",
+        title: "edit_file app.ts",
+        status: "in_progress",
+      },
+      {
+        seq: 6,
+        sessionId: "s1",
+        ts: 2100,
+        type: "tool_call_update",
+        toolCallId: "tc-3",
+        title: "Edited app.ts",
+        status: "completed",
+      },
+      { seq: 7, sessionId: "s1", ts: 2200, type: "agent_message_chunk", text: "Done " },
+      { seq: 8, sessionId: "s1", ts: 2250, type: "agent_message_chunk", text: "now." },
+    ];
+
+    const timeline = buildTimeline(events);
+    expect(timeline).toHaveLength(3);
+    expect(timeline[0]).toMatchObject({ kind: "user", text: "Fix bug" });
+    expect(timeline[1]).toMatchObject({
+      kind: "tools",
+      calls: [
+        {
+          toolCallId: "tc-1",
+          title: "read_file app.ts",
+          status: "completed",
+          startedAt: 1100,
+          finishedAt: 1550,
+        },
+        {
+          toolCallId: "tc-3",
+          title: "Edited app.ts",
+          status: "completed",
+          startedAt: 1700,
+          finishedAt: 2100,
+        },
+      ],
+    });
+    expect(timeline[2]).toMatchObject({ kind: "assistant", text: "Done now." });
+  });
+
+  test("omits startedAt for already-completed synthetic transcript tool calls", () => {
+    const events: SessionEvent[] = [
+      {
+        seq: 1,
+        sessionId: "s1",
+        ts: 5000,
+        type: "tool_call",
+        toolCallId: "transcript-1",
+        title: "read_file foo.ts",
+        status: "completed",
+      },
+    ];
+    const timeline = buildTimeline(events);
+    expect(timeline[0]?.kind).toBe("tools");
+    if (timeline[0]?.kind === "tools") {
+      expect(timeline[0].calls[0]?.startedAt).toBeUndefined();
+      expect(timeline[0].calls[0]?.finishedAt).toBeUndefined();
+    }
+  });
+
+  test("formats tool durations cleanly across ms, s, and m", () => {
+    expect(formatToolDuration(42)).toBe("42ms");
+    expect(formatToolDuration(1460)).toBe("1.5s");
+    expect(formatToolDuration(75_000)).toBe("1m 15s");
+  });
+});
+
+describe("review-utils", () => {
+  test("compacts single-child directory chains and sorts dirs before files", () => {
+    const repo: GitRepoSummary = {
+      id: "r1",
+      name: "lagrange",
+      relPath: ".",
+      absPath: "C:\\Code\\lagrange",
+      vcs: "git",
+      branch: "main",
+      isSubmodule: false,
+      isDirty: true,
+      changedCount: 3,
+      files: [
+        {
+          path: "README.md",
+          absPath: "C:\\Code\\lagrange\\README.md",
+          status: "M",
+          section: "unstaged",
+          touchedBySession: false,
+        },
+        {
+          path: "packages/daemon/src/server.ts",
+          absPath: "C:\\Code\\lagrange\\packages\\daemon\\src\\server.ts",
+          status: "M",
+          section: "unstaged",
+          touchedBySession: true,
+        },
+        {
+          path: "packages/daemon/src/config.ts",
+          absPath: "C:\\Code\\lagrange\\packages\\daemon\\src\\config.ts",
+          status: "A",
+          section: "staged",
+          touchedBySession: false,
+        },
+      ],
+    };
+
+    const idxMap = new Map<string, number>();
+    repo.files.forEach((f, i) => idxMap.set(`${repo.absPath}::${f.section}::${f.path}`, i));
+
+    const tree = buildRepoFileTree(repo, idxMap);
+    expect(tree).toHaveLength(2);
+    expect(tree[0]!.kind).toBe("dir");
+    if (tree[0]!.kind === "dir") {
+      expect(tree[0]!.name).toBe("packages/daemon/src");
+      expect(tree[0]!.children.map((c) => c.name)).toEqual(["config.ts", "server.ts"]);
+    }
+    expect(tree[1]!.kind).toBe("file");
+    expect(tree[1]!.name).toBe("README.md");
+  });
+
+  test("formats review line tags and multi-line review prompts", () => {
+    expect(formatReviewLineTag("src/app.ts", "new", 12, 12)).toBe("src/app.ts:12");
+    expect(formatReviewLineTag("src/app.ts", "old", 4, 8)).toBe("src/app.ts:4-8 (old)");
+    expect(
+      formatReviewPrompt([
+        {
+          id: "c1",
+          fileKey: "k1",
+          displayPath: "src/app.ts",
+          side: "new",
+          startLine: 10,
+          endLine: 12,
+          text: "Extract helper\nKeep it pure",
+        },
+      ]),
+    ).toBe("Review comments:\n\n- `src/app.ts:10-12`: Extract helper\n  Keep it pure");
+  });
+
+  test("converts side-by-side rows into unified diff lines", () => {
+    const unified = toUnifiedLines([
+      {
+        left: { kind: "context", num: 1, text: "a" },
+        right: { kind: "context", num: 1, text: "a" },
+      },
+      {
+        left: { kind: "del", num: 2, text: "old" },
+        right: { kind: "add", num: 2, text: "new" },
+      },
+    ]);
+    expect(unified).toEqual([
+      { kind: "context", oldNum: 1, newNum: 1, text: "a" },
+      { kind: "del", oldNum: 2, text: "old" },
+      { kind: "add", newNum: 2, text: "new" },
+    ]);
+  });
+});
+
+describe("resolveSessionAssetSrc", () => {
+  const buildUrl = (sid: string, name: string) => `/sessions/${sid}/artifacts/file?name=${name}`;
+
+  test("preserves http/data URLs and normalizes brain, file://, and workspace paths", () => {
+    expect(resolveSessionAssetSrc(buildUrl, "s1", "https://example.com/a.png")).toBe(
+      "https://example.com/a.png",
+    );
+    expect(
+      resolveSessionAssetSrc(
+        buildUrl,
+        "s1",
+        "file:///C:/Users/Vector/.gemini/antigravity/brain/conv-1/model.stl",
+      ),
+    ).toBe("/sessions/s1/artifacts/file?name=model.stl");
+    expect(
+      resolveSessionAssetSrc(buildUrl, "s1", "file:///C:/Code/sofle/Case/left.stl"),
+    ).toBe("/sessions/s1/artifacts/file?name=C:/Code/sofle/Case/left.stl");
+    expect(resolveSessionAssetSrc(buildUrl, "s1", "./renders/case.stl")).toBe(
+      "/sessions/s1/artifacts/file?name=renders/case.stl",
+    );
+  });
+});

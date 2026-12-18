@@ -16,7 +16,7 @@
     "desktop:icons": "bun run packages/desktop/scripts/generate-icons.ts",
     "desktop:install-launcher": "bun run packages/desktop/scripts/install-windows-launcher.ts",
     "dev": "bun run desktop",
-    "test": "bun test packages/daemon/test",
+    "test": "bun test packages/daemon/test packages/ui/test",
     "typecheck": "bunx tsc --noEmit"
   },
   "trustedDependencies": [

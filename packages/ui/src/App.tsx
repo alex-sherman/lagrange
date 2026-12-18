@@ -20,6 +20,7 @@ import { QuickSwitcher, type PaletteCommand } from "./components/QuickSwitcher";
 import { ReviewView, type ReviewComment } from "./components/ReviewView";
 import { Sidebar } from "./components/Sidebar";
 import { VcsIndicators } from "./components/VcsIndicators";
+import { useMobileDrawers } from "./hooks/useMobileDrawers";
 import { PlatformProvider, type DaemonConnection, type PlatformAdapter } from "./platform";
 import { readStorage, resolveSessionAssetSrc, writeStorage } from "./utils";
 
@@ -150,18 +151,26 @@ function AppInner({ platform }: AppProps) {
     {},
   );
 
-  const [sidebarDragPx, setSidebarDragPx] = useState<number | null>(null);
-  const [artifactsDragPx, setArtifactsDragPx] = useState<number | null>(null);
-  const swipeRef = useRef<{
-    startX: number;
-    startY: number;
-    lastX: number;
-    lastTime: number;
-    velocity: number;
-    sidebarWidth: number;
-    artifactsWidth: number;
-    action: "pending" | "open-sidebar" | "close-sidebar" | "open-artifacts" | "close-artifacts" | "vertical";
-  } | null>(null);
+  const {
+    sidebarDragPx,
+    artifactsDragPx,
+    drawerWidth,
+    artifactsDrawerWidth,
+    backdropOpacity,
+    anyDrawerDragging,
+    handleTouchStart: handleWorkspaceTouchStart,
+    handleTouchMove: handleWorkspaceTouchMove,
+    handleTouchEnd: handleWorkspaceTouchEnd,
+  } = useMobileDrawers({
+    isCompact,
+    disabled: Boolean(modalMode),
+    sidebarOpen,
+    artifactsOpen,
+    hasActiveSession: Boolean(activeSessionId),
+    onSetSidebarOpen: setSidebarOpen,
+    onSetArtifactsOpen: setArtifactsOpen,
+  });
+
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const activeSessionIdRef = useRef<string | null>(null);
   activeSessionIdRef.current = activeSessionId;
@@ -1085,139 +1094,6 @@ function AppInner({ platform }: AppProps) {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [modalMode, commands]);
 
-  const handleWorkspaceTouchStart = useCallback(
-    (e: React.TouchEvent<HTMLDivElement>) => {
-      if (!isCompact || modalMode || e.touches.length !== 1) {
-        swipeRef.current = null;
-        return;
-      }
-      const touch = e.touches[0]!;
-      const target = e.target as HTMLElement | null;
-      if (target?.closest("input, textarea, select, [contenteditable]")) {
-        swipeRef.current = null;
-        return;
-      }
-      // Don't hijack horizontal scrolling inside code blocks or diff tables when drawers are closed.
-      if (!sidebarOpen && !artifactsOpen && target) {
-        let cur: HTMLElement | null = target;
-        while (cur && cur !== e.currentTarget) {
-          if (cur.scrollWidth > cur.clientWidth + 1) {
-            const overflowX = window.getComputedStyle(cur).overflowX;
-            if (overflowX === "auto" || overflowX === "scroll") {
-              swipeRef.current = null;
-              return;
-            }
-          }
-          cur = cur.parentElement;
-        }
-      }
-      swipeRef.current = {
-        startX: touch.clientX,
-        startY: touch.clientY,
-        lastX: touch.clientX,
-        lastTime: performance.now(),
-        velocity: 0,
-        sidebarWidth: Math.min(window.innerWidth * 0.84, 310),
-        artifactsWidth: window.innerWidth,
-        action: "pending",
-      };
-    },
-    [isCompact, modalMode, sidebarOpen, artifactsOpen],
-  );
-
-  const handleWorkspaceTouchMove = useCallback(
-    (e: React.TouchEvent<HTMLDivElement>) => {
-      const s = swipeRef.current;
-      if (!s || e.touches.length !== 1) {
-        return;
-      }
-      const touch = e.touches[0]!;
-      const dx = touch.clientX - s.startX;
-      const dy = touch.clientY - s.startY;
-
-      if (s.action === "pending") {
-        if (Math.abs(dy) > 12 && Math.abs(dy) > Math.abs(dx)) {
-          s.action = "vertical";
-          return;
-        }
-        if (Math.abs(dx) <= 14 || Math.abs(dx) <= Math.abs(dy) * 1.4) {
-          return;
-        }
-        if (sidebarOpen) {
-          if (dx < 0) {
-            s.action = "close-sidebar";
-          } else {
-            return;
-          }
-        } else if (artifactsOpen) {
-          if (dx > 0) {
-            s.action = "close-artifacts";
-          } else {
-            return;
-          }
-        } else if (dx > 0) {
-          s.action = "open-sidebar";
-        } else if (activeSessionId) {
-          s.action = "open-artifacts";
-        } else {
-          return;
-        }
-      }
-      if (s.action === "vertical") {
-        return;
-      }
-
-      const now = performance.now();
-      const dt = now - s.lastTime;
-      if (dt > 0) {
-        s.velocity = (touch.clientX - s.lastX) / dt;
-      }
-      s.lastX = touch.clientX;
-      s.lastTime = now;
-
-      if (s.action === "open-sidebar" || s.action === "close-sidebar") {
-        const base = s.action === "open-sidebar" ? 0 : s.sidebarWidth;
-        const clamped = Math.max(0, Math.min(s.sidebarWidth, base + dx));
-        setSidebarDragPx(clamped);
-      } else if (s.action === "open-artifacts" || s.action === "close-artifacts") {
-        const base = s.action === "open-artifacts" ? 0 : s.artifactsWidth;
-        const clamped = Math.max(0, Math.min(s.artifactsWidth, base - dx));
-        setArtifactsDragPx(clamped);
-      }
-    },
-    [sidebarOpen, artifactsOpen, activeSessionId],
-  );
-
-  const handleWorkspaceTouchEnd = useCallback(() => {
-    const s = swipeRef.current;
-    swipeRef.current = null;
-    if (!s || s.action === "pending" || s.action === "vertical") {
-      setSidebarDragPx(null);
-      setArtifactsDragPx(null);
-      return;
-    }
-    const dx = s.lastX - s.startX;
-    if (s.action === "open-sidebar" || s.action === "close-sidebar") {
-      const base = s.action === "open-sidebar" ? 0 : s.sidebarWidth;
-      const finalOffset = Math.max(0, Math.min(s.sidebarWidth, base + dx));
-      const shouldOpen =
-        s.action === "open-sidebar"
-          ? finalOffset > s.sidebarWidth * 0.28 || s.velocity > 0.35
-          : !(finalOffset < s.sidebarWidth * 0.72 || s.velocity < -0.35);
-      setSidebarOpen(shouldOpen);
-      setSidebarDragPx(null);
-    } else if (s.action === "open-artifacts" || s.action === "close-artifacts") {
-      const base = s.action === "open-artifacts" ? 0 : s.artifactsWidth;
-      const finalOffset = Math.max(0, Math.min(s.artifactsWidth, base - dx));
-      const shouldOpen =
-        s.action === "open-artifacts"
-          ? finalOffset > s.artifactsWidth * 0.28 || s.velocity < -0.35
-          : !(finalOffset < s.artifactsWidth * 0.72 || s.velocity > 0.35);
-      setArtifactsOpen(shouldOpen);
-      setArtifactsDragPx(null);
-    }
-  }, []);
-
   const handleArtifactsResizeStart = useCallback(
     (e: React.MouseEvent<HTMLDivElement>) => {
       e.preventDefault();
@@ -1275,15 +1151,6 @@ function AppInner({ platform }: AppProps) {
     );
   }
 
-  const drawerWidth =
-    typeof window !== "undefined" ? Math.min(window.innerWidth * 0.84, 310) : 310;
-  const artifactsDrawerWidth = typeof window !== "undefined" ? window.innerWidth : 440;
-  const sidebarProgress =
-    sidebarDragPx !== null ? sidebarDragPx / drawerWidth : sidebarOpen ? 1 : 0;
-  const artifactsProgress =
-    artifactsDragPx !== null ? artifactsDragPx / artifactsDrawerWidth : artifactsOpen ? 1 : 0;
-  const backdropOpacity = Math.max(sidebarProgress, artifactsProgress);
-  const anyDrawerDragging = sidebarDragPx !== null || artifactsDragPx !== null;
   const activeVcsStatus = activeWorkspace ? vcsStatusByWs[activeWorkspace.id] : undefined;
   const sidebarNode = (
     <Sidebar
