@@ -2,6 +2,7 @@ import React, { useMemo, useRef, useState } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { usePlatform } from "../platform";
+import { StlViewer } from "./StlViewer";
 
 const REMARK_PLUGINS = [remarkGfm];
 
@@ -177,6 +178,20 @@ export const Markdown = React.memo(function Markdown({
         const className = child?.props?.className ?? "";
         const lang = /language-([\w-]+)/.exec(className)?.[1] ?? "text";
         const code = String(child?.props?.children ?? "").replace(/\n$/, "");
+        if (lang.toLowerCase() === "stl") {
+          const lines = code
+            .split(/\r?\n/)
+            .map((l) => l.trim())
+            .filter(Boolean);
+          const rawPath = lines[0] ?? "";
+          const caption = lines[1];
+          if (rawPath) {
+            const resolvedSrc = resolveImageSrcRef.current
+              ? resolveImageSrcRef.current(rawPath)
+              : rawPath;
+            return <StlViewer src={resolvedSrc} label={caption || rawPath} />;
+          }
+        }
         if (lang.toLowerCase() === "carousel") {
           const slides = code
             .split(/<!--\s*slide\s*-->/i)
@@ -217,6 +232,9 @@ export const Markdown = React.memo(function Markdown({
           src && resolveImageSrcRef.current ? resolveImageSrcRef.current(src) : src;
         if (!resolvedSrc) {
           return null;
+        }
+        if (src && /\.stl(?:[?#].*)?$/i.test(src.trim())) {
+          return <StlViewer src={resolvedSrc} label={alt || src} />;
         }
         return <img src={resolvedSrc} alt={alt ?? ""} className="md-image" />;
       },

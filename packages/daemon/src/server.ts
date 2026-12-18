@@ -683,7 +683,7 @@ export function startDaemonServer(options: {
           return json({ artifacts });
         }
 
-        // /sessions/:id/artifacts/file?name=<filename>
+        // /sessions/:id/artifacts/file?name=<filename-or-workspace-path>
         if (
           parts[0] === "sessions" &&
           parts[2] === "artifacts" &&
@@ -692,21 +692,55 @@ export function startDaemonServer(options: {
           req.method === "GET"
         ) {
           const session = store.getSession(parts[1]!);
-          if (!session?.acpSessionId) {
+          if (!session) {
             return json({ error: "Session not found" }, 404);
           }
           const name = url.searchParams.get("name")?.trim();
           if (!name) {
             return json({ error: "name is required" }, 400);
           }
-          const dir = path.resolve(
-            getSessionArtifactsDir(options.config.appDataDir, session.acpSessionId),
-          );
-          const resolved = path.resolve(dir, name);
-          if (!isWithinDir(dir, resolved)) {
-            return json({ error: "Forbidden" }, 403);
+          const allowedRoots: string[] = [];
+          if (session.acpSessionId) {
+            allowedRoots.push(
+              path.resolve(getSessionArtifactsDir(options.config.appDataDir, session.acpSessionId)),
+            );
           }
-          if (!existsSync(resolved)) {
+          const workspace = store.getWorkspace(session.workspaceId);
+          if (workspace) {
+            for (const root of resolveWorkspaceScanRoots(workspace.path, session.cwd)) {
+              allowedRoots.push(path.resolve(root));
+            }
+          }
+
+          const normalizedName = name.replace(/^\/+([A-Za-z]:[\\/])/, "$1");
+          let resolved: string | null = null;
+          if (path.isAbsolute(normalizedName)) {
+            const candidate = path.resolve(normalizedName);
+            if (!allowedRoots.some((root) => isWithinDir(root, candidate))) {
+              return json({ error: "Forbidden" }, 403);
+            }
+            if (existsSync(candidate)) {
+              resolved = candidate;
+            }
+          } else {
+            let allowedAny = false;
+            for (const root of allowedRoots) {
+              const candidate = path.resolve(root, normalizedName);
+              if (!isWithinDir(root, candidate)) {
+                continue;
+              }
+              allowedAny = true;
+              if (existsSync(candidate)) {
+                resolved = candidate;
+                break;
+              }
+            }
+            if (!allowedAny) {
+              return json({ error: "Forbidden" }, 403);
+            }
+          }
+
+          if (!resolved) {
             return json({ error: "Artifact file not found" }, 404);
           }
           const ext = path.extname(resolved).toLowerCase();

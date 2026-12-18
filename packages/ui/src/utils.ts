@@ -76,3 +76,27 @@ export function writeStorage(storage: Storage, key: string, value: string | null
     // Ignore storage errors (private mode / quota).
   }
 }
+
+export function resolveSessionAssetSrc(
+  getArtifactFileUrl: (sessionId: string, fileName: string) => string,
+  sessionId: string,
+  src: string,
+): string {
+  const trimmed = src.trim();
+  if (!trimmed || /^https?:|^data:/i.test(trimmed)) {
+    return trimmed;
+  }
+  const normalized = trimmed
+    .replace(/^file:\/\//i, "")
+    .replace(/\\/g, "/")
+    .replace(/^\/+([A-Za-z]:\/)/, "$1");
+  const brainMatch = /\/brain\/[^/]+\/(.+)$/i.exec(normalized);
+  const rawName = brainMatch ? brainMatch[1]! : normalized.replace(/^\.\//, "");
+  let decoded = rawName;
+  try {
+    decoded = decodeURIComponent(rawName);
+  } catch {
+    // Keep raw path when not percent-encoded
+  }
+  return getArtifactFileUrl(sessionId, decoded);
+}

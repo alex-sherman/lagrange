@@ -19,7 +19,7 @@ import { ReviewView, type ReviewComment } from "./components/ReviewView";
 import { Sidebar } from "./components/Sidebar";
 import { VcsIndicators } from "./components/VcsIndicators";
 import { PlatformProvider, type DaemonConnection, type PlatformAdapter } from "./platform";
-import { readStorage, writeStorage } from "./utils";
+import { readStorage, resolveSessionAssetSrc, writeStorage } from "./utils";
 
 type MainMode = "chat" | "review";
 type ModalMode = null | "sessions" | "commands" | "import" | "mobile-info";
@@ -1476,6 +1476,13 @@ function AppInner({ platform }: AppProps) {
                   setSidebarOpen(false);
                 }
               }}
+              resolveImageSrc={(src) =>
+                resolveSessionAssetSrc(
+                  (sid, name) => client.getArtifactFileUrl(sid, name),
+                  activeSession.id,
+                  src,
+                )
+              }
             />
           ) : client ? (
             <ChatView

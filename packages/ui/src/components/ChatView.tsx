@@ -291,6 +291,7 @@ interface ChatViewProps {
   onResolvePermission: (requestId: string, optionId: string) => Promise<void>;
   onToggleArchive: () => Promise<void>;
   onOpenArtifact?: (artifactName: string) => void;
+  resolveImageSrc?: (src: string) => string;
 }
 
 interface ToolCallEntry {
@@ -530,18 +531,38 @@ function QuestionCard({
 }) {
   const [pageIdx, setPageIdx] = useState(0);
   const [selectedByQ, setSelectedByQ] = useState<Record<number, string[]>>({});
+  const [customByQ, setCustomByQ] = useState<Record<number, string>>({});
+  const [customOpenByQ, setCustomOpenByQ] = useState<Record<number, boolean>>({});
   const [submitting, setSubmitting] = useState(false);
   const [dismissed, setDismissed] = useState(false);
+  const customInputRef = useRef<HTMLInputElement | null>(null);
 
   const isActive = interactive && !dismissed;
   const hasMultiple = questions.length > 1;
   const safePageIdx = Math.min(pageIdx, Math.max(0, questions.length - 1));
   const currentQ = questions[safePageIdx]!;
   const isSingleQuickSelect = !hasMultiple && !currentQ.isMultiSelect;
+  const currentCustom = customByQ[safePageIdx] ?? "";
+  const isCustomOpen = Boolean(customOpenByQ[safePageIdx] || currentCustom);
+
+  const openCustomInput = (qIdx: number) => {
+    if (!isActive || submitting) {
+      return;
+    }
+    setCustomOpenByQ((prev) => ({ ...prev, [qIdx]: true }));
+    if (!questions[qIdx]?.isMultiSelect) {
+      setSelectedByQ((prev) => ({ ...prev, [qIdx]: [] }));
+    }
+    requestAnimationFrame(() => customInputRef.current?.focus());
+  };
 
   const handleOptionClick = async (qIdx: number, opt: string, isMulti: boolean) => {
     if (!isActive || submitting) {
       return;
+    }
+    if (!isMulti) {
+      setCustomByQ((prev) => (prev[qIdx] ? { ...prev, [qIdx]: "" } : prev));
+      setCustomOpenByQ((prev) => (prev[qIdx] ? { ...prev, [qIdx]: false } : prev));
     }
     if (isSingleQuickSelect) {
       setSubmitting(true);
@@ -565,7 +586,16 @@ function QuestionCard({
     }
   };
 
-  const hasAnySelection = questions.some((_, idx) => (selectedByQ[idx]?.length ?? 0) > 0);
+  const getPicksForQuestion = (idx: number): string[] => {
+    const picks = [...(selectedByQ[idx] ?? [])];
+    const custom = (customByQ[idx] ?? "").trim();
+    if (custom) {
+      picks.push(custom);
+    }
+    return picks;
+  };
+
+  const hasAnySelection = questions.some((_, idx) => getPicksForQuestion(idx).length > 0);
 
   const handleSubmitMulti = async () => {
     if (!isActive || submitting || !hasAnySelection) {
@@ -573,7 +603,7 @@ function QuestionCard({
     }
     const lines = questions
       .map((q, idx) => {
-        const picks = selectedByQ[idx] ?? [];
+        const picks = getPicksForQuestion(idx);
         if (picks.length === 0) {
           return null;
         }
@@ -622,7 +652,7 @@ function QuestionCard({
         return;
       }
 
-      if (e.key === "Enter" && !e.shiftKey && !isSingleQuickSelect && hasAnySelection) {
+      if (e.key === "Enter" && !e.shiftKey && hasAnySelection) {
         e.preventDefault();
         e.stopPropagation();
         void handleSubmitMulti();
@@ -643,6 +673,9 @@ function QuestionCard({
         if (opt) {
           e.preventDefault();
           void handleOptionClick(safePageIdx, opt, Boolean(currentQ.isMultiSelect));
+        } else if (optIdx === currentQ.options.length) {
+          e.preventDefault();
+          openCustomInput(safePageIdx);
         }
       }
     };
@@ -659,11 +692,13 @@ function QuestionCard({
     safePageIdx,
     currentQ,
     selectedByQ,
+    customByQ,
     submitting,
     composerRef,
   ]);
 
   const picked = selectedByQ[safePageIdx] ?? [];
+  const otherNum = currentQ.options.length + 1;
 
   return (
     <div className={`msg-card question-card${dismissed ? " dismissed" : ""}`}>
@@ -717,6 +752,58 @@ function QuestionCard({
               </button>
             );
           })}
+          {isActive &&
+            (isCustomOpen ? (
+              <div
+                className={`question-option question-custom${currentCustom.trim() ? " selected" : ""}`}
+                onClick={() => customInputRef.current?.focus()}
+              >
+                <span className="question-option-num">{otherNum}.</span>
+                <input
+                  ref={customInputRef}
+                  type="text"
+                  className="question-custom-input"
+                  placeholder="Write in your answer..."
+                  value={currentCustom}
+                  disabled={submitting}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setCustomByQ((prev) => ({ ...prev, [safePageIdx]: val }));
+                    if (val && !currentQ.isMultiSelect) {
+                      setSelectedByQ((prev) => ({ ...prev, [safePageIdx]: [] }));
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      if (!currentCustom.trim()) {
+                        setCustomOpenByQ((prev) => ({ ...prev, [safePageIdx]: false }));
+                      }
+                      customInputRef.current?.blur();
+                    } else if (e.key === "Enter" && !e.shiftKey) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      if (hasMultiple && safePageIdx < questions.length - 1) {
+                        setPageIdx(safePageIdx + 1);
+                      } else if (hasAnySelection) {
+                        void handleSubmitMulti();
+                      }
+                    }
+                  }}
+                />
+              </div>
+            ) : (
+              <button
+                type="button"
+                className="question-option question-other-btn"
+                disabled={submitting}
+                onClick={() => openCustomInput(safePageIdx)}
+              >
+                <span className="question-option-num">{otherNum}.</span>
+                <span>Other...</span>
+              </button>
+            ))}
         </div>
       </div>
       {isActive && (
@@ -729,7 +816,7 @@ function QuestionCard({
           >
             Dismiss <span className="kbd">Esc</span>
           </button>
-          {!isSingleQuickSelect && (
+          {(!isSingleQuickSelect || currentCustom.trim().length > 0) && (
             <button
               type="button"
               className="primary-btn"
@@ -765,6 +852,7 @@ export function ChatView({
   onResolvePermission,
   onToggleArchive,
   onOpenArtifact,
+  resolveImageSrc,
 }: ChatViewProps) {
   const [text, setText] = useState("");
   const [attachments, setAttachments] = useState<PromptAttachment[]>([]);
@@ -1008,7 +1096,11 @@ export function ChatView({
           if (item.kind === "user") {
             return (
               <div key={item.key} className="msg-card user">
-                <Markdown text={item.text} onOpenArtifact={onOpenArtifact} />
+                <Markdown
+                  text={item.text}
+                  onOpenArtifact={onOpenArtifact}
+                  resolveImageSrc={resolveImageSrc}
+                />
                 {item.attachments && (
                   <AttachmentRow attachments={item.attachments} style={{ marginTop: 8 }} />
                 )}
@@ -1019,7 +1111,11 @@ export function ChatView({
           if (item.kind === "assistant") {
             return (
               <div key={item.key} className="msg-card">
-                <Markdown text={item.text} onOpenArtifact={onOpenArtifact} />
+                <Markdown
+                  text={item.text}
+                  onOpenArtifact={onOpenArtifact}
+                  resolveImageSrc={resolveImageSrc}
+                />
               </div>
             );
           }

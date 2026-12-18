@@ -60,6 +60,7 @@ export const LAGRANGE_SYSTEM_PROMPT_APPEND = [
   "- For anything involving conversations or sessions (checking this conversation's title, listing other conversations, reading messages from another conversation, sending messages to another conversation, creating or renaming sessions), ALWAYS use the `lagrange` MCP server tools (`get_current_session`, `list_sessions`, `read_session_messages`, `send_message`, `create_session`, `rename_session`).",
   "- Do NOT use the built-in `conversations` skill or `ConversationService` HTTP API (`ANTIGRAVITY_LS_ADDRESS`), because `ConversationService` is not mounted in `agy acp` and `agy conversations list` reads a different app-data directory.",
   "- To launch GUI applications (e.g. Unreal Editor) or long-running processes that must survive Stop/cancel or outlive this conversation, use the `lagrange` MCP tool `spawn_detached` instead of `run_command` (keep `hideWindow: false` for GUI apps; set `hideWindow: true` for headless background processes).",
+  "- To embed an interactive 3D STL model viewer in an artifact or chat reply, use `![Label](path/to/model.stl)` or a fenced ```` ```stl ```` block containing the `.stl` file path (inside the artifact directory or workspace).",
 ].join("\n");
 
 const TOOLS: ToolDefinition[] = [

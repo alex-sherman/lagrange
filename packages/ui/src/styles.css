@@ -792,6 +792,35 @@ button {
   flex-shrink: 0;
 }
 
+.question-other-btn {
+  color: var(--text-muted);
+}
+
+.question-custom {
+  align-items: center;
+  cursor: text;
+}
+
+.question-custom:focus-within {
+  border-color: rgba(12, 206, 97, 0.6);
+}
+
+.question-custom-input {
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  border: none;
+  outline: none;
+  color: var(--text-heading);
+  font-size: 14px;
+  line-height: 1.4;
+  padding: 0;
+}
+
+.question-custom-input::placeholder {
+  color: var(--text-muted);
+}
+
 .question-card.dismissed {
   border-color: var(--border-hairline);
 }
@@ -2250,6 +2279,88 @@ button {
   border-radius: 8px;
   margin: 8px 0;
   display: block;
+}
+
+.stl-viewer {
+  margin: 10px 0;
+  border-radius: 10px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-canvas);
+  overflow: hidden;
+}
+
+.stl-viewer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border-hairline);
+  background: var(--bg-card);
+  min-width: 0;
+}
+
+.stl-viewer-title {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-heading);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.stl-viewer-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.stl-viewer-stats {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.stl-viewer-meta .icon-btn.active {
+  border-color: var(--green-border);
+  color: var(--green-text);
+}
+
+.stl-viewer-stage {
+  position: relative;
+  width: 100%;
+  height: 320px;
+  background: var(--bg-main);
+}
+
+.stl-viewer-host,
+.stl-canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+  touch-action: none;
+}
+
+.stl-viewer-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  text-align: center;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-muted);
+  background: rgba(19, 21, 22, 0.72);
+  pointer-events: none;
+}
+
+.stl-viewer-overlay.error {
+  color: var(--danger-text);
 }
 
 .md-carousel {

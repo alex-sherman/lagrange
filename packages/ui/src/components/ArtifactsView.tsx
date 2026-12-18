@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { errorMessage, type SessionArtifact } from "@lagrange/shared";
 import type { LagrangeClient } from "../api";
 import { usePlatform } from "../platform";
-import { handleScrollKey, isTypingTarget } from "../utils";
+import { handleScrollKey, isTypingTarget, resolveSessionAssetSrc } from "../utils";
 import { Dropdown } from "./Dropdown";
 import { Markdown } from "./Markdown";
 
@@ -98,16 +98,8 @@ export function ArtifactsView({
   }, [artifacts, activeArtifact]);
 
   const resolveImageSrc = useCallback(
-    (src: string): string => {
-      const trimmed = src.trim();
-      if (!trimmed || /^https?:|^data:/i.test(trimmed)) {
-        return trimmed;
-      }
-      const normalized = trimmed.replace(/^file:\/\//i, "").replace(/\\/g, "/");
-      const brainMatch = /\/brain\/[^/]+\/(.+)$/i.exec(normalized);
-      const relName = brainMatch ? brainMatch[1]! : normalized.replace(/^\.?\//, "");
-      return client.getArtifactFileUrl(sessionId, decodeURIComponent(relName));
-    },
+    (src: string): string =>
+      resolveSessionAssetSrc((sid, name) => client.getArtifactFileUrl(sid, name), sessionId, src),
     [client, sessionId],
   );
 
