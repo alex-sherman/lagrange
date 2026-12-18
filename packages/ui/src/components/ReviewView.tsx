@@ -12,6 +12,7 @@ import {
   formatReviewPrompt,
   type CommentDraftTarget,
   type DiffEntryState,
+  type DiffTreeNode,
   type FlatFileItem,
   type ReviewComment,
 } from "./review-utils";
@@ -97,34 +98,22 @@ export function ReviewView({
 
   const visibleRepos = useMemo(() => repos.filter((r) => r.isDirty), [repos]);
 
-  const flatFiles = useMemo<FlatFileItem[]>(() => {
-    const out: FlatFileItem[] = [];
+  const { repoTrees, flatFiles } = useMemo(() => {
+    const trees: Array<{
+      repo: GitRepoSummary;
+      nodes: DiffTreeNode[];
+      files: FlatFileItem[];
+      startIdx: number;
+    }> = [];
+    const all: FlatFileItem[] = [];
     for (const repo of visibleRepos) {
-      for (const file of repo.files) {
-        out.push({
-          repo,
-          file,
-          key: `${repo.absPath}::${file.section}::${file.path}`,
-        });
-      }
+      const startIdx = all.length;
+      const { nodes, files } = buildRepoFileTree(repo, startIdx);
+      trees.push({ repo, nodes, files, startIdx });
+      all.push(...files);
     }
-    return out;
+    return { repoTrees: trees, flatFiles: all };
   }, [visibleRepos]);
-
-  const flatIdxByKey = useMemo(() => {
-    const map = new Map<string, number>();
-    flatFiles.forEach((item, idx) => map.set(item.key, idx));
-    return map;
-  }, [flatFiles]);
-
-  const repoTrees = useMemo(
-    () =>
-      visibleRepos.map((repo) => ({
-        repo,
-        nodes: buildRepoFileTree(repo, flatIdxByKey),
-      })),
-    [visibleRepos, flatIdxByKey],
-  );
 
   useEffect(() => {
     setFocusedIdx((prev) => {
@@ -609,7 +598,7 @@ export function ReviewView({
             </div>
           )}
 
-          {visibleRepos.map((repo) => (
+          {repoTrees.map(({ repo, files, startIdx }) => (
             <section key={repo.id} className="review-repo-group">
               <div className="review-repo-banner">
                 <div className="repo-name" title={repo.absPath}>
@@ -625,11 +614,10 @@ export function ReviewView({
                 </div>
               </div>
 
-              {repo.files.map((file) => {
-                const key = `${repo.absPath}::${file.section}::${file.path}`;
+              {files.map(({ file, key }, i) => {
                 const displayPath =
                   repo.relPath === "." ? file.path : `${repo.relPath}/${file.path}`;
-                const fileIdx = flatIdxByKey.get(key) ?? -1;
+                const fileIdx = startIdx + i;
                 return (
                   <ReviewFileCard
                     key={key}

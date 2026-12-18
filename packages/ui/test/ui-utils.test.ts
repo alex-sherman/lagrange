@@ -150,18 +150,24 @@ describe("review-utils", () => {
       ],
     };
 
-    const idxMap = new Map<string, number>();
-    repo.files.forEach((f, i) => idxMap.set(`${repo.absPath}::${f.section}::${f.path}`, i));
-
-    const tree = buildRepoFileTree(repo, idxMap);
+    const { nodes: tree, files } = buildRepoFileTree(repo);
     expect(tree).toHaveLength(2);
     expect(tree[0]!.kind).toBe("dir");
     if (tree[0]!.kind === "dir") {
       expect(tree[0]!.name).toBe("packages/daemon/src");
       expect(tree[0]!.children.map((c) => c.name)).toEqual(["config.ts", "server.ts"]);
+      expect(tree[0]!.children.map((c) => (c.kind === "file" ? c.fileIdx : -1))).toEqual([0, 1]);
     }
     expect(tree[1]!.kind).toBe("file");
     expect(tree[1]!.name).toBe("README.md");
+    if (tree[1]!.kind === "file") {
+      expect(tree[1]!.fileIdx).toBe(2);
+    }
+    expect(files.map((f) => f.file.path)).toEqual([
+      "packages/daemon/src/config.ts",
+      "packages/daemon/src/server.ts",
+      "README.md",
+    ]);
   });
 
   test("formats review line tags and multi-line review prompts", () => {

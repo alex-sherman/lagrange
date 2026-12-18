@@ -201,6 +201,27 @@ function AppInner({ platform }: AppProps) {
     }
     return found;
   }, [sessions, activeSessionId, fallbackConfigOptions]);
+  const handleOpenChatArtifact = useCallback(
+    (name: string) => {
+      setSelectedArtifactName(name);
+      setArtifactsOpen(true);
+      if (isCompact) {
+        setSidebarOpen(false);
+      }
+    },
+    [isCompact],
+  );
+  const resolveChatImageSrc = useCallback(
+    (src: string) =>
+      client && activeSessionId
+        ? resolveSessionAssetSrc(
+            (sid, name) => client.getArtifactFileUrl(sid, name),
+            activeSessionId,
+            src,
+          )
+        : src,
+    [client, activeSessionId],
+  );
   const activeWorkspace = useMemo(
     () =>
       workspaces.find((w) => w.id === activeSession?.workspaceId) ??
@@ -1379,20 +1400,8 @@ function AppInner({ platform }: AppProps) {
               onToggleArchive={async () => {
                 await handleToggleArchiveActive();
               }}
-              onOpenArtifact={(name) => {
-                setSelectedArtifactName(name);
-                setArtifactsOpen(true);
-                if (isCompact) {
-                  setSidebarOpen(false);
-                }
-              }}
-              resolveImageSrc={(src) =>
-                resolveSessionAssetSrc(
-                  (sid, name) => client.getArtifactFileUrl(sid, name),
-                  activeSession.id,
-                  src,
-                )
-              }
+              onOpenArtifact={handleOpenChatArtifact}
+              resolveImageSrc={resolveChatImageSrc}
             />
           ) : client ? (
             <ChatView

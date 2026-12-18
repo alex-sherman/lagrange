@@ -533,13 +533,21 @@ button {
   overflow-x: hidden;
   overflow-y: auto;
   overflow-anchor: none;
-  padding: 18px 28px;
+  display: flex;
+  flex-direction: column-reverse;
+  width: 100%;
+}
+
+.chat-stream-content {
+  flex: 0 0 auto;
+  min-height: 100%;
   display: flex;
   flex-direction: column;
   gap: 16px;
   max-width: 960px;
   width: 100%;
   margin: 0 auto;
+  padding: 18px 28px;
 }
 
 .load-older-bar {
@@ -1912,7 +1920,7 @@ button {
   padding-bottom: max(10px, env(safe-area-inset-bottom));
 }
 
-.app-shell.layout-compact .chat-stream {
+.app-shell.layout-compact .chat-stream-content {
   padding: 14px 12px;
 }
 

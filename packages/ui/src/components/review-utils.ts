@@ -79,20 +79,19 @@ export function formatReviewPrompt(comments: ReviewComment[]): string {
 
 export function buildRepoFileTree(
   repo: GitRepoSummary,
-  flatIdxByKey: Map<string, number>,
-): DiffTreeNode[] {
+  startIdx = 0,
+): { nodes: DiffTreeNode[]; files: FlatFileItem[] } {
   interface MutableDir {
     id: string;
     name: string;
     dirs: Map<string, MutableDir>;
-    files: DiffTreeFile[];
+    files: Array<{ name: string; item: FlatFileItem }>;
   }
 
   const root: MutableDir = { id: repo.absPath, name: "", dirs: new Map(), files: [] };
 
   for (const file of repo.files) {
     const key = `${repo.absPath}::${file.section}::${file.path}`;
-    const fileIdx = flatIdxByKey.get(key) ?? -1;
     const parts = file.path.split("/").filter(Boolean);
     const fileName = parts.pop() ?? file.path;
     let cursor = root;
@@ -107,12 +106,12 @@ export function buildRepoFileTree(
       cursor = next;
     }
     cursor.files.push({
-      kind: "file",
       name: fileName,
       item: { repo, file, key },
-      fileIdx,
     });
   }
+
+  const orderedFiles: FlatFileItem[] = [];
 
   const finalize = (dir: MutableDir): DiffTreeNode[] => {
     const dirNodes: DiffTreeDir[] = [...dir.dirs.values()]
@@ -136,11 +135,21 @@ export function buildRepoFileTree(
         };
       });
 
-    const fileNodes = [...dir.files].sort((a, b) => a.name.localeCompare(b.name));
+    const fileNodes: DiffTreeFile[] = [...dir.files]
+      .sort(
+        (a, b) =>
+          a.name.localeCompare(b.name) || a.item.file.section.localeCompare(b.item.file.section),
+      )
+      .map(({ name, item }) => {
+        const fileIdx = startIdx + orderedFiles.length;
+        orderedFiles.push(item);
+        return { kind: "file", name, item, fileIdx };
+      });
+
     return [...dirNodes, ...fileNodes];
   };
 
-  return finalize(root);
+  return { nodes: finalize(root), files: orderedFiles };
 }
 
 export function toUnifiedLines(rows: GitFileDiff["hunks"][number]["rows"]): UnifiedDiffLine[] {
