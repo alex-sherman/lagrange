@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   errorMessage,
   type AcpListedSession,
+  type ChatBinding,
+  type ChatPlatform,
   type PromptPayload,
   type SessionEvent,
   type SessionSummary,
@@ -31,6 +33,19 @@ function clampArtifactsWidth(width: number): number {
   const maxWidth =
     typeof window !== "undefined" ? Math.max(360, window.innerWidth - 320) : width;
   return Math.max(280, Math.min(maxWidth, Math.round(width)));
+}
+
+function groupChatBindings(list: ChatBinding[]): Record<string, ChatBinding[]> {
+  const map: Record<string, ChatBinding[]> = {};
+  for (const b of list) {
+    const existing = map[b.sessionId];
+    if (existing) {
+      existing.push(b);
+    } else {
+      map[b.sessionId] = [b];
+    }
+  }
+  return map;
 }
 
 function upsertSession(prev: SessionSummary[], incoming: SessionSummary): SessionSummary[] {
@@ -102,6 +117,9 @@ function AppInner({ platform }: AppProps) {
 
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [vcsStatusByWs, setVcsStatusByWs] = useState<Record<string, WorkspaceVcsStatus>>({});
+  const [chatBindingsBySession, setChatBindingsBySession] = useState<
+    Record<string, ChatBinding[]>
+  >({});
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [eventsBySession, setEventsBySession] = useState<Record<string, SessionEvent[]>>({});
@@ -236,10 +254,11 @@ function AppInner({ platform }: AppProps) {
     const existingEvents = activeId ? (eventsRef.current[activeId] ?? []) : [];
     const lastSeq = existingEvents[existingEvents.length - 1]?.seq ?? 0;
 
-    const [wsList, sessList, vcsList, missedPage] = await Promise.all([
+    const [wsList, sessList, vcsList, chatList, missedPage] = await Promise.all([
       c.listWorkspaces(),
       c.listSessions(),
       c.listWorkspaceVcsStatuses().catch(() => [] as WorkspaceVcsStatus[]),
+      c.listChatBindings().catch(() => [] as ChatBinding[]),
       activeId && lastSeq > 0
         ? c.listEventsPage(activeId, { since: lastSeq }).catch(() => null)
         : Promise.resolve(null),
@@ -252,6 +271,7 @@ function AppInner({ platform }: AppProps) {
     );
     setWorkspaces(wsList);
     setVcsStatusByWs(Object.fromEntries(vcsList.map((st) => [st.workspaceId, st])));
+    setChatBindingsBySession(groupChatBindings(chatList));
     setSessions(
       clearUnread
         ? sessList.map((s) => (s.id === currentActiveId ? { ...s, unread: false } : s))
@@ -389,6 +409,8 @@ function AppInner({ platform }: AppProps) {
               ...prev,
               [msg.status.workspaceId]: msg.status,
             }));
+          } else if (msg.type === "chat_bindings_updated") {
+            setChatBindingsBySession(groupChatBindings(msg.bindings));
           }
         });
 
@@ -773,6 +795,24 @@ function AppInner({ platform }: AppProps) {
       await client.deleteSession(session.id);
     },
     [client, activeSessionId, pickNextActiveSession, isCompact],
+  );
+
+  const handleToggleChatPause = useCallback(
+    async (session: SessionSummary, platform: ChatPlatform, paused: boolean) => {
+      if (!client) return;
+      const bindings = await client.setChatPaused(session.id, platform, paused);
+      setChatBindingsBySession(groupChatBindings(bindings));
+    },
+    [client],
+  );
+
+  const handleUnbindChat = useCallback(
+    async (session: SessionSummary, platform: ChatPlatform) => {
+      if (!client) return;
+      const bindings = await client.unbindChatSession(session.id, platform);
+      setChatBindingsBySession(groupChatBindings(bindings));
+    },
+    [client],
   );
 
   const handleOpenWorkspaceFolder = useCallback(
@@ -1249,6 +1289,7 @@ function AppInner({ platform }: AppProps) {
     <Sidebar
       workspaces={workspaces}
       vcsStatusByWs={vcsStatusByWs}
+      chatBindingsBySession={chatBindingsBySession}
       sessions={sessions}
       activeSessionId={activeSessionId}
       activeWorkspaceId={activeWorkspace?.id ?? null}
@@ -1259,6 +1300,8 @@ function AppInner({ platform }: AppProps) {
       onArchiveSession={handleArchiveSession}
       onOpenSessionFolder={handleOpenSessionFolder}
       onDeleteSession={handleDeleteSession}
+      onToggleChatPause={handleToggleChatPause}
+      onUnbindChat={handleUnbindChat}
       onOpenWorkspaceFolder={platform.openFolder ? handleOpenWorkspaceFolder : undefined}
       onDeleteWorkspace={handleDeleteWorkspace}
     />

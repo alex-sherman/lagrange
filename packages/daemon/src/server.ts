@@ -5,6 +5,8 @@ import {
   errorMessage,
   isWildcardHost,
   toLoopbackHost,
+  type ChatBinding,
+  type ChatPlatform,
   type DaemonInfo,
   type GitFileSection,
   type LanInfo,
@@ -55,9 +57,18 @@ interface WsClientData {
   subscriptions: Set<string>;
 }
 
+export interface ChatBindingController {
+  readonly platform: ChatPlatform;
+  listBindings(): ChatBinding[];
+  setSessionPaused(sessionId: string, paused: boolean): boolean;
+  unbindSession(sessionId: string): boolean;
+  onBindingsChanged(listener: (bindings: ChatBinding[]) => void): () => void;
+}
+
 export interface RunningDaemon {
   info: DaemonInfo;
   stop: () => void;
+  registerChatBridge: (controller: ChatBindingController) => () => void;
 }
 
 const MOBILE_DIST_DIR = path.resolve(import.meta.dir, "../../mobile/dist");
@@ -237,6 +248,7 @@ export function startDaemonServer(options: {
   dataDir: string;
   config: DaemonConfig;
   token?: string;
+  chatBridges?: ChatBindingController[];
 }): RunningDaemon {
   const token = options.token || loadOrCreateToken(options.dataDir);
   const store = new Store(path.join(options.dataDir, "lagrange.sqlite"));
@@ -325,6 +337,45 @@ export function startDaemonServer(options: {
 
   const sessions = new SessionManager(store, options.config, broadcast, getDaemonConnection);
   sessions.syncFromAntigravityIndex();
+
+  const chatBridges = new Map<ChatPlatform, { controller: ChatBindingController; unsub: () => void }>();
+  const listAllChatBindings = (): ChatBinding[] => {
+    const all: ChatBinding[] = [];
+    for (const entry of chatBridges.values()) {
+      all.push(...entry.controller.listBindings());
+    }
+    return all;
+  };
+  const broadcastChatBindings = () => {
+    if (clients.size > 0) {
+      broadcast({ type: "chat_bindings_updated", bindings: listAllChatBindings() });
+    }
+  };
+  const registerChatBridge = (controller: ChatBindingController): (() => void) => {
+    const prev = chatBridges.get(controller.platform);
+    prev?.unsub();
+    const unsub = controller.onBindingsChanged(() => {
+      broadcastChatBindings();
+    });
+    chatBridges.set(controller.platform, { controller, unsub });
+    broadcastChatBindings();
+    return () => {
+      const current = chatBridges.get(controller.platform);
+      if (current?.controller === controller) {
+        current.unsub();
+        chatBridges.delete(controller.platform);
+        broadcastChatBindings();
+      }
+    };
+  };
+  const unbindSessionFromAllChatBridges = (sessionId: string) => {
+    for (const entry of chatBridges.values()) {
+      entry.controller.unbindSession(sessionId);
+    }
+  };
+  for (const bridge of options.chatBridges ?? []) {
+    registerChatBridge(bridge);
+  }
 
   // Warm repo discovery cache and initial VCS status indicators on startup
   if (!options.config.mock) {
@@ -487,6 +538,7 @@ export function startDaemonServer(options: {
             }
             // Close live handles and record deleted ACP IDs so deleted sessions don't re-sync
             for (const s of store.listSessions(workspaceId)) {
+              unbindSessionFromAllChatBridges(s.id);
               sessions.deleteSession(s.id, true);
             }
             store.deleteWorkspace(workspaceId);
@@ -600,6 +652,7 @@ export function startDaemonServer(options: {
             const body = (await req.json()) as {
               workspaceId?: string | null;
               title?: string;
+              lockTitle?: boolean;
               initialConfig?: Record<string, string>;
               cwd?: string | null;
               createWorktree?: boolean;
@@ -646,6 +699,7 @@ export function startDaemonServer(options: {
               sessionTitle,
               body.initialConfig,
               sessionCwd,
+              Boolean(body.lockTitle && sessionTitle?.trim()),
             );
             return json(
               createdWorktree ? { session, worktree: createdWorktree } : { session },
@@ -662,6 +716,9 @@ export function startDaemonServer(options: {
           }
           if (req.method === "DELETE") {
             const ok = sessions.deleteSession(sessionId);
+            if (ok) {
+              unbindSessionFromAllChatBridges(sessionId);
+            }
             return ok ? json({ ok: true }) : json({ error: "Session not found" }, 404);
           }
         }
@@ -829,6 +886,52 @@ export function startDaemonServer(options: {
           return resolved ? json({ ok: true }) : json({ error: "No matching pending approval" }, 404);
         }
 
+        // /chat/bindings
+        if (parts[0] === "chat" && parts[1] === "bindings" && parts.length === 2 && req.method === "GET") {
+          return json({ bindings: listAllChatBindings() });
+        }
+
+        // /sessions/:id/chat/:platform/pause
+        if (
+          parts[0] === "sessions" &&
+          parts[2] === "chat" &&
+          (parts[3] === "discord" || parts[3] === "slack") &&
+          parts[4] === "pause" &&
+          parts.length === 5 &&
+          req.method === "POST"
+        ) {
+          const entry = chatBridges.get(parts[3]);
+          if (!entry) {
+            return json({ error: `${parts[3]} bridge is not active` }, 404);
+          }
+          const body = (await req.json().catch(() => ({}))) as { paused?: boolean };
+          const paused = body.paused ?? true;
+          const ok = entry.controller.setSessionPaused(parts[1]!, paused);
+          if (!ok) {
+            return json({ error: `No ${parts[3]} binding for session` }, 404);
+          }
+          return json({ bindings: listAllChatBindings() });
+        }
+
+        // /sessions/:id/chat/:platform
+        if (
+          parts[0] === "sessions" &&
+          parts[2] === "chat" &&
+          (parts[3] === "discord" || parts[3] === "slack") &&
+          parts.length === 4 &&
+          req.method === "DELETE"
+        ) {
+          const entry = chatBridges.get(parts[3]);
+          if (!entry) {
+            return json({ error: `${parts[3]} bridge is not active` }, 404);
+          }
+          const ok = entry.controller.unbindSession(parts[1]!);
+          if (!ok) {
+            return json({ error: `No ${parts[3]} binding for session` }, 404);
+          }
+          return json({ ok: true, bindings: listAllChatBindings() });
+        }
+
         // /process/spawn — launch a detached process outside agy acp's lifetime
         if (parts[0] === "process" && parts[1] === "spawn" && parts.length === 2 && req.method === "POST") {
           const body = (await req.json()) as {
@@ -931,6 +1034,10 @@ export function startDaemonServer(options: {
   writeDaemonInfo(options.dataDir, info);
 
   const stop = () => {
+    for (const entry of chatBridges.values()) {
+      entry.unsub();
+    }
+    chatBridges.clear();
     clearInterval(externalSyncTimer);
     for (const timer of vcsRefreshTimers.values()) {
       clearTimeout(timer);
@@ -942,5 +1049,5 @@ export function startDaemonServer(options: {
     clearDaemonInfo(options.dataDir);
   };
 
-  return { info, stop };
+  return { info, stop, registerChatBridge };
 }

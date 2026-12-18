@@ -6,6 +6,8 @@ import type { DaemonInfo } from "@lagrange/shared";
 import { readJsonFile } from "./utils";
 
 export const DEFAULT_SLACK_MODEL = "gemini-4-hydrogen";
+export const DEFAULT_DISCORD_CHAT_MODEL = "gemini-4-hydrogen";
+export const DEFAULT_DISCORD_THREAD_MODEL = "gemini-4-neon";
 
 export interface SlackBridgeConfig {
   enabled: boolean;
@@ -14,6 +16,14 @@ export interface SlackBridgeConfig {
   workspacePath?: string;
   allowedUserIds: string[];
   model?: string;
+}
+
+export interface DiscordBridgeConfig {
+  enabled: boolean;
+  botToken: string;
+  allowedUserIds: string[];
+  chatModel?: string;
+  threadModel?: string;
 }
 
 export interface DaemonConfig {
@@ -26,6 +36,7 @@ export interface DaemonConfig {
   mock: boolean;
   workspaceOrder: string[];
   slack?: SlackBridgeConfig;
+  discord?: DiscordBridgeConfig;
 }
 
 export function getDataDir(): string {
@@ -95,6 +106,27 @@ export function loadConfig(
         }
       : undefined;
 
+  const rawDiscord = overrides?.discord ?? fileCfg.discord;
+  const discordBotToken = process.env.LAGRANGE_DISCORD_BOT_TOKEN ?? rawDiscord?.botToken ?? "";
+  const discord: DiscordBridgeConfig | undefined =
+    rawDiscord || discordBotToken
+      ? {
+          enabled: Boolean(rawDiscord?.enabled),
+          botToken: discordBotToken,
+          allowedUserIds: Array.isArray(rawDiscord?.allowedUserIds)
+            ? rawDiscord.allowedUserIds
+                .filter((id): id is string => typeof id === "string" && id.trim().length > 0)
+                .map((id) => id.trim())
+            : [],
+          chatModel:
+            (process.env.LAGRANGE_DISCORD_CHAT_MODEL ?? rawDiscord?.chatModel)?.trim() ||
+            DEFAULT_DISCORD_CHAT_MODEL,
+          threadModel:
+            (process.env.LAGRANGE_DISCORD_THREAD_MODEL ?? rawDiscord?.threadModel)?.trim() ||
+            DEFAULT_DISCORD_THREAD_MODEL,
+        }
+      : undefined;
+
   return {
     host: overrides?.host ?? process.env.LAGRANGE_HOST ?? fileCfg.host ?? defaultHost,
     port: overrides?.port ?? (process.env.LAGRANGE_PORT ? Number(process.env.LAGRANGE_PORT) : fileCfg.port ?? 4555),
@@ -109,6 +141,7 @@ export function loadConfig(
         ? fileCfg.workspaceOrder
         : [],
     slack,
+    discord,
   };
 }
 

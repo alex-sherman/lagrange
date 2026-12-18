@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { SessionSummary, Workspace, WorkspaceVcsStatus } from "@lagrange/shared";
+import type { ChatBinding, ChatPlatform, SessionSummary, Workspace, WorkspaceVcsStatus } from "@lagrange/shared";
 import { useClickOutside } from "../utils";
 import { SessionRow } from "./SessionRow";
 import { VcsIndicators } from "./VcsIndicators";
@@ -7,6 +7,7 @@ import { VcsIndicators } from "./VcsIndicators";
 interface SidebarProps {
   workspaces: Workspace[];
   vcsStatusByWs?: Record<string, WorkspaceVcsStatus>;
+  chatBindingsBySession?: Record<string, ChatBinding[]>;
   sessions: SessionSummary[];
   activeSessionId: string | null;
   activeWorkspaceId: string | null;
@@ -17,6 +18,8 @@ interface SidebarProps {
   onArchiveSession: (session: SessionSummary) => Promise<void>;
   onOpenSessionFolder: (session: SessionSummary, workspace: Workspace) => void;
   onDeleteSession: (session: SessionSummary) => Promise<void>;
+  onToggleChatPause?: (session: SessionSummary, platform: ChatPlatform, paused: boolean) => Promise<void>;
+  onUnbindChat?: (session: SessionSummary, platform: ChatPlatform) => Promise<void>;
   onOpenWorkspaceFolder?: (workspace: Workspace) => void;
   onDeleteWorkspace: (workspace: Workspace) => Promise<void>;
 }
@@ -41,6 +44,7 @@ type ContextMenuState =
 export function Sidebar({
   workspaces,
   vcsStatusByWs = {},
+  chatBindingsBySession = {},
   sessions,
   activeSessionId,
   activeWorkspaceId,
@@ -51,6 +55,8 @@ export function Sidebar({
   onArchiveSession,
   onOpenSessionFolder,
   onDeleteSession,
+  onToggleChatPause,
+  onUnbindChat,
   onOpenWorkspaceFolder,
   onDeleteWorkspace,
 }: SidebarProps) {
@@ -132,8 +138,10 @@ export function Sidebar({
   const openSessionMenu = (e: React.MouseEvent, session: SessionSummary, workspace: Workspace) => {
     e.preventDefault();
     e.stopPropagation();
-    const menuWidth = 196;
-    const menuHeight = 168;
+    const sessionBindings = chatBindingsBySession[session.id] ?? [];
+    const platformCount = new Set(sessionBindings.map((b) => b.platform)).size;
+    const menuWidth = 212;
+    const menuHeight = 168 + platformCount * 72;
     const x = Math.min(e.clientX, Math.max(8, window.innerWidth - menuWidth - 8));
     const y = Math.min(e.clientY, Math.max(8, window.innerHeight - menuHeight - 8));
     setMenu({ kind: "session", session, workspace, x, y, confirmDelete: false });
@@ -280,6 +288,7 @@ export function Sidebar({
                       key={s.id}
                       session={s}
                       active={s.id === activeSessionId}
+                      chatBindings={chatBindingsBySession[s.id]}
                       onClick={() => onSelectSession(s)}
                       onContextMenu={(e) => openSessionMenu(e, s, ws)}
                     />
@@ -334,6 +343,54 @@ export function Sidebar({
               >
                 Open Project Folder
               </button>
+              {(() => {
+                const sessionBindings = chatBindingsBySession[menu.session.id];
+                if (!sessionBindings || sessionBindings.length === 0) {
+                  return null;
+                }
+                const platforms: ChatPlatform[] = [];
+                for (const p of ["discord", "slack"] as const) {
+                  if (sessionBindings.some((b) => b.platform === p)) {
+                    platforms.push(p);
+                  }
+                }
+                return platforms.map((platform) => {
+                  const items = sessionBindings.filter((b) => b.platform === platform);
+                  const allPaused = items.every((b) => b.paused);
+                  const label = platform === "discord" ? "Discord" : "Slack";
+                  return (
+                    <div key={platform}>
+                      <div className="context-menu-sep" />
+                      {onToggleChatPause && (
+                        <button
+                          type="button"
+                          className="context-menu-item"
+                          onClick={() => {
+                            const target = menu.session;
+                            setMenu(null);
+                            void onToggleChatPause(target, platform, !allPaused);
+                          }}
+                        >
+                          {allPaused ? `Resume ${label} Sync` : `Pause ${label} Sync`}
+                        </button>
+                      )}
+                      {onUnbindChat && (
+                        <button
+                          type="button"
+                          className="context-menu-item"
+                          onClick={() => {
+                            const target = menu.session;
+                            setMenu(null);
+                            void onUnbindChat(target, platform);
+                          }}
+                        >
+                          Unbind {label}
+                        </button>
+                      )}
+                    </div>
+                  );
+                });
+              })()}
               <div className="context-menu-sep" />
               <button
                 type="button"

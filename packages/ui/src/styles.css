@@ -329,8 +329,30 @@ button {
 .session-item-meta {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   flex-shrink: 0;
+}
+
+.chat-indicator {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.9;
+  flex-shrink: 0;
+  transition: opacity 0.15s ease, color 0.15s ease;
+}
+
+.chat-indicator.discord {
+  color: #7c86f7;
+}
+
+.chat-indicator.slack {
+  color: #36c5f0;
+}
+
+.chat-indicator.paused {
+  color: var(--text-muted);
+  opacity: 0.45;
 }
 
 .session-item-title {

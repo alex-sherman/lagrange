@@ -301,14 +301,19 @@ export class Store {
     return this.getSession(id)!;
   }
 
-  createSession(workspaceId: string, title = "New session", cwd?: string | null): SessionSummary {
+  createSession(
+    workspaceId: string,
+    title = "New session",
+    cwd?: string | null,
+    lockTitle = false,
+  ): SessionSummary {
     const id = crypto.randomUUID();
     const now = Date.now();
     const resolvedCwd = cwd ? path.resolve(cwd) : null;
     this.db.run(
       `INSERT INTO sessions (id, workspace_id, acp_session_id, cwd, title, title_locked, status, unread, archived, config_options, touched_files, created_at, updated_at)
-       VALUES (?, ?, NULL, ?, ?, 0, 'idle', 0, 0, '[]', '[]', ?, ?)`,
-      [id, workspaceId, resolvedCwd, title, now, now],
+       VALUES (?, ?, NULL, ?, ?, ?, 'idle', 0, 0, '[]', '[]', ?, ?)`,
+      [id, workspaceId, resolvedCwd, title, lockTitle ? 1 : 0, now, now],
     );
     this.db.run("UPDATE workspaces SET updated_at = ? WHERE id = ?", [now, workspaceId]);
     return this.getSession(id)!;

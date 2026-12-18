@@ -111,6 +111,17 @@ function createHarness(options?: {
     if (url === "https://slack.com/api/chat.update") {
       return jsonRes({ ok: true });
     }
+    if (url.startsWith("https://slack.com/api/conversations.info")) {
+      const ch = new URL(url).searchParams.get("channel") ?? "";
+      return jsonRes({ ok: true, channel: { id: ch, name: ch === "C100" ? "engineering" : ch } });
+    }
+    if (url.startsWith("https://slack.com/api/users.info")) {
+      const uid = new URL(url).searchParams.get("user") ?? "";
+      return jsonRes({
+        ok: true,
+        user: { id: uid, profile: { display_name: uid === "UALLOWED1" ? "Alice" : uid } },
+      });
+    }
 
     // Lagrange daemon REST mocks
     if (url === "http://127.0.0.1:4555/workspaces" && method === "POST") {
@@ -359,10 +370,10 @@ describe("SlackBridge allowlist, routing, deduplication, and commands", () => {
     // Verify slack-map.json persisted distinct sessions for C100 and D200
     const persisted = JSON.parse(readFileSync(path.join(h.dataDir, "slack-map.json"), "utf8")) as Record<
       string,
-      string
+      { sessionId: string; channelName: string }
     >;
-    expect(persisted.C100).toBe("sess-1");
-    expect(persisted.D200).toBe("sess-2");
+    expect(persisted.C100).toEqual({ sessionId: "sess-1", channelName: "#engineering" });
+    expect(persisted.D200).toEqual({ sessionId: "sess-2", channelName: "DM (Alice)" });
 
     h.bridge.stop();
   });
@@ -572,6 +583,75 @@ describe("SlackBridge allowlist, routing, deduplication, and commands", () => {
     );
     expect(customCreate?.body?.initialConfig).toEqual({ model: "gemini-4-neon" });
     customHarness.bridge.stop();
+  });
+
+  test("resolves explicit locked channel and user DM titles when creating sessions", async () => {
+    const h = createHarness();
+    h.bridge.start();
+    await Bun.sleep(10);
+
+    // Channel mention -> #engineering with lockTitle: true
+    await h.bridge.handleSlackEvent({
+      type: "app_mention",
+      user: "UALLOWED1",
+      channel: "C100",
+      text: "<@UBOT999> hello team",
+      ts: "100.1",
+    });
+
+    // User DM -> DM (Alice) with lockTitle: true
+    await h.bridge.handleSlackEvent({
+      type: "message",
+      user: "UALLOWED1",
+      channel: "D200",
+      channel_type: "im",
+      text: "hello dm",
+      ts: "100.2",
+    });
+
+    const creates = h.calls.filter(
+      (c) => c.url === "http://127.0.0.1:4555/sessions" && c.method === "POST",
+    );
+    expect(creates).toHaveLength(2);
+    expect(creates[0]?.body?.title).toBe("#engineering");
+    expect(creates[0]?.body?.lockTitle).toBe(true);
+    expect(creates[1]?.body?.title).toBe("DM (Alice)");
+    expect(creates[1]?.body?.lockTitle).toBe(true);
+
+    // Bindings include platform, resolved channelName, and support pause/resume/unbind
+    expect(h.bridge.listBindings()).toEqual([
+      {
+        platform: "slack",
+        sessionId: "sess-1",
+        channelId: "C100",
+        channelName: "#engineering",
+        paused: false,
+      },
+      {
+        platform: "slack",
+        sessionId: "sess-2",
+        channelId: "D200",
+        channelName: "DM (Alice)",
+        paused: false,
+      },
+    ]);
+
+    expect(h.bridge.setSessionPaused("sess-1", true)).toBe(true);
+    const promptCountBefore = h.calls.filter((c) => c.url.endsWith("/prompt")).length;
+    await h.bridge.handleSlackEvent({
+      type: "app_mention",
+      user: "UALLOWED1",
+      channel: "C100",
+      text: "<@UBOT999> ignored while paused",
+      ts: "100.3",
+    });
+    expect(h.calls.filter((c) => c.url.endsWith("/prompt")).length).toBe(promptCountBefore);
+
+    expect(h.bridge.setSessionPaused("sess-1", false)).toBe(true);
+    expect(h.bridge.unbindSession("sess-1")).toBe(true);
+    expect(h.bridge.getChannelSessionId("C100")).toBeUndefined();
+    expect(h.bridge.listBindings()).toHaveLength(1);
+    h.bridge.stop();
   });
 });
 

@@ -1,6 +1,8 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import type { ChatBinding } from "@lagrange/shared";
 import { DEFAULT_SLACK_MODEL, type SlackBridgeConfig } from "./config";
+import type { ChatBindingController } from "./server";
 
 export type { SlackBridgeConfig };
 
@@ -213,7 +215,15 @@ function defaultLog(level: "INFO" | "WARN" | "ERROR", message: string): void {
   }
 }
 
-export class SlackBridge {
+interface PersistedSlackBinding {
+  sessionId: string;
+  channelName: string;
+  paused?: boolean;
+}
+
+export class SlackBridge implements ChatBindingController {
+  readonly platform = "slack" as const;
+
   private readonly daemonUrl: string;
   private readonly daemonToken: string;
   private readonly mapPath: string;
@@ -226,7 +236,9 @@ export class SlackBridge {
   private readonly maxChunkLength: number;
   private readonly allowedUsers: Set<string>;
 
-  private channelSessions: Record<string, string> = {};
+  private bindings = new Map<string, PersistedSlackBinding>();
+  private bindingListeners = new Set<(bindings: ChatBinding[]) => void>();
+  private channelTitleCache = new Map<string, string>();
   private seenEvents: string[] = [];
   private seenEventSet = new Set<string>();
   private activeTurns = new Map<string, ActiveTurn[]>();
@@ -268,6 +280,9 @@ export class SlackBridge {
     }
     this.stopped = false;
     this.log("INFO", "Starting Slack Socket Mode bridge");
+    for (const binding of this.bindings.values()) {
+      this.subscribedSessions.add(binding.sessionId);
+    }
     void this.resolveBotUserId();
     this.connectDaemonWs();
     void this.connectSlackSocket();
@@ -311,35 +326,173 @@ export class SlackBridge {
   }
 
   getChannelSessionId(channelId: string): string | undefined {
-    return this.channelSessions[channelId];
+    return this.bindings.get(channelId)?.sessionId;
+  }
+
+  listBindings(): ChatBinding[] {
+    const out: ChatBinding[] = [];
+    for (const [channelId, b] of this.bindings.entries()) {
+      out.push({
+        platform: "slack",
+        sessionId: b.sessionId,
+        channelId,
+        channelName: b.channelName || (channelId.startsWith("D") ? `DM (${channelId})` : `#${channelId}`),
+        paused: Boolean(b.paused),
+      });
+    }
+    return out;
+  }
+
+  setSessionPaused(sessionId: string, paused: boolean): boolean {
+    let matched = false;
+    for (const [channelId, b] of this.bindings.entries()) {
+      if (b.sessionId === sessionId) {
+        matched = true;
+        b.paused = paused;
+        if (paused) {
+          this.cancelActiveTurnsForChannel(sessionId, channelId);
+        }
+      }
+    }
+    if (!matched) {
+      return false;
+    }
+    this.saveChannelMap();
+    this.emitBindingsChanged();
+    return true;
+  }
+
+  unbindSession(sessionId: string): boolean {
+    const toRemove: string[] = [];
+    for (const [channelId, b] of this.bindings.entries()) {
+      if (b.sessionId === sessionId) {
+        toRemove.push(channelId);
+      }
+    }
+    if (toRemove.length === 0) {
+      return false;
+    }
+    for (const channelId of toRemove) {
+      this.bindings.delete(channelId);
+      this.cancelActiveTurnsForChannel(sessionId, channelId);
+    }
+    this.saveChannelMap();
+    this.sendDaemonUnsubscribe(sessionId);
+    this.emitBindingsChanged();
+    return true;
+  }
+
+  onBindingsChanged(listener: (bindings: ChatBinding[]) => void): () => void {
+    this.bindingListeners.add(listener);
+    return () => {
+      this.bindingListeners.delete(listener);
+    };
+  }
+
+  private emitBindingsChanged(): void {
+    const snapshot = this.listBindings();
+    for (const listener of this.bindingListeners) {
+      try {
+        listener(snapshot);
+      } catch {
+        // Ignore listener errors
+      }
+    }
+  }
+
+  private cancelActiveTurnsForChannel(sessionId: string, channelId: string): void {
+    const queue = this.activeTurns.get(sessionId);
+    if (!queue) {
+      return;
+    }
+    const remaining: ActiveTurn[] = [];
+    for (const turn of queue) {
+      if (turn.channel === channelId) {
+        turn.finished = true;
+        if (turn.timer) {
+          clearTimeout(turn.timer);
+          turn.timer = null;
+        }
+      } else {
+        remaining.push(turn);
+      }
+    }
+    if (remaining.length === 0) {
+      this.activeTurns.delete(sessionId);
+    } else {
+      this.activeTurns.set(sessionId, remaining);
+    }
+  }
+
+  private sendDaemonUnsubscribe(sessionId: string): void {
+    this.subscribedSessions.delete(sessionId);
+    if (this.daemonWs && this.daemonWs.readyState === WS_OPEN) {
+      try {
+        this.daemonWs.send(
+          JSON.stringify({
+            type: "unsubscribe_session",
+            sessionId,
+          }),
+        );
+      } catch {
+        // Ignore
+      }
+    }
   }
 
   private loadChannelMap(): void {
+    this.bindings.clear();
     if (!existsSync(this.mapPath)) {
-      this.channelSessions = {};
       return;
     }
     try {
       const parsed = JSON.parse(readFileSync(this.mapPath, "utf8")) as unknown;
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        const clean: Record<string, string> = {};
         for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
           if (typeof v === "string" && v.trim()) {
-            clean[k] = v;
+            this.bindings.set(k, {
+              sessionId: v.trim(),
+              channelName: k.startsWith("D") ? `DM (${k})` : `#${k}`,
+              paused: false,
+            });
+          } else if (v && typeof v === "object" && !Array.isArray(v)) {
+            const obj = v as Record<string, unknown>;
+            const sid = typeof obj.sessionId === "string" ? obj.sessionId.trim() : "";
+            if (!sid) {
+              continue;
+            }
+            const channelName =
+              typeof obj.channelName === "string" && obj.channelName.trim()
+                ? obj.channelName.trim()
+                : k.startsWith("D")
+                  ? `DM (${k})`
+                  : `#${k}`;
+            this.bindings.set(k, {
+              sessionId: sid,
+              channelName,
+              paused: Boolean(obj.paused),
+            });
           }
         }
-        this.channelSessions = clean;
       }
     } catch (err) {
       this.log("WARN", `Failed to read ${this.mapPath}, starting empty: ${String(err)}`);
-      this.channelSessions = {};
+      this.bindings.clear();
     }
   }
 
   private saveChannelMap(): void {
     try {
       mkdirSync(path.dirname(this.mapPath), { recursive: true });
-      writeFileSync(this.mapPath, JSON.stringify(this.channelSessions, null, 2), "utf8");
+      const serializable: Record<string, PersistedSlackBinding> = {};
+      for (const [channelId, b] of this.bindings.entries()) {
+        serializable[channelId] = {
+          sessionId: b.sessionId,
+          channelName: b.channelName,
+          ...(b.paused ? { paused: true } : {}),
+        };
+      }
+      writeFileSync(this.mapPath, JSON.stringify(serializable, null, 2), "utf8");
     } catch (err) {
       this.log("ERROR", `Failed to write ${this.mapPath}: ${String(err)}`);
     }
@@ -376,6 +529,22 @@ export class SlackBridge {
         "Content-Type": "application/json; charset=utf-8",
       },
       body: body ? JSON.stringify(body) : "{}",
+    });
+    const data = (await res.json()) as T & { ok: boolean; error?: string };
+    return data;
+  }
+
+  private async slackApiGet<T = Record<string, unknown>>(
+    method: string,
+    params: Record<string, string>,
+    token = this.config.botToken,
+  ): Promise<T & { ok: boolean; error?: string }> {
+    const qs = new URLSearchParams(params).toString();
+    const res = await this.fetchImpl(`${SLACK_API_BASE}/${method}?${qs}`, {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
     });
     const data = (await res.json()) as T & { ok: boolean; error?: string };
     return data;
@@ -605,15 +774,68 @@ export class SlackBridge {
     return id;
   }
 
-  private async createLagrangeSession(channel: string): Promise<string> {
+  private async resolveChannelTitle(channel: string, userId?: string): Promise<string> {
+    const cacheKey = channel.startsWith("D") && userId ? `${channel}:${userId}` : channel;
+    const cached = this.channelTitleCache.get(cacheKey);
+    if (cached) {
+      return cached;
+    }
+
+    let title: string;
+    if (channel.startsWith("D")) {
+      let userName = "";
+      if (userId) {
+        try {
+          const res = await this.slackApiGet<{
+            user?: {
+              name?: string;
+              real_name?: string;
+              profile?: { display_name?: string; real_name?: string };
+            };
+          }>("users.info", { user: userId });
+          if (res.ok && res.user) {
+            userName = (
+              res.user.profile?.display_name ||
+              res.user.profile?.real_name ||
+              res.user.real_name ||
+              res.user.name ||
+              ""
+            ).trim();
+          }
+        } catch {
+          // Fall back to userId/channel if users:read scope is unavailable
+        }
+      }
+      title = `DM (${userName || userId || channel})`;
+    } else {
+      let channelName = "";
+      try {
+        const res = await this.slackApiGet<{ channel?: { name?: string } }>("conversations.info", {
+          channel,
+        });
+        if (res.ok && res.channel?.name) {
+          channelName = res.channel.name.trim();
+        }
+      } catch {
+        // Fall back to channel ID if channels:read scope is unavailable
+      }
+      title = `#${channelName || channel}`;
+    }
+
+    this.channelTitleCache.set(cacheKey, title);
+    return title;
+  }
+
+  private async createLagrangeSession(channel: string, userId?: string): Promise<string> {
     const workspaceId = await this.resolveWorkspaceId();
-    const label = channel.startsWith("D") ? `Slack DM (${channel})` : `Slack #${channel}`;
+    const title = await this.resolveChannelTitle(channel, userId);
     const model = this.config.model?.trim() || DEFAULT_SLACK_MODEL;
     const res = await this.daemonFetch("/sessions", {
       method: "POST",
       body: JSON.stringify({
         workspaceId,
-        title: label,
+        title,
+        lockTitle: true,
         initialConfig: { model },
       }),
     });
@@ -624,19 +846,37 @@ export class SlackBridge {
     if (!sessionId) {
       throw new Error("Create session response missing session.id");
     }
-    this.channelSessions[channel] = sessionId;
+    const prev = this.bindings.get(channel);
+    this.bindings.set(channel, {
+      sessionId,
+      channelName: title,
+      paused: false,
+    });
     this.saveChannelMap();
     this.sendDaemonSubscribe(sessionId);
+    if (prev && prev.sessionId !== sessionId) {
+      let stillUsed = false;
+      for (const b of this.bindings.values()) {
+        if (b.sessionId === prev.sessionId) {
+          stillUsed = true;
+          break;
+        }
+      }
+      if (!stillUsed) {
+        this.sendDaemonUnsubscribe(prev.sessionId);
+      }
+    }
+    this.emitBindingsChanged();
     return sessionId;
   }
 
-  private async getOrCreateSession(channel: string): Promise<string> {
-    const existing = this.channelSessions[channel];
+  private async getOrCreateSession(channel: string, userId?: string): Promise<string> {
+    const existing = this.bindings.get(channel)?.sessionId;
     if (existing) {
       this.sendDaemonSubscribe(existing);
       return existing;
     }
-    return this.createLagrangeSession(channel);
+    return this.createLagrangeSession(channel, userId);
   }
 
   private async addEyesReaction(channel: string, ts?: string): Promise<void> {
@@ -730,10 +970,13 @@ export class SlackBridge {
         return;
       }
       if (cmd.kind === "new") {
-        await this.handleNewCommand(channel, cmd.prompt);
+        await this.handleNewCommand(channel, cmd.prompt, event.user);
         return;
       }
-      await this.dispatchPrompt(channel, cmd.text);
+      if (this.bindings.get(channel)?.paused) {
+        return;
+      }
+      await this.dispatchPrompt(channel, cmd.text, event.user);
     } catch (err) {
       this.log("ERROR", `Failed handling Slack event in ${channel}: ${String(err)}`);
       await this.postSlackMessage(channel, `Error: ${err instanceof Error ? err.message : String(err)}`);
@@ -741,7 +984,7 @@ export class SlackBridge {
   }
 
   private async handleStopCommand(channel: string): Promise<void> {
-    const sessionId = this.channelSessions[channel];
+    const sessionId = this.bindings.get(channel)?.sessionId;
     if (!sessionId) {
       await this.postSlackMessage(channel, "No active Lagrange session for this channel.");
       return;
@@ -756,18 +999,18 @@ export class SlackBridge {
     await this.postSlackMessage(channel, "Cancelled the active turn.");
   }
 
-  private async handleNewCommand(channel: string, prompt: string): Promise<void> {
-    const sessionId = await this.createLagrangeSession(channel);
+  private async handleNewCommand(channel: string, prompt: string, userId?: string): Promise<void> {
+    const sessionId = await this.createLagrangeSession(channel, userId);
     if (!prompt) {
       await this.postSlackMessage(channel, "Started a new Lagrange session.");
       return;
     }
-    await this.sendPromptToSession(channel, sessionId, prompt, false);
+    await this.sendPromptToSession(channel, sessionId, prompt, false, userId);
   }
 
-  private async dispatchPrompt(channel: string, text: string): Promise<void> {
-    const sessionId = await this.getOrCreateSession(channel);
-    await this.sendPromptToSession(channel, sessionId, text, true);
+  private async dispatchPrompt(channel: string, text: string, userId?: string): Promise<void> {
+    const sessionId = await this.getOrCreateSession(channel, userId);
+    await this.sendPromptToSession(channel, sessionId, text, true, userId);
   }
 
   private registerTurn(sessionId: string, channel: string): ActiveTurn {
@@ -815,6 +1058,7 @@ export class SlackBridge {
     sessionId: string,
     text: string,
     allowRecreateOnNotFound: boolean,
+    userId?: string,
   ): Promise<void> {
     this.sendDaemonSubscribe(sessionId);
     const turn = this.registerTurn(sessionId, channel);
@@ -832,8 +1076,8 @@ export class SlackBridge {
 
     if (allowRecreateOnNotFound && this.isSessionNotFound(res.status, res.bodyText)) {
       this.log("INFO", `Session ${sessionId} not found for ${channel}; creating a new session`);
-      const freshSessionId = await this.createLagrangeSession(channel);
-      await this.sendPromptToSession(channel, freshSessionId, text, false);
+      const freshSessionId = await this.createLagrangeSession(channel, userId);
+      await this.sendPromptToSession(channel, freshSessionId, text, false, userId);
       return;
     }
 
@@ -857,6 +1101,9 @@ export class SlackBridge {
     const queue = this.activeTurns.get(event.sessionId);
     const turn = queue?.[0];
     if (!turn || turn.finished) {
+      return;
+    }
+    if (this.bindings.get(turn.channel)?.paused) {
       return;
     }
 

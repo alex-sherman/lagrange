@@ -1,6 +1,7 @@
 import { isWildcardHost } from "@lagrange/shared";
 import { getDataDir, getLanAddresses, loadConfig } from "./config";
 import { initLogger, logLine } from "./logger";
+import { startDiscordBridge } from "./discord-bridge";
 import { startDaemonServer } from "./server";
 import { startSlackBridge } from "./slack-bridge";
 import { errorDetail } from "./utils";
@@ -45,9 +46,26 @@ const slackBridge = config.slack?.enabled
       log: logLine,
     })
   : null;
+if (slackBridge) {
+  running.registerChatBridge(slackBridge);
+}
+
+const discordBridge = config.discord?.enabled
+  ? startDiscordBridge({
+      daemonUrl: `http://127.0.0.1:${running.info.port}`,
+      daemonToken: running.info.token,
+      dataDir,
+      config: config.discord,
+      log: logLine,
+    })
+  : null;
+if (discordBridge) {
+  running.registerChatBridge(discordBridge);
+}
 
 const shutdown = (signal: string) => {
   logLine("INFO", `received ${signal}, shutting down`);
+  discordBridge?.stop();
   slackBridge?.stop();
   running.stop();
   process.exit(0);

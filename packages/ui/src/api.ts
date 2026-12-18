@@ -1,5 +1,7 @@
 import type {
   AcpListedSession,
+  ChatBinding,
+  ChatPlatform,
   ConfigOption,
   GitFileDiff,
   GitFileSection,
@@ -356,6 +358,34 @@ export class LagrangeClient {
   async listWorkspaceVcsStatuses(): Promise<WorkspaceVcsStatus[]> {
     const res = await this.request<{ statuses: WorkspaceVcsStatus[] }>("/workspaces/vcs-status");
     return res.statuses;
+  }
+
+  async listChatBindings(): Promise<ChatBinding[]> {
+    const res = await this.request<{ bindings: ChatBinding[] }>("/chat/bindings");
+    return res.bindings;
+  }
+
+  async setChatPaused(
+    sessionId: string,
+    platform: ChatPlatform,
+    paused: boolean,
+  ): Promise<ChatBinding[]> {
+    const res = await this.request<{ bindings: ChatBinding[] }>(
+      `/sessions/${sessionId}/chat/${platform}/pause`,
+      {
+        method: "POST",
+        body: JSON.stringify({ paused }),
+      },
+    );
+    return res.bindings;
+  }
+
+  async unbindChatSession(sessionId: string, platform: ChatPlatform): Promise<ChatBinding[]> {
+    const res = await this.request<{ ok: boolean; bindings: ChatBinding[] }>(
+      `/sessions/${sessionId}/chat/${platform}`,
+      { method: "DELETE" },
+    );
+    return res.bindings;
   }
 
   async listSessionArtifacts(sessionId: string): Promise<SessionArtifact[]> {

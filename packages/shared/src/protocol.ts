@@ -197,6 +197,17 @@ export interface WorkspaceVcsStatus {
   hasUnpushed: boolean;
 }
 
+export type ChatPlatform = "discord" | "slack";
+
+export interface ChatBinding {
+  platform: ChatPlatform;
+  sessionId: string;
+  channelId: string;
+  channelName: string;
+  guildName?: string;
+  paused: boolean;
+}
+
 export type DiffLineKind = "context" | "add" | "del" | "empty";
 
 export interface SideBySideCell {
@@ -255,6 +266,7 @@ export type WsServerMessage =
   | { type: "workspace_deleted"; workspaceId: string }
   | { type: "workspaces_reordered"; workspaceIds: string[] }
   | { type: "workspace_vcs_updated"; status: WorkspaceVcsStatus }
+  | { type: "chat_bindings_updated"; bindings: ChatBinding[] }
   | { type: "git_dirty"; workspaceId: string }
   | { type: "pong" };
 
