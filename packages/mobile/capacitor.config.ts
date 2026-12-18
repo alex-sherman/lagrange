@@ -1,7 +1,7 @@
 import type { CapacitorConfig } from "@capacitor/cli";
 
 const config: CapacitorConfig = {
-  appId: "com.lagrange.mobile",
+  appId: "io.asherman.lagrange",
   appName: "Lagrange",
   webDir: "dist",
   server: {
