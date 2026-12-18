@@ -127,6 +127,7 @@ describe("title & worktree slug generator", () => {
 
     expect(parseAntigravityTranscript(jsonl)).toEqual([
       { type: "user_message", text: "add jj support" },
+      { type: "tool_call", toolCallId: "transcript-1", title: "read_file", status: "completed" },
       { type: "agent_message_chunk", text: "Done! Added jj support." },
       {
         type: "agent_question",

@@ -32,6 +32,30 @@ async function isDaemonAlive(info: DaemonInfo | null): Promise<boolean> {
   }
 }
 
+async function listActiveSessionTitles(info: DaemonInfo | null): Promise<string[]> {
+  if (!info) {
+    return [];
+  }
+  const host = toLoopbackHost(info.host);
+  try {
+    const res = await fetch(`http://${host}:${info.port}/sessions`, {
+      headers: { Authorization: `Bearer ${info.token}` },
+      signal: AbortSignal.timeout(1000),
+    });
+    if (!res.ok) {
+      return [];
+    }
+    const data = (await res.json()) as {
+      sessions?: Array<{ title?: string; status?: string }>;
+    };
+    return (data.sessions ?? [])
+      .filter((s) => s.status === "running" || s.status === "needs_approval")
+      .map((s) => s.title || "Untitled conversation");
+  } catch {
+    return [];
+  }
+}
+
 let ownedDaemonChild: ChildProcess | null = null;
 
 function stopOwnedDaemon(): void {
@@ -148,6 +172,52 @@ async function createWindow() {
   });
 
   await mainWindow.loadFile(rendererHtmlPath);
+
+  let allowClose = false;
+  let confirmingClose = false;
+  mainWindow.on("close", (event) => {
+    if (allowClose || !mainWindow) {
+      return;
+    }
+    event.preventDefault();
+    if (confirmingClose) {
+      return;
+    }
+    confirmingClose = true;
+    const win = mainWindow;
+    void (async () => {
+      try {
+        const activeTitles = await listActiveSessionTitles(cachedDaemonInfo ?? readDaemonInfo());
+        if (activeTitles.length === 0) {
+          allowClose = true;
+          win.close();
+          return;
+        }
+        const preview = activeTitles.slice(0, 5).map((t) => `• ${t}`);
+        if (activeTitles.length > 5) {
+          preview.push(`• ...and ${activeTitles.length - 5} more`);
+        }
+        const plural = activeTitles.length === 1 ? "conversation is" : "conversations are";
+        const { response } = await dialog.showMessageBox(win, {
+          type: "warning",
+          buttons: ["Close Anyway", "Cancel"],
+          defaultId: 1,
+          cancelId: 1,
+          noLink: true,
+          title: "Active Conversations",
+          message: `${activeTitles.length} ${plural} still running. Are you sure you want to close Lagrange?`,
+          detail: preview.join("\n"),
+        });
+        if (response === 0) {
+          allowClose = true;
+          win.close();
+        }
+      } finally {
+        confirmingClose = false;
+      }
+    })();
+  });
+
   mainWindow.on("closed", () => {
     mainWindow = null;
   });

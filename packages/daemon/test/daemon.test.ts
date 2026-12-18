@@ -202,7 +202,16 @@ describe("daemon HTTP + WebSocket + mock ACP", () => {
     if (initialMsg.events[0]!.type === "user_message") {
       expect(initialMsg.events[0]!.text).toBe("turn three");
     }
-    expect(initialMsg.events.every((e) => e.type === "user_message" || e.type === "agent_message_chunk")).toBe(true);
+    expect(
+      initialMsg.events.every(
+        (e) =>
+          e.type === "user_message" ||
+          e.type === "agent_message_chunk" ||
+          e.type === "tool_call" ||
+          e.type === "tool_call_update",
+      ),
+    ).toBe(true);
+    expect(initialMsg.events.some((e) => e.type === "tool_call")).toBe(true);
 
     // Fetch previous 2 messages via REST ?before=<oldestSeq>&limit=2
     const page2 = await api<{ events: SessionEvent[]; hasMore: boolean }>(

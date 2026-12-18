@@ -830,7 +830,6 @@ export function ReviewView({
                           }
                           title={node.name}
                         >
-                          <span className="review-tree-caret">{collapsed ? "▸" : "▾"}</span>
                           <span className="review-tree-name">{node.name}</span>
                         </button>
                         {!collapsed && renderNodes(node.children, depth + 1)}
@@ -1070,7 +1069,6 @@ export function ReviewView({
                       }}
                       title={file.path}
                     >
-                      <span className="diff-chevron">{isCollapsed ? "▸" : "▾"}</span>
                       {file.touchedBySession && (
                         <span
                           className="status-dot unread"

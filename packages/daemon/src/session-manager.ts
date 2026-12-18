@@ -492,6 +492,8 @@ export class SessionManager {
           if (
             ev.type === "user_message" ||
             ev.type === "agent_message_chunk" ||
+            ev.type === "tool_call" ||
+            ev.type === "tool_call_update" ||
             ev.type === "error"
           ) {
             historyBuffer.push(ev);

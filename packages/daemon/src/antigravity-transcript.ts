@@ -42,8 +42,51 @@ export function extractUserRequestText(raw: string): string {
   return trimmed;
 }
 
+function unwrapArgString(raw: unknown): string {
+  if (typeof raw !== "string") {
+    return "";
+  }
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (typeof parsed === "string") {
+        return parsed.trim();
+      }
+    } catch {
+      // Keep raw string
+    }
+  }
+  return trimmed;
+}
+
+function formatTranscriptToolTitle(name: string, args: unknown): string {
+  if (args && typeof args === "object") {
+    const obj = args as Record<string, unknown>;
+    const summary = unwrapArgString(obj.toolSummary);
+    if (summary) {
+      return summary;
+    }
+    const filePath = unwrapArgString(obj.Path ?? obj.path);
+    if (filePath) {
+      const base = path.basename(filePath.replace(/\\/g, "/")) || filePath;
+      return `${name} ${base}`;
+    }
+    const mcpTool = unwrapArgString(obj.ToolName);
+    if (mcpTool) {
+      return mcpTool;
+    }
+    const query = unwrapArgString(obj.query ?? obj.Query);
+    if (query) {
+      return `${name}: ${query.slice(0, 60)}`;
+    }
+  }
+  return name;
+}
+
 export function parseAntigravityTranscript(raw: string): SessionEventPayload[] {
   const payloads: SessionEventPayload[] = [];
+  let toolSeq = 0;
   for (const line of raw.split(/\r?\n/)) {
     const trimmed = line.trim();
     if (!trimmed) {
@@ -68,26 +111,37 @@ export function parseAntigravityTranscript(raw: string): SessionEventPayload[] {
     }
 
     if (type === "PLANNER_RESPONSE") {
-      if (content.trim()) {
-        const prev = payloads[payloads.length - 1];
-        if (prev && prev.type === "agent_message_chunk") {
-          prev.text = `${prev.text}\n\n${content}`;
-        } else {
-          payloads.push({ type: "agent_message_chunk", text: content });
-        }
-      }
       if (Array.isArray(entry.tool_calls)) {
         for (const tc of entry.tool_calls) {
           if (!tc || typeof tc !== "object") {
             continue;
           }
           const call = tc as { name?: unknown; args?: unknown };
-          if (call.name === "ask_question") {
+          const name = typeof call.name === "string" ? call.name : "";
+          if (!name) {
+            continue;
+          }
+          if (name === "ask_question") {
             const questions = extractQuestionsFromInput(call.args);
             if (questions) {
               payloads.push({ type: "agent_question", questions });
             }
+          } else if (name !== "update_focus") {
+            payloads.push({
+              type: "tool_call",
+              toolCallId: `transcript-${++toolSeq}`,
+              title: formatTranscriptToolTitle(name, call.args),
+              status: "completed",
+            });
           }
+        }
+      }
+      if (content.trim()) {
+        const prev = payloads[payloads.length - 1];
+        if (prev && prev.type === "agent_message_chunk") {
+          prev.text = `${prev.text}\n\n${content}`;
+        } else {
+          payloads.push({ type: "agent_message_chunk", text: content });
         }
       }
     }

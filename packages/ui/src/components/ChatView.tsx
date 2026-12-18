@@ -293,14 +293,43 @@ interface ChatViewProps {
   onOpenArtifact?: (artifactName: string) => void;
 }
 
+interface ToolCallEntry {
+  toolCallId: string;
+  title: string;
+  status: string;
+  kind?: string;
+  startedAt?: number;
+  finishedAt?: number;
+}
+
+function formatToolDuration(ms: number): string {
+  const clamped = Math.max(0, ms);
+  if (clamped < 1000) {
+    return `${Math.round(clamped)}ms`;
+  }
+  const totalSec = clamped / 1000;
+  if (totalSec < 60) {
+    return `${totalSec.toFixed(1)}s`;
+  }
+  const mins = Math.floor(totalSec / 60);
+  const secs = Math.floor(totalSec % 60);
+  return `${mins}m ${secs}s`;
+}
+
+function isTerminalToolStatus(status: string): boolean {
+  return status === "completed" || status === "failed" || status === "error";
+}
+
 type TimelineItem =
   | { kind: "user"; key: number; text: string; attachments?: PromptAttachment[] }
   | { kind: "assistant"; key: number; text: string }
+  | { kind: "tools"; key: number; calls: ToolCallEntry[] }
   | { kind: "question"; key: number; questions: AgentQuestionItem[] }
   | { kind: "error"; key: number; message: string };
 
 function buildTimeline(events: SessionEvent[]): TimelineItem[] {
   const items: TimelineItem[] = [];
+  const toolById = new Map<string, ToolCallEntry>();
 
   for (const ev of events) {
     if (ev.type === "user_message") {
@@ -312,6 +341,54 @@ function buildTimeline(events: SessionEvent[]): TimelineItem[] {
       } else {
         items.push({ kind: "assistant", key: ev.seq, text: ev.text });
       }
+    } else if (ev.type === "tool_call") {
+      if (ev.title === "ask_question") {
+        continue;
+      }
+      const existing = toolById.get(ev.toolCallId);
+      if (existing) {
+        if (ev.title) {
+          existing.title = ev.title;
+        }
+        if (ev.status) {
+          existing.status = ev.status;
+          if (isTerminalToolStatus(ev.status) && existing.startedAt !== undefined && ev.ts >= existing.startedAt) {
+            existing.finishedAt = ev.ts;
+          }
+        }
+        if (ev.kind) {
+          existing.kind = ev.kind;
+        }
+      } else {
+        const status = ev.status || "in_progress";
+        const entry: ToolCallEntry = {
+          toolCallId: ev.toolCallId,
+          title: ev.title || "Tool call",
+          status,
+          kind: ev.kind,
+          startedAt: isTerminalToolStatus(status) ? undefined : ev.ts,
+        };
+        toolById.set(ev.toolCallId, entry);
+        const prev = items[items.length - 1];
+        if (prev && prev.kind === "tools") {
+          prev.calls.push(entry);
+        } else {
+          items.push({ kind: "tools", key: ev.seq, calls: [entry] });
+        }
+      }
+    } else if (ev.type === "tool_call_update") {
+      const existing = toolById.get(ev.toolCallId);
+      if (existing) {
+        if (ev.title) {
+          existing.title = ev.title;
+        }
+        if (ev.status) {
+          existing.status = ev.status;
+          if (isTerminalToolStatus(ev.status) && existing.startedAt !== undefined && ev.ts >= existing.startedAt) {
+            existing.finishedAt = ev.ts;
+          }
+        }
+      }
     } else if (ev.type === "agent_question") {
       items.push({ kind: "question", key: ev.seq, questions: ev.questions });
     } else if (ev.type === "error") {
@@ -319,6 +396,123 @@ function buildTimeline(events: SessionEvent[]): TimelineItem[] {
     }
   }
   return items;
+}
+
+function ToolActivityBar({
+  calls,
+  active,
+}: {
+  calls: ToolCallEntry[];
+  active: boolean;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
+  const canExpand = calls.length > 0;
+  const hasRunningCall =
+    active &&
+    calls.some(
+      (c) => c.startedAt !== undefined && c.finishedAt === undefined && !isTerminalToolStatus(c.status),
+    );
+
+  useEffect(() => {
+    if (!hasRunningCall) {
+      return;
+    }
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 200);
+    return () => window.clearInterval(timer);
+  }, [hasRunningCall]);
+
+  const currentCall = useMemo(() => {
+    for (let i = calls.length - 1; i >= 0; i--) {
+      if (calls[i]!.status === "in_progress" || calls[i]!.status === "pending") {
+        return calls[i]!;
+      }
+    }
+    return calls[calls.length - 1] ?? null;
+  }, [calls]);
+
+  const getCallDurationMs = (call: ToolCallEntry): number | null => {
+    if (call.startedAt === undefined) {
+      return null;
+    }
+    if (call.finishedAt !== undefined) {
+      return call.finishedAt - call.startedAt;
+    }
+    if (active && !isTerminalToolStatus(call.status)) {
+      return Math.max(0, now - call.startedAt);
+    }
+    return null;
+  };
+
+  const summaryDurationMs = useMemo(() => {
+    if (active && currentCall) {
+      return getCallDurationMs(currentCall);
+    }
+    let minStart = Infinity;
+    let maxEnd = -Infinity;
+    for (const call of calls) {
+      if (call.startedAt !== undefined && call.finishedAt !== undefined) {
+        if (call.startedAt < minStart) {
+          minStart = call.startedAt;
+        }
+        if (call.finishedAt > maxEnd) {
+          maxEnd = call.finishedAt;
+        }
+      }
+    }
+    return Number.isFinite(minStart) && maxEnd >= minStart ? maxEnd - minStart : null;
+  }, [active, currentCall, calls, now]);
+
+  const label = currentCall ? currentCall.title : "Working...";
+
+  return (
+    <div className={`tool-activity${active ? " active" : ""}${expanded ? " expanded" : ""}`}>
+      {expanded && canExpand && (
+        <div className="tool-activity-list">
+          {calls.map((call) => {
+            const isRunning = active && (call.status === "in_progress" || call.status === "pending");
+            const dotClass =
+              call.status === "failed" || call.status === "error"
+                ? "failed"
+                : isRunning
+                  ? "running"
+                  : "completed";
+            const durationMs = getCallDurationMs(call);
+            return (
+              <div key={call.toolCallId} className="tool-activity-item" title={call.title}>
+                <span className={`tool-activity-dot ${dotClass}`} />
+                <span className="tool-activity-item-title">{call.title}</span>
+                {durationMs !== null && (
+                  <span className="tool-activity-duration">{formatToolDuration(durationMs)}</span>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+      <button
+        type="button"
+        className="tool-activity-bar"
+        disabled={!canExpand}
+        aria-expanded={canExpand ? expanded : undefined}
+        onClick={() => {
+          if (canExpand) {
+            setExpanded((v) => !v);
+          }
+        }}
+        title={canExpand ? (expanded ? "Collapse tool calls" : "Expand tool calls") : undefined}
+      >
+        <span className={`tool-activity-text${active ? " shimmer" : ""}`}>{label}</span>
+        {summaryDurationMs !== null && (
+          <span className="tool-activity-duration">{formatToolDuration(summaryDurationMs)}</span>
+        )}
+        {calls.length > 1 && (
+          <span className="tool-activity-count">{calls.length}</span>
+        )}
+      </button>
+    </div>
+  );
 }
 
 function QuestionCard({
@@ -814,7 +1008,7 @@ export function ChatView({
           if (item.kind === "user") {
             return (
               <div key={item.key} className="msg-card user">
-                <div style={{ whiteSpace: "pre-wrap" }}>{item.text}</div>
+                <Markdown text={item.text} onOpenArtifact={onOpenArtifact} />
                 {item.attachments && (
                   <AttachmentRow attachments={item.attachments} style={{ marginTop: 8 }} />
                 )}
@@ -828,6 +1022,11 @@ export function ChatView({
                 <Markdown text={item.text} onOpenArtifact={onOpenArtifact} />
               </div>
             );
+          }
+
+          if (item.kind === "tools") {
+            const isLive = session.status === "running" && idx === timeline.length - 1;
+            return <ToolActivityBar key={item.key} calls={item.calls} active={isLive} />;
           }
 
           if (item.kind === "question") {
@@ -853,11 +1052,10 @@ export function ChatView({
           );
         })}
 
-        {session.status === "running" && (
-          <div style={{ color: "var(--green-neon)", fontFamily: "var(--font-mono)", fontSize: 12 }}>
-            ● Agent is working... (<span className="kbd">Ctrl+.</span> to cancel)
-          </div>
-        )}
+        {session.status === "running" &&
+          (timeline.length === 0 || timeline[timeline.length - 1]!.kind !== "tools") && (
+            <ToolActivityBar calls={[]} active={true} />
+          )}
       </div>
 
       <div className="composer-wrap">
@@ -959,8 +1157,13 @@ export function ChatView({
                   <ContextUsageRing usage={session.contextUsage} />
                 )}
                 {session.status === "running" && (
-                  <button type="button" className="secondary-btn" onClick={() => void onCancel()}>
-                    Stop <span className="kbd">Ctrl+.</span>
+                  <button
+                    type="button"
+                    className="secondary-btn"
+                    title="Stop (Ctrl+.)"
+                    onClick={() => void onCancel()}
+                  >
+                    Stop
                   </button>
                 )}
                 <button

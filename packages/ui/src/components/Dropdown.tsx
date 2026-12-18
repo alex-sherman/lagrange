@@ -40,7 +40,6 @@ export function Dropdown({
         onClick={() => setOpen((o) => !o)}
       >
         {label}
-        <span className="config-caret">▾</span>
       </button>
       {open && <div className={`config-menu${menuDown ? " down" : ""}`}>{children(close)}</div>}
     </div>
