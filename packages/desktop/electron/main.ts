@@ -143,6 +143,16 @@ async function createWindow() {
     },
   });
 
+  if (process.platform === "win32") {
+    mainWindow.setAppDetails({
+      appId: "io.asherman.lagrange",
+      appIconPath: existsSync(iconPath) ? iconPath : undefined,
+      appIconIndex: 0,
+      relaunchCommand: `"${process.execPath}" "${app.getAppPath()}"`,
+      relaunchDisplayName: "Lagrange",
+    });
+  }
+
   // Prevent Chromium Ctrl+R reload from intercepting Review view's refresh hotkey,
   // and bind Ctrl+Shift+R to hard-reload the renderer UI without restarting the daemon.
   mainWindow.webContents.on("before-input-event", (event, input) => {
@@ -336,7 +346,7 @@ ipcMain.handle("lagrange:windowClose", () => {
 });
 
 if (process.platform === "win32") {
-  app.setAppUserModelId("com.lagrange.desktop");
+  app.setAppUserModelId("io.asherman.lagrange");
 }
 
 app.whenReady().then(() => {
