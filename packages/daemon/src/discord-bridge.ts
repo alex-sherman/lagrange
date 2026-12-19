@@ -9,10 +9,10 @@ import {
   DaemonBridgeClient,
   DEFAULT_RECONNECT_BASE_MS,
   formatAgentQuestions,
+  handleBridgeCommand,
   isSessionNotFound,
+  makeThreadName,
   matchWorkspaceByChannelName,
-  matchWorkspaceByQuery,
-  parseBangCommand,
   type PersistedChatBinding,
   SessionEventRelay,
   slugifyWorkspaceName,
@@ -28,7 +28,7 @@ import { DiscordGatewayClient, DiscordRestClient } from "./discord-gateway";
 import type { ChatBindingController } from "./server";
 
 export type { ChatBindingController, DiscordBridgeConfig, WebSocketLike };
-export { formatAgentQuestions, slugifyWorkspaceName };
+export { formatAgentQuestions, makeThreadName, slugifyWorkspaceName };
 
 export type DiscordBridgeLogFn = BridgeLogFn;
 
@@ -79,16 +79,6 @@ export interface DiscordMessagePayload {
   author?: DiscordUserPayload;
   content?: string;
   attachments?: DiscordAttachmentPayload[];
-}
-
-interface EnrichedSession {
-  id: string;
-  title: string;
-  status: string;
-  workspaceId: string;
-  workspaceName: string;
-  workspaceFolder: string;
-  updatedAt: number;
 }
 
 interface CachedChannel {
@@ -152,28 +142,21 @@ export function splitDiscordMessage(text: string, limit = DEFAULT_MAX_CHUNK_LENG
   });
 }
 
+export function hasDiscordBotMention(text: string, botUserId?: string | null): boolean {
+  if (!botUserId) {
+    return false;
+  }
+  const escaped = botUserId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`<@!?${escaped}>`).test(text);
+}
+
 export function stripDiscordBotMention(text: string, botUserId?: string | null): string {
   const trimmed = text.trim();
   if (!botUserId) {
     return trimmed;
   }
   const escaped = botUserId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return trimmed.replace(new RegExp(`^<@!?${escaped}>\\s*`), "").trim();
-}
-
-export function makeThreadName(prompt: string, projectName?: string | null): string {
-  const cleaned = prompt.split(/\s+/).filter(Boolean).join(" ").trim();
-  const prefix = projectName ? `[${projectName}] ` : "";
-  if (cleaned) {
-    const full = `${prefix}${cleaned}`;
-    return full.length > 95 ? `${full.slice(0, 95)}...` : full;
-  }
-  const base = projectName || "Lagrange";
-  const now = new Date();
-  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-  const hh = String(now.getHours()).padStart(2, "0");
-  const mm = String(now.getMinutes()).padStart(2, "0");
-  return `${base} — ${months[now.getMonth()]} ${String(now.getDate()).padStart(2, "0")} ${hh}:${mm}`;
+  return trimmed.replace(new RegExp(`<@!?${escaped}>\\s*`, "g"), "").trim();
 }
 
 function isThreadChannelType(type: number): boolean {
@@ -388,6 +371,7 @@ export class DiscordBridge implements ChatBindingController {
       return undefined;
     }
     this.bindingStore.delete(channelId);
+    this.channelProjects.delete(channelId);
     this.bindingStore.save();
     this.relay.cancelChannel(channelId);
     if (!this.bindingStore.hasSession(previous.sessionId)) {
@@ -398,12 +382,8 @@ export class DiscordBridge implements ChatBindingController {
   }
 
   // ------------------------------------------------------------------
-  // Discord channel metadata & messaging helpers
+  // Discord channel metadata helpers
   // ------------------------------------------------------------------
-
-  private sendChunkedMessage(channelId: string, text: string): Promise<void> {
-    return this.relay.sendChunked(channelId, text);
-  }
 
   private async fetchAndCacheChannel(channelId: string): Promise<CachedChannel | undefined> {
     const existing = this.channelCache.get(channelId);
@@ -569,43 +549,25 @@ export class DiscordBridge implements ChatBindingController {
   // Lagrange workspace & session lookup
   // ------------------------------------------------------------------
 
-  private async listProjects(): Promise<WorkspaceProject[]> {
-    const res = await this.daemon.fetch("/workspaces");
-    if (!res.ok || !res.json || typeof res.json !== "object") {
-      throw new Error(`Failed to list Lagrange workspaces (${res.status}): ${res.bodyText}`);
-    }
-    const rawList = (res.json as { workspaces?: unknown[] }).workspaces ?? [];
-    const projects: WorkspaceProject[] = [];
-    for (const item of rawList) {
-      if (!item || typeof item !== "object") {
-        continue;
-      }
-      const ws = item as Record<string, unknown>;
-      const id = typeof ws.id === "string" ? ws.id : "";
-      const name = typeof ws.name === "string" ? ws.name : "";
-      if (!id || !name) {
-        continue;
-      }
-      projects.push({
-        id,
-        name,
-        folder: typeof ws.path === "string" ? ws.path : "",
-      });
-    }
-    return projects;
-  }
-
   private async resolveChannelProject(channelId: string): Promise<WorkspaceProject | null> {
     const cachedProj = this.channelProjects.get(channelId);
     if (cachedProj) {
       return cachedProj;
+    }
+    const boundSessionId = this.bindingStore.getChannelSessionId(channelId);
+    if (boundSessionId) {
+      const boundProj = await this.daemon.getSessionWorkspace(boundSessionId).catch(() => null);
+      if (boundProj) {
+        this.channelProjects.set(channelId, boundProj);
+        return boundProj;
+      }
     }
     const ch = await this.fetchAndCacheChannel(channelId);
     if (!ch) {
       return null;
     }
     if (isTextChannelType(ch.type) && ch.name) {
-      const matched = matchWorkspaceByChannelName(await this.listProjects(), ch.name);
+      const matched = matchWorkspaceByChannelName(await this.daemon.listProjects(), ch.name);
       if (matched) {
         this.channelProjects.set(channelId, matched);
         return matched;
@@ -616,97 +578,6 @@ export class DiscordBridge implements ChatBindingController {
       if (parentProj) {
         this.channelProjects.set(channelId, parentProj);
         return parentProj;
-      }
-    }
-    return null;
-  }
-
-  private async listEnrichedSessions(
-    options: { includeArchived?: boolean; limit?: number } = {},
-  ): Promise<EnrichedSession[]> {
-    const includeArchived = options.includeArchived ?? false;
-    const limit = options.limit ?? 15;
-    const [sessRes, projects] = await Promise.all([
-      this.daemon.fetch("/sessions"),
-      this.listProjects(),
-    ]);
-    if (!sessRes.ok || !sessRes.json || typeof sessRes.json !== "object") {
-      throw new Error(`Failed to list Lagrange sessions (${sessRes.status}): ${sessRes.bodyText}`);
-    }
-    const wsById = new Map(projects.map((p) => [p.id, p]));
-    const rawSessions = (sessRes.json as { sessions?: unknown[] }).sessions ?? [];
-    const result: EnrichedSession[] = [];
-    for (const item of rawSessions) {
-      if (!item || typeof item !== "object") {
-        continue;
-      }
-      const s = item as Record<string, unknown>;
-      if (!includeArchived && s.archived) {
-        continue;
-      }
-      const wsId = typeof s.workspaceId === "string" ? s.workspaceId : "";
-      const ws = wsById.get(wsId);
-      result.push({
-        id: typeof s.id === "string" ? s.id : "",
-        title: typeof s.title === "string" && s.title ? s.title : "Untitled",
-        status: typeof s.status === "string" ? s.status : "idle",
-        workspaceId: wsId,
-        workspaceName: ws?.name ?? "General",
-        workspaceFolder: ws?.folder ?? "",
-        updatedAt: typeof s.updatedAt === "number" ? s.updatedAt : 0,
-      });
-    }
-    result.sort((a, b) => b.updatedAt - a.updatedAt);
-    return limit > 0 ? result.slice(0, limit) : result;
-  }
-
-  private async getEnrichedSession(sessionId: string): Promise<EnrichedSession | null> {
-    const res = await this.daemon.fetch(`/sessions/${encodeURIComponent(sessionId)}`);
-    if (res.status === 404 || !res.ok || !res.json || typeof res.json !== "object") {
-      return null;
-    }
-    const s = (res.json as { session?: Record<string, unknown> }).session;
-    if (!s || typeof s.id !== "string") {
-      return null;
-    }
-    const projects = await this.listProjects();
-    const wsId = typeof s.workspaceId === "string" ? s.workspaceId : "";
-    const ws = projects.find((p) => p.id === wsId);
-    return {
-      id: s.id,
-      title: typeof s.title === "string" && s.title ? s.title : "Untitled",
-      status: typeof s.status === "string" ? s.status : "idle",
-      workspaceId: wsId,
-      workspaceName: ws?.name ?? "General",
-      workspaceFolder: ws?.folder ?? "",
-      updatedAt: typeof s.updatedAt === "number" ? s.updatedAt : 0,
-    };
-  }
-
-  private async findSession(query: string): Promise<EnrichedSession | null> {
-    const trimmed = query.trim();
-    const q = trimmed.toLowerCase();
-    if (!q) {
-      return null;
-    }
-    const exact = await this.getEnrichedSession(trimmed);
-    if (exact) {
-      return exact;
-    }
-    const sessions = await this.listEnrichedSessions({ includeArchived: true, limit: 0 });
-    for (const s of sessions) {
-      if (s.id.toLowerCase().startsWith(q)) {
-        return s;
-      }
-    }
-    for (const s of sessions) {
-      if (s.title.toLowerCase() === q) {
-        return s;
-      }
-    }
-    for (const s of sessions) {
-      if (s.title.toLowerCase().includes(q)) {
-        return s;
       }
     }
     return null;
@@ -724,28 +595,15 @@ export class DiscordBridge implements ChatBindingController {
     title: string,
     model: string,
     workspaceId: string | null,
+    options?: { createWorktree?: boolean; promptText?: string },
   ): Promise<string> {
-    const resolvedModel = resolveModelId(model);
-    const payload: Record<string, unknown> = {
+    return this.daemon.createSession({
       workspaceId,
       title,
-      lockTitle: true,
-    };
-    if (resolvedModel) {
-      payload.initialConfig = { model: resolvedModel };
-    }
-    const res = await this.daemon.fetch("/sessions", {
-      method: "POST",
-      body: JSON.stringify(payload),
+      model: resolveModelId(model),
+      createWorktree: options?.createWorktree,
+      promptText: options?.promptText,
     });
-    if (!res.ok) {
-      throw new Error(`Failed to create Lagrange session (${res.status}): ${res.bodyText}`);
-    }
-    const sessionId = (res.json as { session?: { id?: string } })?.session?.id;
-    if (!sessionId) {
-      throw new Error(`Lagrange create session response missing session.id: ${res.bodyText}`);
-    }
-    return sessionId;
   }
 
   // ------------------------------------------------------------------
@@ -822,65 +680,62 @@ export class DiscordBridge implements ChatBindingController {
       }
     }
 
-    const content = stripDiscordBotMention(message.content ?? "", this.botUserId);
+    const ch = this.channelCache.get(channelId);
+    const isDm = !message.guild_id || ch?.type === CHANNEL_TYPE_DM;
+    const rawContent = message.content ?? "";
+
+    // Require @bot mention in channels and threads; DMs do not require a mention.
+    if (!isDm && !hasDiscordBotMention(rawContent, this.botUserId)) {
+      return;
+    }
+
+    const content = stripDiscordBotMention(rawContent, this.botUserId);
     const attachments = await this.extractImageAttachments(message.attachments);
     if (!content && attachments.length === 0) {
       return;
     }
 
-    const parsedCmd = parseBangCommand(content);
-    switch (parsedCmd?.command) {
-      case "help": {
-        const helpText = [
-          "**Lagrange Discord Bridge Commands**",
-          "• Each server channel, thread, and DM maps to a Lagrange session and streams **all** outputs live (including prompts sent from Lagrange desktop/mobile).",
-          "• `!bind [session_id or title]` — List recent Lagrange sessions, or bind this channel to an existing conversation.",
-          "• `!unbind` — Detach this channel from its bound Lagrange conversation.",
-          "• `!new [prompt]` — Create a new thread (or reset DM) with a fresh Lagrange session.",
-          "• `!project [name] [prompt]` — List workspaces, or start a new session in a specific workspace.",
-          "• `!stop` — Cancel the active turn in this channel/thread/DM.",
-          "• `!status` — Show the bound Lagrange `session_id` and active workspace.",
-        ].join("\n");
-        await this.rest.sendMessage(channelId, helpText);
-        return;
-      }
-      case "bind": {
-        await this.handleBindCommand(channelId, parsedCmd.args, authorName);
-        return;
-      }
-      case "unbind": {
-        const previous = this.unbindChannel(channelId);
-        if (previous) {
-          await this.rest.sendMessage(
-            channelId,
-            `🔓 Unbound this channel from Lagrange session \`${previous}\`.`,
-          );
-        } else {
-          await this.rest.sendMessage(
-            channelId,
-            "This channel is not currently bound to a Lagrange session.",
-          );
+    const isThread = ch ? isThreadChannelType(ch.type) : false;
+    const handled = await handleBridgeCommand(content, {
+      platformLabel: "Discord",
+      targetId: channelId,
+      isThread,
+      daemon: this.daemon,
+      bindingStore: this.bindingStore,
+      relay: this.relay,
+      onBind: (tid, matched) => {
+        this.bindChannelToSession(tid, matched.id, authorName);
+        if (matched.workspaceId) {
+          this.channelProjects.set(tid, {
+            id: matched.workspaceId,
+            name: matched.workspaceName,
+            folder: matched.workspaceFolder,
+          });
         }
-        return;
-      }
-      case "status": {
-        await this.handleStatusCommand(channelId);
-        return;
-      }
-      case "stop": {
-        await this.handleStopCommand(channelId);
-        return;
-      }
-      case "project": {
-        await this.handleProjectCommand(message, authorName, parsedCmd.args, attachments);
-        return;
-      }
-      case "new": {
-        await this.startNewSession(message, authorName, parsedCmd.args, null, attachments);
-        return;
-      }
-      default:
-        break;
+      },
+      onUnbind: (tid) => this.unbindChannel(tid),
+      onNew: (prompt) => this.startNewSession(message, authorName, prompt, attachments),
+      getStatusInfo: async (tid) => {
+        const channel = this.channelCache.get(tid);
+        const activeModel = this.getModelForChannel(channel);
+        const surface = channel && isThreadChannelType(channel.type) ? "Thread" : "Channel / DM";
+        const workspace = await this.resolveChannelProject(tid).catch(() => null);
+        const chatModel =
+          resolveModelId(this.config.chatModel || DEFAULT_DISCORD_CHAT_MODEL) ??
+          (this.config.chatModel || DEFAULT_DISCORD_CHAT_MODEL);
+        const threadModel =
+          resolveModelId(this.config.threadModel || DEFAULT_DISCORD_THREAD_MODEL) ??
+          (this.config.threadModel || DEFAULT_DISCORD_THREAD_MODEL);
+        return {
+          surface,
+          activeModel,
+          workspace,
+          extraLines: [`**Chat Model:** \`${chatModel}\``, `**Thread Model:** \`${threadModel}\``],
+        };
+      },
+    });
+    if (handled) {
+      return;
     }
 
     // Regular prompt: do not forward if syncing is paused for this channel
@@ -891,209 +746,15 @@ export class DiscordBridge implements ChatBindingController {
     await this.runPromptInChannel(channelId, authorName, content, null, attachments);
   }
 
-  private formatSessionsList(sessions: EnrichedSession[]): string {
-    if (sessions.length === 0) {
-      return "No Lagrange sessions found.";
-    }
-    const lines = ["🔗 **Recent Lagrange Sessions**"];
-    for (const s of sessions) {
-      const badge = s.status !== "idle" ? ` _(${s.status})_` : "";
-      lines.push(`• \`${s.id.slice(0, 8)}\` — **${s.workspaceName}** · ${s.title}${badge}`);
-    }
-    lines.push("\n**Usage:** `!bind <session_id or title>`");
-    return lines.join("\n");
-  }
-
-  private formatProjectsList(projects: WorkspaceProject[]): string {
-    if (projects.length === 0) {
-      return "No workspaces found in Lagrange.";
-    }
-    const lines = ["📁 **Available Lagrange Workspaces**"];
-    for (const p of projects) {
-      const folderInfo = p.folder ? ` — \`${p.folder}\`` : "";
-      lines.push(`• \`${p.name}\`${folderInfo}`);
-    }
-    lines.push("\n**Usage:** `!project <name> [prompt]`");
-    return lines.join("\n");
-  }
-
-  private async handleBindCommand(
-    channelId: string,
-    query: string,
-    authorName: string,
-  ): Promise<void> {
-    try {
-      if (!query) {
-        const sessions = await this.listEnrichedSessions({ limit: 15 });
-        await this.sendChunkedMessage(channelId, this.formatSessionsList(sessions));
-        return;
-      }
-
-      const matched = await this.findSession(query);
-      if (!matched) {
-        const sessions = await this.listEnrichedSessions({ limit: 10 });
-        await this.sendChunkedMessage(
-          channelId,
-          `⚠️ No Lagrange session matched \`${query}\`.\n\n${this.formatSessionsList(sessions)}`,
-        );
-        return;
-      }
-
-      this.bindChannelToSession(channelId, matched.id, authorName);
-      if (matched.workspaceId) {
-        this.channelProjects.set(channelId, {
-          id: matched.workspaceId,
-          name: matched.workspaceName,
-          folder: matched.workspaceFolder,
-        });
-      }
-      await this.rest.sendMessage(
-        channelId,
-        `🔗 Bound this channel to **${matched.title}** (\`${matched.id}\`) in workspace \`${matched.workspaceName}\`.\n` +
-          "All prompts and outputs from this Lagrange conversation will now stream here live.",
-      );
-    } catch (err) {
-      await this.rest.sendMessage(
-        channelId,
-        `❌ Failed to bind session: \`${err instanceof Error ? err.message : String(err)}\``,
-      );
-    }
-  }
-
-  private async handleStopCommand(channelId: string): Promise<void> {
-    const binding = this.bindingStore.get(channelId);
-    if (!binding) {
-      await this.rest.sendMessage(channelId, "No active Lagrange session for this channel.");
-      return;
-    }
-    try {
-      const res = await this.daemon.fetch(`/sessions/${encodeURIComponent(binding.sessionId)}/cancel`, {
-        method: "POST",
-      });
-      if (res.ok) {
-        await this.rest.sendMessage(channelId, "🛑 Cancelled the active turn.");
-      } else {
-        await this.rest.sendMessage(
-          channelId,
-          "⚠️ Could not cancel turn (session may be idle).",
-        );
-      }
-    } catch (err) {
-      await this.rest.sendMessage(
-        channelId,
-        `❌ Failed to cancel turn: \`${err instanceof Error ? err.message : String(err)}\``,
-      );
-    }
-  }
-
-  private async handleStatusCommand(channelId: string): Promise<void> {
-    const binding = this.bindingStore.get(channelId);
-    const sessionId = binding?.sessionId ?? "(None yet — will be created on your next message)";
-    let sessionTitle = "";
-    if (binding) {
-      try {
-        const info = await this.getEnrichedSession(binding.sessionId);
-        if (info) {
-          sessionTitle = ` — **${info.title}** (${info.status})`;
-        }
-      } catch {
-        // Ignore lookup error
-      }
-    }
-    const ch = this.channelCache.get(channelId);
-    const activeModel = this.getModelForChannel(ch);
-    const surface = ch && isThreadChannelType(ch.type) ? "Thread" : "Channel / DM";
-    const proj = await this.resolveChannelProject(channelId).catch(() => null);
-    let projStr = "`General`";
-    if (proj) {
-      const folderSuffix = proj.folder ? ` — \`${proj.folder}\`` : "";
-      projStr = `\`${proj.name}\` (\`${proj.id}\`)${folderSuffix}`;
-    }
-    const syncStatus = binding ? (binding.paused ? "Paused" : "Active") : "Unbound";
-    const chatModel =
-      resolveModelId(this.config.chatModel || DEFAULT_DISCORD_CHAT_MODEL) ??
-      (this.config.chatModel || DEFAULT_DISCORD_CHAT_MODEL);
-    const threadModel =
-      resolveModelId(this.config.threadModel || DEFAULT_DISCORD_THREAD_MODEL) ??
-      (this.config.threadModel || DEFAULT_DISCORD_THREAD_MODEL);
-
-    await this.rest.sendMessage(
-      channelId,
-      [
-        `**Sync:** ${syncStatus}`,
-        `**Surface:** ${surface} (uses \`${activeModel}\`)`,
-        `**Workspace:** ${projStr}`,
-        `**Session ID:** \`${sessionId}\`${sessionTitle}`,
-        `**Chat Model:** \`${chatModel}\``,
-        `**Thread Model:** \`${threadModel}\``,
-      ].join("\n"),
-    );
-  }
-
-  private async handleProjectCommand(
-    message: DiscordMessagePayload,
-    authorName: string,
-    rawArgs: string,
-    attachments: PromptAttachment[],
-  ): Promise<void> {
-    let projects: WorkspaceProject[];
-    try {
-      projects = await this.listProjects();
-    } catch (err) {
-      await this.rest.sendMessage(
-        message.channel_id,
-        `❌ Failed to list workspaces: \`${err instanceof Error ? err.message : String(err)}\``,
-      );
-      return;
-    }
-
-    if (!rawArgs) {
-      await this.sendChunkedMessage(message.channel_id, this.formatProjectsList(projects));
-      return;
-    }
-
-    let matchedProject: WorkspaceProject | null = null;
-    let prompt = "";
-    const sorted = [...projects].sort((a, b) => b.name.length - a.name.length);
-    for (const p of sorted) {
-      const lowerArgs = rawArgs.toLowerCase();
-      const lowerName = p.name.toLowerCase();
-      if (lowerArgs === lowerName || lowerArgs.startsWith(`${lowerName} `)) {
-        matchedProject = p;
-        prompt = rawArgs.slice(p.name.length).trim();
-        break;
-      }
-    }
-
-    if (!matchedProject) {
-      const match = rawArgs.match(/^(\S+)(?:\s+([\s\S]*))?$/);
-      const query = match?.[1] ?? rawArgs;
-      prompt = (match?.[2] ?? "").trim();
-      matchedProject = matchWorkspaceByQuery(projects, query);
-    }
-
-    if (!matchedProject) {
-      const firstToken = rawArgs.split(/\s+/)[0] ?? rawArgs;
-      await this.sendChunkedMessage(
-        message.channel_id,
-        `⚠️ Workspace \`${firstToken}\` not found.\n\n${this.formatProjectsList(projects)}`,
-      );
-      return;
-    }
-
-    await this.startNewSession(message, authorName, prompt, matchedProject, attachments);
-  }
-
   private async startNewSession(
     message: DiscordMessagePayload,
     authorName: string,
     prompt: string,
-    project: WorkspaceProject | null,
     attachments: PromptAttachment[],
   ): Promise<void> {
     const channelId = message.channel_id;
     const ch = await this.fetchAndCacheChannel(channelId);
-    const activeProject = project ?? (await this.resolveChannelProject(channelId).catch(() => null));
+    const activeProject = await this.resolveChannelProject(channelId).catch(() => null);
     const threadName = makeThreadName(prompt, activeProject?.name);
     const projBanner = activeProject
       ? activeProject.folder
@@ -1126,47 +787,21 @@ export class DiscordBridge implements ChatBindingController {
         this.channelProjects.set(thread.id, activeProject);
       }
       if (prompt || attachments.length > 0) {
-        await this.runPromptInChannel(thread.id, authorName, prompt, activeProject, attachments);
+        await this.runPromptInChannel(thread.id, authorName, prompt, activeProject, attachments, {
+          createWorktree: true,
+        });
       } else {
+        const chosenModel = this.getModelForChannel(thread);
+        const sessionId = await this.createLagrangeSession(
+          describeChannelForSessionTitle(thread, authorName),
+          chosenModel,
+          activeProject?.id ?? null,
+          { createWorktree: true },
+        );
+        this.bindChannelToSession(thread.id, sessionId, authorName);
         await this.rest.sendMessage(
           thread.id,
-          `🆕 **New thread started${projBanner}!** Send a message here to start this thread's Lagrange session.`,
-        );
-      }
-      return;
-    }
-
-    if (ch && isThreadChannelType(ch.type) && ch.parentId) {
-      const threadRes = await this.rest.request<DiscordChannelPayload>(
-        "POST",
-        `/channels/${encodeURIComponent(ch.parentId)}/threads`,
-        { name: threadName, type: CHANNEL_TYPE_PUBLIC_THREAD },
-      );
-      if (threadRes.status === 403) {
-        await this.rest.sendMessage(
-          channelId,
-          "⚠️ I don't have permission to create threads in the parent channel.",
-        );
-        return;
-      }
-      if (!threadRes.ok || !threadRes.data?.id) {
-        await this.rest.sendMessage(
-          channelId,
-          `❌ Failed to create thread (${threadRes.status}): \`${threadRes.bodyText}\``,
-        );
-        return;
-      }
-      const thread = this.cacheChannelPayload(threadRes.data);
-      if (activeProject) {
-        this.channelProjects.set(thread.id, activeProject);
-      }
-      await this.rest.sendMessage(channelId, `🆕 Created new thread${projBanner}: <#${thread.id}>`);
-      if (prompt || attachments.length > 0) {
-        await this.runPromptInChannel(thread.id, authorName, prompt, activeProject, attachments);
-      } else {
-        await this.rest.sendMessage(
-          thread.id,
-          `🆕 **New thread started${projBanner}!** Send a message here to start this thread's Lagrange session.`,
+          `🆕 **New thread started${projBanner}!** Mention me here to chat in this session.`,
         );
       }
       return;
@@ -1180,7 +815,9 @@ export class DiscordBridge implements ChatBindingController {
       this.channelProjects.delete(channelId);
     }
     if (prompt || attachments.length > 0) {
-      await this.runPromptInChannel(channelId, authorName, prompt, activeProject, attachments);
+      await this.runPromptInChannel(channelId, authorName, prompt, activeProject, attachments, {
+        createWorktree: true,
+      });
     } else {
       await this.rest.sendMessage(
         channelId,
@@ -1195,6 +832,7 @@ export class DiscordBridge implements ChatBindingController {
     prompt: string,
     project: WorkspaceProject | null,
     attachments: PromptAttachment[],
+    options?: { createWorktree?: boolean },
   ): Promise<void> {
     if (project) {
       this.channelProjects.set(channelId, project);
@@ -1219,6 +857,7 @@ export class DiscordBridge implements ChatBindingController {
         describeChannelForSessionTitle(ch, authorName),
         chosenModel,
         workspaceId,
+        { createWorktree: options?.createWorktree, promptText: prompt },
       );
       this.bindChannelToSession(channelId, newId, authorName);
       return newId;

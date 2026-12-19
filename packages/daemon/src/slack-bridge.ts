@@ -9,11 +9,14 @@ import {
   createDefaultBridgeLog,
   DaemonBridgeClient,
   DEFAULT_RECONNECT_BASE_MS,
+  handleBridgeCommand,
   isSessionNotFound,
-  parseBangCommand,
+  makeThreadName,
+  matchWorkspaceByChannelName,
   SessionEventRelay,
   WS_OPEN,
   type WebSocketLike,
+  type WorkspaceProject,
 } from "./chat-bridge-core";
 import { DEFAULT_SLACK_MODEL, type SlackBridgeConfig } from "./config";
 import type { ChatBindingController } from "./server";
@@ -44,6 +47,7 @@ export interface SlackEventPayload {
   channel_type?: string;
   text?: string;
   ts?: string;
+  thread_ts?: string;
 }
 
 interface SocketModeEnvelope {
@@ -54,35 +58,29 @@ interface SocketModeEnvelope {
   };
 }
 
-export type ParsedSlackCommand =
-  | { kind: "new"; prompt: string }
-  | { kind: "stop" }
-  | { kind: "prompt"; text: string };
-
 const SLACK_API_BASE = "https://slack.com/api";
 const DEFAULT_THROTTLE_MS = 1500;
 const DEFAULT_MAX_CHUNK_LENGTH = 3500;
 const MAX_DEDUP_KEYS = 500;
 
+export function parseSlackTarget(targetId: string): { channel: string; threadTs?: string } {
+  const sep = targetId.indexOf(":");
+  if (sep === -1) {
+    return { channel: targetId };
+  }
+  return {
+    channel: targetId.slice(0, sep),
+    threadTs: targetId.slice(sep + 1) || undefined,
+  };
+}
+
 export function stripBotMention(text: string, botUserId?: string | null): string {
   const trimmed = text.trim();
   if (botUserId) {
     const escaped = botUserId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    return trimmed.replace(new RegExp(`^<@${escaped}>\\s*`, "i"), "").trim();
+    return trimmed.replace(new RegExp(`<@${escaped}>\\s*`, "gi"), "").trim();
   }
   return trimmed.replace(/^<@[A-Z0-9]+>\s*/i, "").trim();
-}
-
-export function parseSlackCommand(text: string): ParsedSlackCommand {
-  const trimmed = text.trim();
-  const parsed = parseBangCommand(trimmed);
-  if (parsed?.command === "stop" && !parsed.args) {
-    return { kind: "stop" };
-  }
-  if (parsed?.command === "new") {
-    return { kind: "new", prompt: parsed.args };
-  }
-  return { kind: "prompt", text: trimmed };
 }
 
 export function markdownToMrkdwn(markdown: string): string {
@@ -155,7 +153,7 @@ export class SlackBridge implements ChatBindingController {
   private seenEventSet = new Set<string>();
 
   private botUserId: string | null = null;
-  private workspaceId: string | null | undefined = undefined;
+  private configuredWorkspace: WorkspaceProject | null | undefined = undefined;
   private slackWs: WebSocketLike | null = null;
   private slackReconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private slackReconnectAttempt = 0;
@@ -177,8 +175,13 @@ export class SlackBridge implements ChatBindingController {
       platform: "slack",
       mapPath: path.join(options.dataDir, "slack-map.json"),
       log: this.log,
-      defaultChannelName: (channelId) =>
-        channelId.startsWith("D") ? `DM (${channelId})` : `#${channelId}`,
+      defaultChannelName: (targetId) => {
+        const { channel, threadTs } = parseSlackTarget(targetId);
+        if (threadTs) {
+          return `Thread (#${channel})`;
+        }
+        return channel.startsWith("D") ? `DM (${channel})` : `#${channel}`;
+      },
     });
     this.daemon = new DaemonBridgeClient({
       daemonUrl: options.daemonUrl,
@@ -418,13 +421,13 @@ export class SlackBridge implements ChatBindingController {
     }
   }
 
-  private async resolveWorkspaceId(): Promise<string | null> {
-    if (this.workspaceId !== undefined) {
-      return this.workspaceId;
+  private async resolveConfiguredWorkspace(): Promise<WorkspaceProject | null> {
+    if (this.configuredWorkspace !== undefined) {
+      return this.configuredWorkspace;
     }
     const wsPath = this.config.workspacePath?.trim();
     if (!wsPath) {
-      this.workspaceId = null;
+      this.configuredWorkspace = null;
       return null;
     }
     const res = await this.daemon.fetch("/workspaces", {
@@ -434,9 +437,41 @@ export class SlackBridge implements ChatBindingController {
     if (!res.ok) {
       throw new Error(`Failed to resolve workspace (${res.status}): ${res.bodyText}`);
     }
-    const id = (res.json as { workspace?: { id?: string } })?.workspace?.id ?? null;
-    this.workspaceId = id;
-    return id;
+    const ws = (res.json as { workspace?: { id?: string; name?: string; path?: string } })
+      ?.workspace;
+    if (!ws?.id) {
+      this.configuredWorkspace = null;
+      return null;
+    }
+    this.configuredWorkspace = {
+      id: ws.id,
+      name: ws.name || path.basename(wsPath) || wsPath,
+      folder: ws.path || wsPath,
+    };
+    return this.configuredWorkspace;
+  }
+
+  private async resolveWorkspaceForChannel(channel: string): Promise<WorkspaceProject | null> {
+    const boundSessionId = this.bindingStore.getChannelSessionId(channel);
+    if (boundSessionId) {
+      const boundProj = await this.daemon.getSessionWorkspace(boundSessionId).catch(() => null);
+      if (boundProj) {
+        return boundProj;
+      }
+    }
+    if (!channel.startsWith("D")) {
+      try {
+        const channelTitle = await this.resolveChannelTitle(channel);
+        const channelName = channelTitle.replace(/^#/, "");
+        const matched = matchWorkspaceByChannelName(await this.daemon.listProjects(), channelName);
+        if (matched) {
+          return matched;
+        }
+      } catch {
+        // Fall back to configured workspacePath if project listing fails
+      }
+    }
+    return this.resolveConfiguredWorkspace();
   }
 
   private async resolveChannelTitle(channel: string, userId?: string): Promise<string> {
@@ -491,30 +526,11 @@ export class SlackBridge implements ChatBindingController {
     return title;
   }
 
-  private async createLagrangeSession(channel: string, userId?: string): Promise<string> {
-    const workspaceId = await this.resolveWorkspaceId();
-    const title = await this.resolveChannelTitle(channel, userId);
-    const model = this.config.model?.trim() || DEFAULT_SLACK_MODEL;
-    const res = await this.daemon.fetch("/sessions", {
-      method: "POST",
-      body: JSON.stringify({
-        workspaceId,
-        title,
-        lockTitle: true,
-        initialConfig: { model },
-      }),
-    });
-    if (!res.ok) {
-      throw new Error(`Failed to create session (${res.status}): ${res.bodyText}`);
-    }
-    const sessionId = (res.json as { session?: { id?: string } })?.session?.id;
-    if (!sessionId) {
-      throw new Error("Create session response missing session.id");
-    }
-    const prev = this.bindingStore.get(channel);
-    this.bindingStore.set(channel, {
+  private bindTargetToSession(targetId: string, sessionId: string, channelName: string): void {
+    const prev = this.bindingStore.get(targetId);
+    this.bindingStore.set(targetId, {
       sessionId,
-      channelName: title,
+      channelName,
       paused: false,
     });
     this.bindingStore.save();
@@ -523,16 +539,54 @@ export class SlackBridge implements ChatBindingController {
       this.daemon.unsubscribeSession(prev.sessionId);
     }
     this.bindingStore.emitChanged();
+  }
+
+  private unbindTarget(targetId: string): string | undefined {
+    const prev = this.bindingStore.get(targetId);
+    if (!prev) {
+      return undefined;
+    }
+    this.bindingStore.delete(targetId);
+    this.bindingStore.save();
+    this.relay.cancelChannel(targetId);
+    if (!this.bindingStore.hasSession(prev.sessionId)) {
+      this.daemon.unsubscribeSession(prev.sessionId);
+    }
+    this.bindingStore.emitChanged();
+    return prev.sessionId;
+  }
+
+  private async createLagrangeSession(
+    targetId: string,
+    userId?: string,
+    options?: { explicitTitle?: string; createWorktree?: boolean; promptText?: string },
+  ): Promise<string> {
+    const { channel, threadTs } = parseSlackTarget(targetId);
+    const workspace = await this.resolveWorkspaceForChannel(channel);
+    const channelTitle = await this.resolveChannelTitle(channel, userId);
+    const title = options?.explicitTitle ?? (threadTs ? `${channelTitle} (thread)` : channelTitle);
+    const bindingName = threadTs
+      ? `Thread: ${options?.explicitTitle ?? channelTitle}`
+      : channelTitle;
+    const model = this.config.model?.trim() || DEFAULT_SLACK_MODEL;
+    const sessionId = await this.daemon.createSession({
+      workspaceId: workspace?.id ?? null,
+      title,
+      model,
+      createWorktree: options?.createWorktree,
+      promptText: options?.promptText,
+    });
+    this.bindTargetToSession(targetId, sessionId, bindingName);
     return sessionId;
   }
 
-  private async getOrCreateSession(channel: string, userId?: string): Promise<string> {
-    const existing = this.bindingStore.getChannelSessionId(channel);
+  private async getOrCreateSession(targetId: string, userId?: string): Promise<string> {
+    const existing = this.bindingStore.getChannelSessionId(targetId);
     if (existing) {
       this.daemon.subscribeSession(existing);
       return existing;
     }
-    return this.createLagrangeSession(channel, userId);
+    return this.createLagrangeSession(targetId, userId);
   }
 
   private async addEyesReaction(channel: string, ts?: string): Promise<void> {
@@ -550,26 +604,32 @@ export class SlackBridge implements ChatBindingController {
     }
   }
 
-  private async postSlackMessage(channel: string, text: string): Promise<string | null> {
+  private async postSlackMessage(targetId: string, text: string): Promise<string | null> {
+    const { channel, threadTs } = parseSlackTarget(targetId);
     const res = await this.slackApi<{ ts?: string }>("chat.postMessage", {
       channel,
       text,
+      ...(threadTs ? { thread_ts: threadTs } : {}),
     });
     if (!res.ok) {
-      this.log("WARN", `Slack chat.postMessage failed (${channel}): ${res.error ?? "unknown"}`);
+      this.log("WARN", `Slack chat.postMessage failed (${targetId}): ${res.error ?? "unknown"}`);
       return null;
     }
     return res.ts ?? null;
   }
 
-  private async updateSlackMessage(channel: string, ts: string, text: string): Promise<boolean> {
+  private async updateSlackMessage(targetId: string, ts: string, text: string): Promise<boolean> {
+    const { channel } = parseSlackTarget(targetId);
     const res = await this.slackApi("chat.update", {
       channel,
       ts,
       text,
     });
     if (!res.ok) {
-      this.log("WARN", `Slack chat.update failed (${channel}/${ts}): ${res.error ?? "unknown"}`);
+      this.log(
+        "WARN",
+        `Slack chat.update failed (${targetId}/${ts}): ${res.error ?? "unknown"}`,
+      );
       return false;
     }
     return true;
@@ -598,7 +658,7 @@ export class SlackBridge implements ChatBindingController {
         return;
       }
     } else {
-      // In channels, only respond when explicitly tagged via app_mention.
+      // In channels and threads, only respond when explicitly tagged via app_mention.
       if (event.type !== "app_mention") {
         return;
       }
@@ -619,70 +679,111 @@ export class SlackBridge implements ChatBindingController {
       return;
     }
 
+    const threadTs =
+      !isDm && event.thread_ts && event.thread_ts !== event.ts ? event.thread_ts : undefined;
+    const targetId = threadTs ? `${channel}:${threadTs}` : channel;
+    const isThread = Boolean(threadTs);
+
     void this.addEyesReaction(channel, event.ts);
 
-    const cmd = parseSlackCommand(cleaned);
     try {
-      if (cmd.kind === "stop") {
-        await this.handleStopCommand(channel);
+      const handled = await handleBridgeCommand(cleaned, {
+        platformLabel: "Slack",
+        targetId,
+        isThread,
+        daemon: this.daemon,
+        bindingStore: this.bindingStore,
+        relay: this.relay,
+        onBind: (tid, matched) => {
+          const existingName = this.bindingStore.get(tid)?.channelName;
+          const fallbackName = isThread
+            ? `Thread: ${matched.title}`
+            : this.channelTitleCache.get(channel) || (isDm ? `DM (${event.user})` : `#${channel}`);
+          this.bindTargetToSession(tid, matched.id, existingName || fallbackName);
+        },
+        onUnbind: (tid) => this.unbindTarget(tid),
+        onNew: (prompt) => this.handleNewCommand(channel, isDm, event.ts, prompt, event.user),
+        getStatusInfo: async (tid) => {
+          const { channel: ch, threadTs: tts } = parseSlackTarget(tid);
+          const workspace = await this.resolveWorkspaceForChannel(ch).catch(() => null);
+          const model = this.config.model?.trim() || DEFAULT_SLACK_MODEL;
+          return {
+            surface: tts ? "Thread" : ch.startsWith("D") ? "DM" : "Channel",
+            activeModel: model,
+            workspace,
+          };
+        },
+      });
+      if (handled) {
         return;
       }
-      if (cmd.kind === "new") {
-        await this.handleNewCommand(channel, cmd.prompt, event.user);
+      if (this.bindingStore.get(targetId)?.paused) {
         return;
       }
-      if (this.bindingStore.get(channel)?.paused) {
-        return;
-      }
-      await this.dispatchPrompt(channel, cmd.text, event.user);
+      await this.dispatchPrompt(targetId, cleaned, event.user);
     } catch (err) {
-      this.log("ERROR", `Failed handling Slack event in ${channel}: ${String(err)}`);
+      this.log("ERROR", `Failed handling Slack event in ${targetId}: ${String(err)}`);
       await this.postSlackMessage(
-        channel,
+        targetId,
         `Error: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
   }
 
-  private async handleStopCommand(channel: string): Promise<void> {
-    const sessionId = this.bindingStore.getChannelSessionId(channel);
-    if (!sessionId) {
-      await this.postSlackMessage(channel, "No active Lagrange session for this channel.");
+  private async handleNewCommand(
+    channel: string,
+    isDm: boolean,
+    eventTs: string | undefined,
+    prompt: string,
+    userId?: string,
+  ): Promise<void> {
+    if (!isDm && eventTs) {
+      const workspace = await this.resolveWorkspaceForChannel(channel).catch(() => null);
+      const threadName = makeThreadName(prompt, workspace?.name);
+      const threadTargetId = `${channel}:${eventTs}`;
+      const sessionId = await this.createLagrangeSession(threadTargetId, userId, {
+        explicitTitle: threadName,
+        createWorktree: true,
+        promptText: prompt,
+      });
+      if (!prompt) {
+        const projBanner = workspace ? ` in workspace \`${workspace.name}\`` : "";
+        await this.relay.sendChunked(
+          threadTargetId,
+          `🆕 **New thread started${projBanner}!** Mention me here to chat in this session.`,
+        );
+        return;
+      }
+      await this.sendPromptToSession(threadTargetId, sessionId, prompt, false, userId);
       return;
     }
-    const res = await this.daemon.fetch(`/sessions/${encodeURIComponent(sessionId)}/cancel`, {
-      method: "POST",
-    });
-    if (!res.ok) {
-      await this.postSlackMessage(channel, `Failed to cancel turn (${res.status}).`);
-      return;
-    }
-    await this.postSlackMessage(channel, "Cancelled the active turn.");
-  }
 
-  private async handleNewCommand(channel: string, prompt: string, userId?: string): Promise<void> {
-    const sessionId = await this.createLagrangeSession(channel, userId);
+    // DM (or fallback when event.ts is missing): start a fresh session on this channel
+    const sessionId = await this.createLagrangeSession(channel, userId, {
+      createWorktree: true,
+      promptText: prompt,
+    });
     if (!prompt) {
-      await this.postSlackMessage(channel, "Started a new Lagrange session.");
+      await this.postSlackMessage(channel, "🆕 Started a fresh Lagrange session.");
       return;
     }
     await this.sendPromptToSession(channel, sessionId, prompt, false, userId);
   }
 
-  private async dispatchPrompt(channel: string, text: string, userId?: string): Promise<void> {
-    const sessionId = await this.getOrCreateSession(channel, userId);
-    await this.sendPromptToSession(channel, sessionId, text, true, userId);
+  private async dispatchPrompt(targetId: string, text: string, userId?: string): Promise<void> {
+    const sessionId = await this.getOrCreateSession(targetId, userId);
+    await this.sendPromptToSession(targetId, sessionId, text, true, userId);
   }
 
   private async sendPromptToSession(
-    channel: string,
+    targetId: string,
     sessionId: string,
     text: string,
     allowRecreateOnNotFound: boolean,
     userId?: string,
   ): Promise<void> {
     this.daemon.subscribeSession(sessionId);
-    const turn = this.relay.registerTurn(channel, sessionId);
+    const turn = this.relay.registerTurn(targetId, sessionId);
     this.relay.markOriginatedPrompt(sessionId);
 
     const res = await this.daemon.fetch(`/sessions/${encodeURIComponent(sessionId)}/prompt`, {
@@ -695,12 +796,12 @@ export class SlackBridge implements ChatBindingController {
     }
 
     this.relay.unmarkOriginatedPrompt(sessionId);
-    this.relay.removeTurn(channel, turn);
+    this.relay.removeTurn(targetId, turn);
 
     if (allowRecreateOnNotFound && isSessionNotFound(res.status, res.bodyText)) {
-      this.log("INFO", `Session ${sessionId} not found for ${channel}; creating a new session`);
-      const freshSessionId = await this.createLagrangeSession(channel, userId);
-      await this.sendPromptToSession(channel, freshSessionId, text, false, userId);
+      this.log("INFO", `Session ${sessionId} not found for ${targetId}; creating a new session`);
+      const freshSessionId = await this.createLagrangeSession(targetId, userId);
+      await this.sendPromptToSession(targetId, freshSessionId, text, false, userId);
       return;
     }
 

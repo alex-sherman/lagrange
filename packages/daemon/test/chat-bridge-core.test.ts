@@ -12,8 +12,8 @@ import {
   enqueueStreamingPreviewFlush,
   formatAgentQuestions,
   isSessionNotFound,
+  makeThreadName,
   matchWorkspaceByChannelName,
-  matchWorkspaceByQuery,
   parseBangCommand,
   scheduleTurnFlush,
   slugifyWorkspaceName,
@@ -68,7 +68,7 @@ describe("chat-bridge-core pure helpers", () => {
     expect(out).toBe("**Pick a target?**\n1. Alpha\n2. Beta\n\n**Continue?**");
   });
 
-  test("workspace matching handles channel names, prefixes, slugs, and queries", () => {
+  test("workspace matching handles channel names, prefixes, and slugs", () => {
     const projects: WorkspaceProject[] = [
       { id: "ws-gen", name: "General", folder: "C:\\Users\\Vector" },
       { id: "ws-lag", name: "Lagrange", folder: "C:\\Code\\lagrange" },
@@ -79,10 +79,7 @@ describe("chat-bridge-core pure helpers", () => {
     expect(matchWorkspaceByChannelName(projects, "general")).toBeNull();
     expect(matchWorkspaceByChannelName(projects, "proj-lagrange")?.id).toBe("ws-lag");
     expect(matchWorkspaceByChannelName(projects, "project-exurban-dev")?.id).toBe("ws-game");
-    expect(matchWorkspaceByQuery(projects, "ws-lag")?.id).toBe("ws-lag");
-    expect(matchWorkspaceByQuery(projects, "exurban-dev")?.id).toBe("ws-game");
-    expect(matchWorkspaceByQuery(projects, "lag")?.id).toBe("ws-lag");
-    expect(matchWorkspaceByQuery(projects, "nonexistent")).toBeNull();
+    expect(makeThreadName("Fix   the   bug", "Lagrange")).toBe("[Lagrange] Fix the bug");
   });
 
   test("isSessionNotFound detects 404 and 500 session-not-found errors", () => {

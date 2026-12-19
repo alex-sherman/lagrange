@@ -5,7 +5,7 @@ import { DEFAULT_SLACK_MODEL, loadConfig } from "../src/config";
 import {
   chunkSlackText,
   markdownToMrkdwn,
-  parseSlackCommand,
+  parseSlackTarget,
   SlackBridge,
   stripBotMention,
   type WebSocketLike,
@@ -124,12 +124,49 @@ function createHarness(options?: {
     }
 
     // Lagrange daemon REST mocks
+    if (url === "http://127.0.0.1:4555/workspaces" && method === "GET") {
+      return jsonRes({
+        workspaces: [
+          { id: "ws-gen", name: "General", path: "C:\\Users\\Vector" },
+          { id: "ws-lag", name: "Lagrange", path: "C:\\Code\\lagrange" },
+        ],
+      });
+    }
     if (url === "http://127.0.0.1:4555/workspaces" && method === "POST") {
       return jsonRes({ workspace: { id: "ws-1", path: body?.path } }, 201);
+    }
+    if (url === "http://127.0.0.1:4555/sessions" && method === "GET") {
+      return jsonRes({
+        sessions: [
+          {
+            id: "sess-existing-1",
+            title: "Existing Chat",
+            status: "idle",
+            workspaceId: "ws-lag",
+            updatedAt: 1000,
+          },
+        ],
+      });
     }
     if (url === "http://127.0.0.1:4555/sessions" && method === "POST") {
       sessionCounter += 1;
       return jsonRes({ session: { id: `sess-${sessionCounter}` } }, 201);
+    }
+    const getSessMatch = url.match(/^http:\/\/127\.0\.0\.1:4555\/sessions\/([^/]+)$/);
+    if (getSessMatch && method === "GET") {
+      const sid = decodeURIComponent(getSessMatch[1]!);
+      if (sid === "sess-existing-1") {
+        return jsonRes({
+          session: {
+            id: "sess-existing-1",
+            title: "Existing Chat",
+            status: "idle",
+            workspaceId: "ws-lag",
+            updatedAt: 1000,
+          },
+        });
+      }
+      return jsonRes({ error: "Not found" }, 404);
     }
     const promptMatch = url.match(/^http:\/\/127\.0\.0\.1:4555\/sessions\/([^/]+)\/prompt$/);
     if (promptMatch && method === "POST") {
@@ -239,20 +276,12 @@ describe("chunkSlackText", () => {
   });
 });
 
-describe("stripBotMention and parseSlackCommand", () => {
-  test("strips leading bot mention and parses !new and !stop commands", () => {
+describe("stripBotMention and parseSlackTarget", () => {
+  test("strips bot mention and parses channel vs thread targets", () => {
     expect(stripBotMention("<@UBOT999> hello world", "UBOT999")).toBe("hello world");
     expect(stripBotMention("  <@UBOT999>   !new fix tests  ", "UBOT999")).toBe("!new fix tests");
-    expect(parseSlackCommand("!stop")).toEqual({ kind: "stop" });
-    expect(parseSlackCommand("!new")).toEqual({ kind: "new", prompt: "" });
-    expect(parseSlackCommand("!new summarize repo")).toEqual({
-      kind: "new",
-      prompt: "summarize repo",
-    });
-    expect(parseSlackCommand("regular prompt")).toEqual({
-      kind: "prompt",
-      text: "regular prompt",
-    });
+    expect(parseSlackTarget("C100")).toEqual({ channel: "C100" });
+    expect(parseSlackTarget("C100:1700.1")).toEqual({ channel: "C100", threadTs: "1700.1" });
   });
 });
 
@@ -363,7 +392,7 @@ describe("SlackBridge allowlist, routing, deduplication, and commands", () => {
     expect(promptCalls[1]!.body).toEqual({ text: "dm hello" });
 
     // Workspace resolved once via POST /workspaces
-    const wsCalls = h.calls.filter((c) => c.url.endsWith("/workspaces"));
+    const wsCalls = h.calls.filter((c) => c.url.endsWith("/workspaces") && c.method === "POST");
     expect(wsCalls.length).toBe(1);
     expect(wsCalls[0]!.body).toEqual({ path: "C:\\Code\\project" });
 
@@ -428,7 +457,7 @@ describe("SlackBridge allowlist, routing, deduplication, and commands", () => {
     });
     expect(h.calls.some((c) => c.url === "http://127.0.0.1:4555/sessions/sess-1/cancel")).toBe(true);
 
-    // !new without prompt starts sess-2 and posts confirmation
+    // !new without prompt in channel starts thread C300:3.3 with sess-2 and posts in thread
     await bridge.handleSlackEvent({
       type: "app_mention",
       channel: "C300",
@@ -436,9 +465,28 @@ describe("SlackBridge allowlist, routing, deduplication, and commands", () => {
       text: "<@UBOT999> !new",
       ts: "3.3",
     });
-    expect(bridge.getChannelSessionId("C300")).toBe("sess-2");
+    expect(bridge.getChannelSessionId("C300:3.3")).toBe("sess-2");
+    const newThreadPost = h.calls
+      .filter((c) => c.url === "https://slack.com/api/chat.postMessage")
+      .at(-1);
+    expect(newThreadPost?.body?.thread_ts).toBe("3.3");
 
-    // !new with prompt starts sess-3 and immediately sends prompt
+    // !new with prompt in channel starts thread C300:3.4 with sess-3 in a worktree (when workspace is set)
+    const hWt = createHarness({ workspacePath: "C:\\Code\\lagrange" });
+    await hWt.bridge.handleSlackEvent({
+      type: "app_mention",
+      channel: "C100",
+      user: "UALLOWED1",
+      text: "<@UBOT999> !new fresh start",
+      ts: "3.40",
+    });
+    const wtCreate = hWt.calls
+      .filter((c) => c.url === "http://127.0.0.1:4555/sessions" && c.method === "POST")
+      .at(-1);
+    expect(wtCreate?.body?.createWorktree).toBe(true);
+    expect(wtCreate?.body?.promptText).toBe("fresh start");
+    hWt.bridge.stop();
+
     await bridge.handleSlackEvent({
       type: "app_mention",
       channel: "C300",
@@ -446,10 +494,84 @@ describe("SlackBridge allowlist, routing, deduplication, and commands", () => {
       text: "<@UBOT999> !new fresh start",
       ts: "3.4",
     });
-    expect(bridge.getChannelSessionId("C300")).toBe("sess-3");
+    expect(bridge.getChannelSessionId("C300:3.4")).toBe("sess-3");
     const lastPrompt = h.calls.filter((c) => c.url.includes("/prompt")).at(-1);
     expect(lastPrompt?.url).toBe("http://127.0.0.1:4555/sessions/sess-3/prompt");
     expect(lastPrompt?.body).toEqual({ text: "fresh start" });
+
+    // !new inside a Slack thread is rejected (does not create sess-4)
+    await bridge.handleSlackEvent({
+      type: "app_mention",
+      channel: "C300",
+      user: "UALLOWED1",
+      text: "<@UBOT999> !new nested",
+      ts: "3.5",
+      thread_ts: "3.4",
+    });
+    expect(bridge.getChannelSessionId("C300:3.5")).toBeUndefined();
+    const rejectPost = h.calls
+      .filter((c) => c.url === "https://slack.com/api/chat.postMessage")
+      .at(-1);
+    expect(rejectPost?.body?.thread_ts).toBe("3.4");
+    expect(String(rejectPost?.body?.text)).toContain("not inside a thread");
+
+    // !bind, !status, !help, !unbind work in Slack DM
+    await bridge.handleSlackEvent({
+      type: "message",
+      channel: "D400",
+      channel_type: "im",
+      user: "UALLOWED1",
+      text: "!bind sess-existing",
+      ts: "3.6",
+    });
+    expect(bridge.getChannelSessionId("D400")).toBe("sess-existing-1");
+
+    await bridge.handleSlackEvent({
+      type: "message",
+      channel: "D400",
+      channel_type: "im",
+      user: "UALLOWED1",
+      text: "!status",
+      ts: "3.7",
+    });
+    const statusPost = h.calls
+      .filter((c) => c.url === "https://slack.com/api/chat.postMessage")
+      .at(-1);
+    expect(String(statusPost?.body?.text)).toContain("sess-existing-1");
+
+    await bridge.handleSlackEvent({
+      type: "message",
+      channel: "D400",
+      channel_type: "im",
+      user: "UALLOWED1",
+      text: "!unbind",
+      ts: "3.8",
+    });
+    expect(bridge.getChannelSessionId("D400")).toBeUndefined();
+
+    // !new in a channel bound to an existing session inherits that session's workspace
+    await bridge.handleSlackEvent({
+      type: "app_mention",
+      channel: "C100",
+      user: "UALLOWED1",
+      text: "<@UBOT999> !bind sess-existing",
+      ts: "3.9",
+    });
+    expect(bridge.getChannelSessionId("C100")).toBe("sess-existing-1");
+
+    await bridge.handleSlackEvent({
+      type: "app_mention",
+      channel: "C100",
+      user: "UALLOWED1",
+      text: "<@UBOT999> !new Inherit workspace task",
+      ts: "3.10",
+    });
+    const inheritedCreate = h.calls
+      .filter((c) => c.url === "http://127.0.0.1:4555/sessions" && c.method === "POST")
+      .at(-1);
+    expect(inheritedCreate?.body?.workspaceId).toBe("ws-lag");
+    expect(inheritedCreate?.body?.createWorktree).toBe(true);
+    expect(inheritedCreate?.body?.promptText).toBe("Inherit workspace task");
 
     bridge.stop();
   });

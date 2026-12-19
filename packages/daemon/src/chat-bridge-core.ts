@@ -38,6 +38,16 @@ export interface WorkspaceProject {
   folder: string;
 }
 
+export interface EnrichedSession {
+  id: string;
+  title: string;
+  status: string;
+  workspaceId: string;
+  workspaceName: string;
+  workspaceFolder: string;
+  updatedAt: number;
+}
+
 export interface PersistedChatBinding {
   sessionId: string;
   channelName: string;
@@ -219,40 +229,32 @@ export function matchWorkspaceByChannelName(
   return null;
 }
 
-export function matchWorkspaceByQuery(
-  projects: WorkspaceProject[],
-  query: string,
-): WorkspaceProject | null {
-  const q = query.trim().toLowerCase();
-  if (!q) {
-    return null;
+export function makeThreadName(prompt: string, projectName?: string | null): string {
+  const cleaned = prompt.split(/\s+/).filter(Boolean).join(" ").trim();
+  const prefix = projectName ? `[${projectName}] ` : "";
+  if (cleaned) {
+    const full = `${prefix}${cleaned}`;
+    return full.length > 95 ? `${full.slice(0, 95)}...` : full;
   }
-
-  for (const p of projects) {
-    if (p.name.toLowerCase() === q || p.id.toLowerCase() === q) {
-      return p;
-    }
-  }
-  for (const p of projects) {
-    if (p.folder && path.basename(p.folder).toLowerCase() === q) {
-      return p;
-    }
-  }
-  const slug = slugifyWorkspaceName(q);
-  for (const p of projects) {
-    const nameSlug = slugifyWorkspaceName(p.name);
-    const folderSlug = p.folder ? slugifyWorkspaceName(path.basename(p.folder)) : "";
-    if (slug && (nameSlug === slug || (folderSlug && folderSlug === slug))) {
-      return p;
-    }
-  }
-  for (const p of projects) {
-    const folderName = p.folder ? path.basename(p.folder).toLowerCase() : "";
-    if (p.name.toLowerCase().includes(q) || (folderName && folderName.includes(q))) {
-      return p;
-    }
-  }
-  return null;
+  const base = projectName || "Lagrange";
+  const now = new Date();
+  const months = [
+    "Jan",
+    "Feb",
+    "Mar",
+    "Apr",
+    "May",
+    "Jun",
+    "Jul",
+    "Aug",
+    "Sep",
+    "Oct",
+    "Nov",
+    "Dec",
+  ];
+  const hh = String(now.getHours()).padStart(2, "0");
+  const mm = String(now.getMinutes()).padStart(2, "0");
+  return `${base} — ${months[now.getMonth()]} ${String(now.getDate()).padStart(2, "0")} ${hh}:${mm}`;
 }
 
 // ------------------------------------------------------------------
@@ -759,6 +761,183 @@ export class DaemonBridgeClient {
     return { status: res.status, ok: res.ok, bodyText, json: parsed };
   }
 
+  async createSession(options: {
+    workspaceId: string | null;
+    title: string;
+    model?: string | null;
+    createWorktree?: boolean;
+    promptText?: string;
+  }): Promise<string> {
+    const basePayload: Record<string, unknown> = {
+      workspaceId: options.workspaceId,
+      title: options.title,
+      lockTitle: true,
+    };
+    if (options.model) {
+      basePayload.initialConfig = { model: options.model };
+    }
+
+    const wantWorktree = Boolean(options.createWorktree && options.workspaceId);
+    const payload = wantWorktree
+      ? {
+          ...basePayload,
+          createWorktree: true,
+          ...(options.promptText?.trim() ? { promptText: options.promptText.trim() } : {}),
+        }
+      : basePayload;
+
+    let res = await this.fetch("/sessions", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+
+    if (!res.ok && wantWorktree && /not a git or jj repository/i.test(res.bodyText)) {
+      this.log(
+        "INFO",
+        `Workspace ${options.workspaceId} is not a git/jj repo; creating session without worktree`,
+      );
+      res = await this.fetch("/sessions", {
+        method: "POST",
+        body: JSON.stringify(basePayload),
+      });
+    }
+
+    if (!res.ok) {
+      throw new Error(`Failed to create Lagrange session (${res.status}): ${res.bodyText}`);
+    }
+    const sessionId = (res.json as { session?: { id?: string } })?.session?.id;
+    if (!sessionId) {
+      throw new Error(`Lagrange create session response missing session.id: ${res.bodyText}`);
+    }
+    return sessionId;
+  }
+
+  async listProjects(): Promise<WorkspaceProject[]> {
+    const res = await this.fetch("/workspaces");
+    if (!res.ok || !res.json || typeof res.json !== "object") {
+      throw new Error(`Failed to list Lagrange workspaces (${res.status}): ${res.bodyText}`);
+    }
+    const rawList = (res.json as { workspaces?: unknown[] }).workspaces ?? [];
+    const projects: WorkspaceProject[] = [];
+    for (const item of rawList) {
+      if (!item || typeof item !== "object") {
+        continue;
+      }
+      const ws = item as Record<string, unknown>;
+      const id = typeof ws.id === "string" ? ws.id : "";
+      const name = typeof ws.name === "string" ? ws.name : "";
+      if (!id || !name) {
+        continue;
+      }
+      projects.push({
+        id,
+        name,
+        folder: typeof ws.path === "string" ? ws.path : "",
+      });
+    }
+    return projects;
+  }
+
+  async listEnrichedSessions(
+    options: { includeArchived?: boolean; limit?: number } = {},
+  ): Promise<EnrichedSession[]> {
+    const includeArchived = options.includeArchived ?? false;
+    const limit = options.limit ?? 15;
+    const [sessRes, projects] = await Promise.all([this.fetch("/sessions"), this.listProjects()]);
+    if (!sessRes.ok || !sessRes.json || typeof sessRes.json !== "object") {
+      throw new Error(`Failed to list Lagrange sessions (${sessRes.status}): ${sessRes.bodyText}`);
+    }
+    const wsById = new Map(projects.map((p) => [p.id, p]));
+    const rawSessions = (sessRes.json as { sessions?: unknown[] }).sessions ?? [];
+    const result: EnrichedSession[] = [];
+    for (const item of rawSessions) {
+      if (!item || typeof item !== "object") {
+        continue;
+      }
+      const s = item as Record<string, unknown>;
+      if (!includeArchived && s.archived) {
+        continue;
+      }
+      const wsId = typeof s.workspaceId === "string" ? s.workspaceId : "";
+      const ws = wsById.get(wsId);
+      result.push({
+        id: typeof s.id === "string" ? s.id : "",
+        title: typeof s.title === "string" && s.title ? s.title : "Untitled",
+        status: typeof s.status === "string" ? s.status : "idle",
+        workspaceId: wsId,
+        workspaceName: ws?.name ?? "General",
+        workspaceFolder: ws?.folder ?? "",
+        updatedAt: typeof s.updatedAt === "number" ? s.updatedAt : 0,
+      });
+    }
+    result.sort((a, b) => b.updatedAt - a.updatedAt);
+    return limit > 0 ? result.slice(0, limit) : result;
+  }
+
+  async getEnrichedSession(sessionId: string): Promise<EnrichedSession | null> {
+    const res = await this.fetch(`/sessions/${encodeURIComponent(sessionId)}`);
+    if (res.status === 404 || !res.ok || !res.json || typeof res.json !== "object") {
+      return null;
+    }
+    const s = (res.json as { session?: Record<string, unknown> }).session;
+    if (!s || typeof s.id !== "string") {
+      return null;
+    }
+    const projects = await this.listProjects();
+    const wsId = typeof s.workspaceId === "string" ? s.workspaceId : "";
+    const ws = projects.find((p) => p.id === wsId);
+    return {
+      id: s.id,
+      title: typeof s.title === "string" && s.title ? s.title : "Untitled",
+      status: typeof s.status === "string" ? s.status : "idle",
+      workspaceId: wsId,
+      workspaceName: ws?.name ?? "General",
+      workspaceFolder: ws?.folder ?? "",
+      updatedAt: typeof s.updatedAt === "number" ? s.updatedAt : 0,
+    };
+  }
+
+  async getSessionWorkspace(sessionId: string): Promise<WorkspaceProject | null> {
+    const info = await this.getEnrichedSession(sessionId);
+    if (!info || !info.workspaceId || info.workspaceName.toLowerCase() === "general") {
+      return null;
+    }
+    return {
+      id: info.workspaceId,
+      name: info.workspaceName,
+      folder: info.workspaceFolder,
+    };
+  }
+
+  async findSession(query: string): Promise<EnrichedSession | null> {
+    const trimmed = query.trim();
+    const q = trimmed.toLowerCase();
+    if (!q) {
+      return null;
+    }
+    const exact = await this.getEnrichedSession(trimmed);
+    if (exact) {
+      return exact;
+    }
+    const sessions = await this.listEnrichedSessions({ includeArchived: true, limit: 0 });
+    for (const s of sessions) {
+      if (s.id.toLowerCase().startsWith(q)) {
+        return s;
+      }
+    }
+    for (const s of sessions) {
+      if (s.title.toLowerCase() === q) {
+        return s;
+      }
+    }
+    for (const s of sessions) {
+      if (s.title.toLowerCase().includes(q)) {
+        return s;
+      }
+    }
+    return null;
+  }
+
   private connectWs(): void {
     if (this.stopped) {
       return;
@@ -1113,5 +1292,192 @@ export class SessionEventRelay {
         );
       }),
     );
+  }
+}
+
+// ------------------------------------------------------------------
+// Shared !command dispatch (!help, !bind, !unbind, !status, !stop, !new)
+// ------------------------------------------------------------------
+
+export interface BridgeCommandStatusInfo {
+  surface: string;
+  activeModel: string;
+  workspace: WorkspaceProject | null;
+  extraLines?: string[];
+}
+
+export interface BridgeCommandContext {
+  platformLabel: string;
+  targetId: string;
+  isThread: boolean;
+  daemon: DaemonBridgeClient;
+  bindingStore: ChatBindingStore;
+  relay: SessionEventRelay;
+  onBind: (targetId: string, session: EnrichedSession) => void;
+  onUnbind: (targetId: string) => string | undefined;
+  onNew: (prompt: string) => Promise<void>;
+  getStatusInfo: (targetId: string) => Promise<BridgeCommandStatusInfo>;
+}
+
+function formatSessionsList(sessions: EnrichedSession[]): string {
+  if (sessions.length === 0) {
+    return "No Lagrange sessions found.";
+  }
+  const lines = ["🔗 **Recent Lagrange Sessions**"];
+  for (const s of sessions) {
+    const badge = s.status !== "idle" ? ` _(${s.status})_` : "";
+    lines.push(`• \`${s.id.slice(0, 8)}\` — **${s.workspaceName}** · ${s.title}${badge}`);
+  }
+  lines.push("\n**Usage:** `!bind <session_id or title>`");
+  return lines.join("\n");
+}
+
+export async function handleBridgeCommand(
+  text: string,
+  ctx: BridgeCommandContext,
+): Promise<boolean> {
+  const parsed = parseBangCommand(text);
+  if (!parsed) {
+    return false;
+  }
+
+  switch (parsed.command) {
+    case "help": {
+      const helpText = [
+        `**Lagrange ${ctx.platformLabel} Bridge Commands**`,
+        "• Mention the bot in any channel or thread (or message directly in a DM) to chat with Lagrange. All prompts and outputs sync two-way with Lagrange desktop/mobile.",
+        "• `!new [prompt]` — Start a new thread (or reset DM) with a fresh Lagrange session. Only works in channels and DMs.",
+        "• `!bind [session_id or title]` — List recent Lagrange sessions, or bind this channel/thread/DM to an existing conversation.",
+        "• `!unbind` — Detach this channel/thread/DM from its bound Lagrange conversation.",
+        "• `!stop` — Cancel the active turn in this channel/thread/DM.",
+        "• `!status` — Show the bound Lagrange `session_id` and active workspace.",
+      ].join("\n");
+      await ctx.relay.sendChunked(ctx.targetId, helpText);
+      return true;
+    }
+
+    case "bind": {
+      try {
+        if (!parsed.args) {
+          const sessions = await ctx.daemon.listEnrichedSessions({ limit: 15 });
+          await ctx.relay.sendChunked(ctx.targetId, formatSessionsList(sessions));
+          return true;
+        }
+        const matched = await ctx.daemon.findSession(parsed.args);
+        if (!matched) {
+          const sessions = await ctx.daemon.listEnrichedSessions({ limit: 10 });
+          await ctx.relay.sendChunked(
+            ctx.targetId,
+            `⚠️ No Lagrange session matched \`${parsed.args}\`.\n\n${formatSessionsList(sessions)}`,
+          );
+          return true;
+        }
+        ctx.onBind(ctx.targetId, matched);
+        await ctx.relay.sendChunked(
+          ctx.targetId,
+          `🔗 Bound this channel to **${matched.title}** (\`${matched.id}\`) in workspace \`${matched.workspaceName}\`.\n` +
+            "All prompts and outputs from this Lagrange conversation will now stream here live.",
+        );
+      } catch (err) {
+        await ctx.relay.sendChunked(
+          ctx.targetId,
+          `❌ Failed to bind session: \`${err instanceof Error ? err.message : String(err)}\``,
+        );
+      }
+      return true;
+    }
+
+    case "unbind": {
+      const previous = ctx.onUnbind(ctx.targetId);
+      if (previous) {
+        await ctx.relay.sendChunked(
+          ctx.targetId,
+          `🔓 Unbound this channel from Lagrange session \`${previous}\`.`,
+        );
+      } else {
+        await ctx.relay.sendChunked(
+          ctx.targetId,
+          "This channel is not currently bound to a Lagrange session.",
+        );
+      }
+      return true;
+    }
+
+    case "stop": {
+      const binding = ctx.bindingStore.get(ctx.targetId);
+      if (!binding) {
+        await ctx.relay.sendChunked(ctx.targetId, "No active Lagrange session for this channel.");
+        return true;
+      }
+      try {
+        const res = await ctx.daemon.fetch(
+          `/sessions/${encodeURIComponent(binding.sessionId)}/cancel`,
+          { method: "POST" },
+        );
+        if (res.ok) {
+          await ctx.relay.sendChunked(ctx.targetId, "🛑 Cancelled the active turn.");
+        } else {
+          await ctx.relay.sendChunked(
+            ctx.targetId,
+            "⚠️ Could not cancel turn (session may be idle).",
+          );
+        }
+      } catch (err) {
+        await ctx.relay.sendChunked(
+          ctx.targetId,
+          `❌ Failed to cancel turn: \`${err instanceof Error ? err.message : String(err)}\``,
+        );
+      }
+      return true;
+    }
+
+    case "status": {
+      const binding = ctx.bindingStore.get(ctx.targetId);
+      const sessionId = binding?.sessionId ?? "(None yet — will be created on your next message)";
+      let sessionTitle = "";
+      if (binding) {
+        try {
+          const info = await ctx.daemon.getEnrichedSession(binding.sessionId);
+          if (info) {
+            sessionTitle = ` — **${info.title}** (${info.status})`;
+          }
+        } catch {
+          // Ignore lookup error
+        }
+      }
+      const statusInfo = await ctx.getStatusInfo(ctx.targetId);
+      let projStr = "`General`";
+      if (statusInfo.workspace) {
+        const folderSuffix = statusInfo.workspace.folder
+          ? ` — \`${statusInfo.workspace.folder}\``
+          : "";
+        projStr = `\`${statusInfo.workspace.name}\` (\`${statusInfo.workspace.id}\`)${folderSuffix}`;
+      }
+      const syncStatus = binding ? (binding.paused ? "Paused" : "Active") : "Unbound";
+      const lines = [
+        `**Sync:** ${syncStatus}`,
+        `**Surface:** ${statusInfo.surface} (uses \`${statusInfo.activeModel}\`)`,
+        `**Workspace:** ${projStr}`,
+        `**Session ID:** \`${sessionId}\`${sessionTitle}`,
+        ...(statusInfo.extraLines ?? []),
+      ];
+      await ctx.relay.sendChunked(ctx.targetId, lines.join("\n"));
+      return true;
+    }
+
+    case "new": {
+      if (ctx.isThread) {
+        await ctx.relay.sendChunked(
+          ctx.targetId,
+          "⚠️ `!new` can only be used in a channel or DM, not inside a thread.",
+        );
+        return true;
+      }
+      await ctx.onNew(parsed.args);
+      return true;
+    }
+
+    default:
+      return false;
   }
 }
