@@ -3,25 +3,19 @@ import type { ChatBinding, PromptAttachment } from "@lagrange/shared";
 import {
   AsyncTaskTracker,
   type BridgeLogFn,
-  cancelStreamingTurn,
   ChatBindingStore,
   chunkMarkdownText,
   createDefaultBridgeLog,
-  createStreamingTurnState,
   DaemonBridgeClient,
   DEFAULT_RECONNECT_BASE_MS,
-  deliverFinalTurnChunks,
-  enqueueStreamingPreviewFlush,
   formatAgentQuestions,
   isSessionNotFound,
-  type LagrangeSessionEvent,
   matchWorkspaceByChannelName,
   matchWorkspaceByQuery,
   parseBangCommand,
   type PersistedChatBinding,
-  scheduleTurnFlush,
+  SessionEventRelay,
   slugifyWorkspaceName,
-  type StreamingTurnState,
   type WebSocketLike,
   type WorkspaceProject,
 } from "./chat-bridge-core";
@@ -241,12 +235,11 @@ export class DiscordBridge implements ChatBindingController {
   private readonly rest: DiscordRestClient;
   private readonly gateway: DiscordGatewayClient;
   private readonly tasks = new AsyncTaskTracker();
+  private readonly relay: SessionEventRelay;
 
   private channelProjects = new Map<string, WorkspaceProject>();
   private channelCache = new Map<string, CachedChannel>();
   private guildNames = new Map<string, string>();
-  private discordOriginatedPrompts = new Map<string, number>();
-  private activeTurns = new Map<string, StreamingTurnState>();
   private botUserId: string | null = null;
 
   constructor(options: DiscordBridgeOptions) {
@@ -276,13 +269,25 @@ export class DiscordBridge implements ChatBindingController {
       webSocketFactory,
       reconnectBaseMs,
       log: this.log,
-      onSessionEvent: (event) => this.handleSessionEvent(event),
+      onSessionEvent: (event) => this.relay.handleEvent(event),
     });
     this.rest = new DiscordRestClient({
       botToken: options.config.botToken,
       fetchImpl: this.fetchImpl,
       sleepImpl,
       log: this.log,
+    });
+    this.relay = new SessionEventRelay({
+      bindingStore: this.bindingStore,
+      tasks: this.tasks,
+      throttleMs: this.throttleMs,
+      maxChunkLength: this.maxChunkLength,
+      stripPromptPreamble: DISCORD_PREAMBLE,
+      formatMarkdown: cleanDiscordMarkdown,
+      chunkText: (text, limit) =>
+        chunkMarkdownText(text, limit, { minLen: 50, reserve: 8, trimStart: false }),
+      sendMessage: (channelId, text) => this.rest.sendMessage(channelId, text),
+      editMessage: (channelId, msgId, text) => this.rest.editMessage(channelId, msgId, text),
     });
     this.gateway = new DiscordGatewayClient({
       botToken: options.config.botToken,
@@ -310,10 +315,7 @@ export class DiscordBridge implements ChatBindingController {
   }
 
   stop(): void {
-    for (const turn of this.activeTurns.values()) {
-      cancelStreamingTurn(turn);
-    }
-    this.activeTurns.clear();
+    this.relay.cancelAll();
     this.gateway.stop();
     this.daemon.stop();
   }
@@ -332,13 +334,13 @@ export class DiscordBridge implements ChatBindingController {
 
   setSessionPaused(sessionId: string, paused: boolean): boolean {
     return this.bindingStore.setSessionPaused(sessionId, paused, (channelId) => {
-      this.cancelActiveTurnForChannel(channelId);
+      this.relay.cancelChannel(channelId);
     });
   }
 
   unbindSession(sessionId: string): boolean {
     const removed = this.bindingStore.unbindSession(sessionId, (channelId) => {
-      this.cancelActiveTurnForChannel(channelId);
+      this.relay.cancelChannel(channelId);
     });
     if (removed) {
       this.daemon.unsubscribeSession(sessionId);
@@ -348,15 +350,6 @@ export class DiscordBridge implements ChatBindingController {
 
   onBindingsChanged(listener: (bindings: ChatBinding[]) => void): () => void {
     return this.bindingStore.onBindingsChanged(listener);
-  }
-
-  private cancelActiveTurnForChannel(channelId: string): void {
-    const turn = this.activeTurns.get(channelId);
-    if (!turn) {
-      return;
-    }
-    this.activeTurns.delete(channelId);
-    cancelStreamingTurn(turn);
   }
 
   private bindChannelToSession(
@@ -396,7 +389,7 @@ export class DiscordBridge implements ChatBindingController {
     }
     this.bindingStore.delete(channelId);
     this.bindingStore.save();
-    this.cancelActiveTurnForChannel(channelId);
+    this.relay.cancelChannel(channelId);
     if (!this.bindingStore.hasSession(previous.sessionId)) {
       this.daemon.unsubscribeSession(previous.sessionId);
     }
@@ -408,14 +401,8 @@ export class DiscordBridge implements ChatBindingController {
   // Discord channel metadata & messaging helpers
   // ------------------------------------------------------------------
 
-  private async sendChunkedMessage(channelId: string, text: string): Promise<void> {
-    const chunks = splitDiscordMessage(text, this.maxChunkLength);
-    for (const chunk of chunks) {
-      const id = await this.rest.sendMessage(channelId, chunk);
-      if (!id) {
-        break;
-      }
-    }
+  private sendChunkedMessage(channelId: string, text: string): Promise<void> {
+    return this.relay.sendChunked(channelId, text);
   }
 
   private async fetchAndCacheChannel(channelId: string): Promise<CachedChannel | undefined> {
@@ -1248,12 +1235,8 @@ export class DiscordBridge implements ChatBindingController {
       const effectivePrompt = prompt ? `${DISCORD_PREAMBLE}${prompt}` : DISCORD_PREAMBLE.trim();
 
       for (let attempt = 0; attempt < 2; attempt += 1) {
-        const turn = createStreamingTurnState(channelId, sessionId, statusMsgId);
-        this.activeTurns.set(channelId, turn);
-        this.discordOriginatedPrompts.set(
-          sessionId,
-          (this.discordOriginatedPrompts.get(sessionId) ?? 0) + 1,
-        );
+        const turn = this.relay.registerTurn(channelId, sessionId, statusMsgId);
+        this.relay.markOriginatedPrompt(sessionId);
 
         const body: Record<string, unknown> = { text: effectivePrompt };
         if (attachments.length > 0) {
@@ -1269,10 +1252,8 @@ export class DiscordBridge implements ChatBindingController {
         }
 
         // Roll back optimistic state
-        this.decrementDiscordOriginated(sessionId);
-        if (this.activeTurns.get(channelId) === turn) {
-          this.activeTurns.delete(channelId);
-        }
+        this.relay.unmarkOriginatedPrompt(sessionId);
+        this.relay.removeTurn(channelId, turn);
 
         if (attempt === 0 && isSessionNotFound(res.status, res.bodyText)) {
           this.log("INFO", `Session ${sessionId} not found for ${channelId}; creating fresh session`);
@@ -1295,240 +1276,12 @@ export class DiscordBridge implements ChatBindingController {
     }
   }
 
-  private decrementDiscordOriginated(sessionId: string): boolean {
-    const pending = this.discordOriginatedPrompts.get(sessionId) ?? 0;
-    if (pending <= 0) {
-      return false;
-    }
-    if (pending === 1) {
-      this.discordOriginatedPrompts.delete(sessionId);
-    } else {
-      this.discordOriginatedPrompts.set(sessionId, pending - 1);
-    }
-    return true;
-  }
-
   // ------------------------------------------------------------------
   // Live two-way Lagrange WS event streaming
   // ------------------------------------------------------------------
 
   handleDaemonWsRaw(raw: string): void {
     this.daemon.handleWsRaw(raw);
-  }
-
-  private getOrCreateActiveTurn(channelId: string, sessionId: string): StreamingTurnState {
-    const existing = this.activeTurns.get(channelId);
-    if (existing && !existing.finished && existing.sessionId === sessionId) {
-      return existing;
-    }
-    const turn = createStreamingTurnState(channelId, sessionId);
-    this.activeTurns.set(channelId, turn);
-    return turn;
-  }
-
-  private handleSessionEvent(event: LagrangeSessionEvent): void {
-    const boundChannelIds = this.bindingStore.getActiveChannelIdsForSession(event.sessionId);
-    if (boundChannelIds.length === 0) {
-      return;
-    }
-
-    if (event.type === "user_message") {
-      if (this.decrementDiscordOriginated(event.sessionId)) {
-        return;
-      }
-      let text = (event.text ?? "").trim();
-      if (!text) {
-        return;
-      }
-      if (text.startsWith(DISCORD_PREAMBLE)) {
-        text = text.slice(DISCORD_PREAMBLE.length).trim();
-      }
-      const quoted = text
-        .split(/\r?\n/)
-        .map((line) => `> ${line}`)
-        .join("\n");
-      const formatted = `💬 **Prompt (Lagrange):**\n${quoted}`;
-      for (const cid of boundChannelIds) {
-        this.tasks.track(this.sendChunkedMessage(cid, formatted));
-      }
-      return;
-    }
-
-    if (event.type === "turn_start") {
-      for (const cid of boundChannelIds) {
-        this.getOrCreateActiveTurn(cid, event.sessionId);
-      }
-      return;
-    }
-
-    if (event.type === "agent_message_chunk" && typeof event.text === "string" && event.text) {
-      for (const cid of boundChannelIds) {
-        const turn = this.getOrCreateActiveTurn(cid, event.sessionId);
-        turn.rawText += event.text;
-        turn.toolStatus = null;
-        turn.approvalNote = null;
-        this.scheduleFlush(turn);
-      }
-      return;
-    }
-
-    if (event.type === "tool_call") {
-      const rawLabel = (event.title || event.kind || "tool").split(/\s+/).filter(Boolean).join(" ");
-      const label = rawLabel.length > 100 ? `${rawLabel.slice(0, 97)}...` : rawLabel || "tool";
-      for (const cid of boundChannelIds) {
-        const turn = this.getOrCreateActiveTurn(cid, event.sessionId);
-        turn.toolStatus = label;
-        this.scheduleFlush(turn);
-      }
-      return;
-    }
-
-    if (event.type === "tool_call_update") {
-      const st = (event.status ?? "").toLowerCase();
-      if (st === "completed" || st === "failed") {
-        for (const cid of boundChannelIds) {
-          const turn = this.getOrCreateActiveTurn(cid, event.sessionId);
-          turn.toolStatus = null;
-          turn.approvalNote = null;
-          this.scheduleFlush(turn);
-        }
-      } else if (event.title) {
-        const rawLabel = event.title.split(/\s+/).filter(Boolean).join(" ");
-        const label = rawLabel.length > 100 ? `${rawLabel.slice(0, 97)}...` : rawLabel || "tool";
-        for (const cid of boundChannelIds) {
-          const turn = this.getOrCreateActiveTurn(cid, event.sessionId);
-          turn.toolStatus = label;
-          this.scheduleFlush(turn);
-        }
-      }
-      return;
-    }
-
-    if (event.type === "agent_question" && Array.isArray(event.questions) && event.questions.length > 0) {
-      const formatted = formatAgentQuestions(event.questions);
-      if (formatted) {
-        for (const cid of boundChannelIds) {
-          const turn = this.getOrCreateActiveTurn(cid, event.sessionId);
-          turn.rawText = turn.rawText.trim()
-            ? `${turn.rawText.trimEnd()}\n\n${formatted}`
-            : formatted;
-          this.scheduleFlush(turn);
-        }
-      }
-      return;
-    }
-
-    if (event.type === "permission_request") {
-      const title = (event.approval?.title || "Action").trim();
-      const note = `Waiting for approval in Lagrange: \`${title}\``;
-      for (const cid of boundChannelIds) {
-        const turn = this.getOrCreateActiveTurn(cid, event.sessionId);
-        turn.approvalNote = note;
-        this.scheduleFlush(turn);
-      }
-      return;
-    }
-
-    if (event.type === "error") {
-      const errMsg = event.message || "Unknown Lagrange agent error";
-      for (const cid of boundChannelIds) {
-        const turn = this.getOrCreateActiveTurn(cid, event.sessionId);
-        this.finalizeTurn(turn, { errorText: errMsg });
-      }
-      return;
-    }
-
-    if (event.type === "turn_end") {
-      for (const cid of boundChannelIds) {
-        const turn = this.activeTurns.get(cid);
-        if (turn && !turn.finished && turn.sessionId === event.sessionId) {
-          this.finalizeTurn(turn, { stopReason: event.stopReason });
-        }
-      }
-    }
-  }
-
-  private renderStreamingPreview(turn: StreamingTurnState): string {
-    const body = cleanDiscordMarkdown(turn.rawText.trim());
-    let statusLine = "";
-    if (turn.approvalNote) {
-      statusLine = `⏳ ${turn.approvalNote}`;
-    } else if (turn.toolStatus) {
-      statusLine = `🔧 \`${turn.toolStatus}\``;
-    }
-
-    let combined: string;
-    if (body && statusLine) {
-      combined = `${body}\n\n${statusLine}`;
-    } else if (body) {
-      combined = body;
-    } else if (statusLine) {
-      combined = statusLine;
-    } else {
-      combined = "⏳ *Thinking...*";
-    }
-
-    if (combined.length > this.maxChunkLength) {
-      combined = `${combined.slice(0, this.maxChunkLength - 3)}...`;
-    }
-    return combined;
-  }
-
-  private scheduleFlush(turn: StreamingTurnState): void {
-    scheduleTurnFlush(turn, this.throttleMs, 20, () => {
-      enqueueStreamingPreviewFlush(
-        turn,
-        this.tasks,
-        () => this.renderStreamingPreview(turn),
-        (text) => this.rest.sendMessage(turn.channelId, text),
-        (msgId, text) => this.rest.editMessage(turn.channelId, msgId, text),
-      );
-    });
-  }
-
-  private finalizeTurn(
-    turn: StreamingTurnState,
-    opts: { errorText?: string; stopReason?: string },
-  ): void {
-    if (turn.finished) {
-      return;
-    }
-    cancelStreamingTurn(turn);
-    if (this.activeTurns.get(turn.channelId) === turn) {
-      this.activeTurns.delete(turn.channelId);
-    }
-
-    turn.flushChain = this.tasks.track(
-      turn.flushChain.then(async () => {
-        const body = turn.rawText.trim();
-        let finalText: string;
-        if (opts.errorText) {
-          const errBlock = `⚠️ ${opts.errorText}`;
-          finalText = body ? `${body}\n\n${errBlock}` : errBlock;
-        } else if (!body) {
-          if (opts.stopReason === "cancelled") {
-            finalText = "_Stopped._";
-          } else if (turn.messageId) {
-            finalText = "_Done._";
-          } else {
-            return;
-          }
-        } else if (opts.stopReason === "cancelled") {
-          finalText = `${body}\n\n_Stopped._`;
-        } else {
-          finalText = body;
-        }
-
-        const chunks = splitDiscordMessage(finalText, this.maxChunkLength);
-        await deliverFinalTurnChunks(
-          turn,
-          chunks,
-          (text) => this.rest.sendMessage(turn.channelId, text),
-          (msgId, text) => this.rest.editMessage(turn.channelId, msgId, text),
-          true,
-        );
-      }),
-    );
   }
 
   /** Resolves once all currently queued async tasks & Discord flushes have settled (useful in tests). */

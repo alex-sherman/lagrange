@@ -653,6 +653,116 @@ describe("SlackBridge allowlist, routing, deduplication, and commands", () => {
     expect(h.bridge.listBindings()).toHaveLength(1);
     h.bridge.stop();
   });
+
+  test("mirrors Lagrange-originated prompts and model responses to Slack while suppressing own echo and paused channels", async () => {
+    const h = createHarness({ throttleMs: 0 });
+    h.bridge.start();
+    await Bun.sleep(10);
+
+    // Establish binding for C100 via Slack prompt
+    await h.bridge.handleSlackEvent({
+      type: "app_mention",
+      user: "UALLOWED1",
+      channel: "C100",
+      text: "<@UBOT999> ping from slack",
+      ts: "200.1",
+    });
+    const sessionId = h.bridge.getChannelSessionId("C100")!;
+    expect(sessionId).toBe("sess-1");
+
+    // Slack-originated user_message is NOT echoed back to Slack
+    const postsBeforeOwnEcho = h.calls.filter(
+      (c) => c.url === "https://slack.com/api/chat.postMessage",
+    ).length;
+    h.bridge.handleDaemonWsRaw(
+      JSON.stringify({
+        type: "session_event",
+        event: { type: "user_message", sessionId, text: "ping from slack" },
+      }),
+    );
+    await h.bridge.waitForIdle();
+    expect(
+      h.calls.filter((c) => c.url === "https://slack.com/api/chat.postMessage").length,
+    ).toBe(postsBeforeOwnEcho);
+
+    // Finish the Slack-originated turn
+    h.bridge.handleDaemonWsRaw(
+      JSON.stringify({
+        type: "session_event",
+        event: { type: "agent_message_chunk", sessionId, text: "pong" },
+      }),
+    );
+    h.bridge.handleDaemonWsRaw(
+      JSON.stringify({
+        type: "session_event",
+        event: { type: "turn_end", sessionId, stopReason: "end_turn" },
+      }),
+    );
+    await h.bridge.waitForIdle();
+
+    // Now simulate a local Lagrange prompt + model response on the same bound session
+    h.bridge.handleDaemonWsRaw(
+      JSON.stringify({
+        type: "session_event",
+        event: { type: "user_message", sessionId, text: "Written locally in Lagrange" },
+      }),
+    );
+    h.bridge.handleDaemonWsRaw(
+      JSON.stringify({
+        type: "session_event",
+        event: { type: "turn_start", sessionId },
+      }),
+    );
+    h.bridge.handleDaemonWsRaw(
+      JSON.stringify({
+        type: "session_event",
+        event: { type: "agent_message_chunk", sessionId, text: "Here is the **local** reply." },
+      }),
+    );
+    h.bridge.handleDaemonWsRaw(
+      JSON.stringify({
+        type: "session_event",
+        event: { type: "turn_end", sessionId, stopReason: "end_turn" },
+      }),
+    );
+    await h.bridge.waitForIdle();
+
+    const postTexts = h.calls
+      .filter((c) => c.url === "https://slack.com/api/chat.postMessage")
+      .map((c) => String(c.body?.text ?? ""));
+    expect(postTexts).toContain("💬 *Prompt (Lagrange):*\n> Written locally in Lagrange");
+    expect(postTexts).toContain("Here is the *local* reply.");
+
+    // Pausing suppresses local prompt & response forwarding
+    expect(h.bridge.setSessionPaused(sessionId, true)).toBe(true);
+    const postsBeforePaused = h.calls.filter(
+      (c) => c.url === "https://slack.com/api/chat.postMessage",
+    ).length;
+    h.bridge.handleDaemonWsRaw(
+      JSON.stringify({
+        type: "session_event",
+        event: { type: "user_message", sessionId, text: "Should not forward while paused" },
+      }),
+    );
+    h.bridge.handleDaemonWsRaw(
+      JSON.stringify({
+        type: "session_event",
+        event: { type: "agent_message_chunk", sessionId, text: "Hidden reply" },
+      }),
+    );
+    h.bridge.handleDaemonWsRaw(
+      JSON.stringify({
+        type: "session_event",
+        event: { type: "turn_end", sessionId, stopReason: "end_turn" },
+      }),
+    );
+    await h.bridge.waitForIdle();
+    expect(
+      h.calls.filter((c) => c.url === "https://slack.com/api/chat.postMessage").length,
+    ).toBe(postsBeforePaused);
+
+    h.bridge.stop();
+  });
 });
 
 describe("loadConfig slack support", () => {

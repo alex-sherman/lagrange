@@ -809,3 +809,309 @@ export class DaemonBridgeClient {
     }, delay);
   }
 }
+
+// ------------------------------------------------------------------
+// Shared two-way session event relay (streaming turns + local echo)
+// ------------------------------------------------------------------
+
+export interface SessionEventRelayOptions {
+  bindingStore: ChatBindingStore;
+  tasks: AsyncTaskTracker;
+  throttleMs: number;
+  maxChunkLength: number;
+  stripPromptPreamble?: string;
+  formatMarkdown: (markdown: string) => string;
+  chunkText: (formattedText: string, maxLen: number) => string[];
+  sendMessage: (channelId: string, text: string) => Promise<string | null>;
+  editMessage: (channelId: string, messageId: string, text: string) => Promise<boolean>;
+}
+
+function normalizeToolLabel(raw: string): string {
+  const cleaned = raw.split(/\s+/).filter(Boolean).join(" ");
+  if (!cleaned) {
+    return "tool";
+  }
+  return cleaned.length > 100 ? `${cleaned.slice(0, 97)}...` : cleaned;
+}
+
+export class SessionEventRelay {
+  private activeTurns = new Map<string, StreamingTurnState>();
+  private originatedPrompts = new Map<string, number>();
+
+  constructor(private readonly options: SessionEventRelayOptions) {}
+
+  markOriginatedPrompt(sessionId: string): void {
+    this.originatedPrompts.set(sessionId, (this.originatedPrompts.get(sessionId) ?? 0) + 1);
+  }
+
+  unmarkOriginatedPrompt(sessionId: string): boolean {
+    const pending = this.originatedPrompts.get(sessionId) ?? 0;
+    if (pending <= 0) {
+      return false;
+    }
+    if (pending === 1) {
+      this.originatedPrompts.delete(sessionId);
+    } else {
+      this.originatedPrompts.set(sessionId, pending - 1);
+    }
+    return true;
+  }
+
+  registerTurn(
+    channelId: string,
+    sessionId: string,
+    messageId: string | null = null,
+  ): StreamingTurnState {
+    const turn = createStreamingTurnState(channelId, sessionId, messageId);
+    this.activeTurns.set(channelId, turn);
+    return turn;
+  }
+
+  removeTurn(channelId: string, turn: StreamingTurnState): void {
+    if (this.activeTurns.get(channelId) === turn) {
+      this.activeTurns.delete(channelId);
+    }
+  }
+
+  cancelChannel(channelId: string): void {
+    const turn = this.activeTurns.get(channelId);
+    if (!turn) {
+      return;
+    }
+    this.activeTurns.delete(channelId);
+    cancelStreamingTurn(turn);
+  }
+
+  cancelAll(): void {
+    for (const turn of this.activeTurns.values()) {
+      cancelStreamingTurn(turn);
+    }
+    this.activeTurns.clear();
+  }
+
+  async sendChunked(channelId: string, markdown: string): Promise<void> {
+    const formatted = this.options.formatMarkdown(markdown);
+    const chunks = this.options.chunkText(formatted, this.options.maxChunkLength);
+    for (const chunk of chunks) {
+      const id = await this.options.sendMessage(channelId, chunk);
+      if (!id) {
+        break;
+      }
+    }
+  }
+
+  private getOrCreateActiveTurn(channelId: string, sessionId: string): StreamingTurnState {
+    const existing = this.activeTurns.get(channelId);
+    if (existing && !existing.finished && existing.sessionId === sessionId) {
+      return existing;
+    }
+    return this.registerTurn(channelId, sessionId);
+  }
+
+  handleEvent(event: LagrangeSessionEvent): void {
+    const boundChannelIds = this.options.bindingStore.getActiveChannelIdsForSession(event.sessionId);
+    if (boundChannelIds.length === 0) {
+      return;
+    }
+
+    if (event.type === "user_message") {
+      if (this.unmarkOriginatedPrompt(event.sessionId)) {
+        return;
+      }
+      let text = (event.text ?? "").trim();
+      if (!text) {
+        return;
+      }
+      const preamble = this.options.stripPromptPreamble;
+      if (preamble && text.startsWith(preamble)) {
+        text = text.slice(preamble.length).trim();
+      }
+      const quoted = text
+        .split(/\r?\n/)
+        .map((line) => `> ${line}`)
+        .join("\n");
+      const formatted = `💬 **Prompt (Lagrange):**\n${quoted}`;
+      for (const cid of boundChannelIds) {
+        this.options.tasks.track(this.sendChunked(cid, formatted));
+      }
+      return;
+    }
+
+    if (event.type === "turn_start") {
+      for (const cid of boundChannelIds) {
+        this.getOrCreateActiveTurn(cid, event.sessionId);
+      }
+      return;
+    }
+
+    if (event.type === "agent_message_chunk" && typeof event.text === "string" && event.text) {
+      for (const cid of boundChannelIds) {
+        const turn = this.getOrCreateActiveTurn(cid, event.sessionId);
+        turn.rawText += event.text;
+        turn.toolStatus = null;
+        turn.approvalNote = null;
+        this.scheduleFlush(turn);
+      }
+      return;
+    }
+
+    if (event.type === "tool_call") {
+      const label = normalizeToolLabel(event.title || event.kind || "tool");
+      for (const cid of boundChannelIds) {
+        const turn = this.getOrCreateActiveTurn(cid, event.sessionId);
+        turn.toolStatus = label;
+        this.scheduleFlush(turn);
+      }
+      return;
+    }
+
+    if (event.type === "tool_call_update") {
+      const st = (event.status ?? "").toLowerCase();
+      if (st === "completed" || st === "failed") {
+        for (const cid of boundChannelIds) {
+          const turn = this.getOrCreateActiveTurn(cid, event.sessionId);
+          turn.toolStatus = null;
+          turn.approvalNote = null;
+          this.scheduleFlush(turn);
+        }
+      } else if (event.title) {
+        const label = normalizeToolLabel(event.title);
+        for (const cid of boundChannelIds) {
+          const turn = this.getOrCreateActiveTurn(cid, event.sessionId);
+          turn.toolStatus = label;
+          this.scheduleFlush(turn);
+        }
+      }
+      return;
+    }
+
+    if (
+      event.type === "agent_question" &&
+      Array.isArray(event.questions) &&
+      event.questions.length > 0
+    ) {
+      const formatted = formatAgentQuestions(event.questions);
+      if (formatted) {
+        for (const cid of boundChannelIds) {
+          const turn = this.getOrCreateActiveTurn(cid, event.sessionId);
+          turn.rawText = turn.rawText.trim()
+            ? `${turn.rawText.trimEnd()}\n\n${formatted}`
+            : formatted;
+          this.scheduleFlush(turn);
+        }
+      }
+      return;
+    }
+
+    if (event.type === "permission_request") {
+      const title = (event.approval?.title || "Action").trim();
+      const note = `Waiting for approval in Lagrange: \`${title}\``;
+      for (const cid of boundChannelIds) {
+        const turn = this.getOrCreateActiveTurn(cid, event.sessionId);
+        turn.approvalNote = note;
+        this.scheduleFlush(turn);
+      }
+      return;
+    }
+
+    if (event.type === "error") {
+      const errMsg = event.message || "Unknown Lagrange agent error";
+      for (const cid of boundChannelIds) {
+        const turn = this.getOrCreateActiveTurn(cid, event.sessionId);
+        this.finalizeTurn(turn, { errorText: errMsg });
+      }
+      return;
+    }
+
+    if (event.type === "turn_end") {
+      for (const cid of boundChannelIds) {
+        const turn = this.activeTurns.get(cid);
+        if (turn && !turn.finished && turn.sessionId === event.sessionId) {
+          this.finalizeTurn(turn, { stopReason: event.stopReason });
+        }
+      }
+    }
+  }
+
+  private renderStreamingPreview(turn: StreamingTurnState): string {
+    const body = this.options.formatMarkdown(turn.rawText.trim());
+    let statusLine = "";
+    if (turn.approvalNote) {
+      statusLine = `⏳ ${turn.approvalNote}`;
+    } else if (turn.toolStatus) {
+      statusLine = `🔧 \`${turn.toolStatus}\``;
+    }
+
+    let combined: string;
+    if (body && statusLine) {
+      combined = `${body}\n\n${statusLine}`;
+    } else if (body) {
+      combined = body;
+    } else if (statusLine) {
+      combined = statusLine;
+    } else {
+      combined = "⏳ _Thinking..._";
+    }
+
+    if (combined.length > this.options.maxChunkLength) {
+      combined = `${combined.slice(0, this.options.maxChunkLength - 3)}...`;
+    }
+    return combined;
+  }
+
+  private scheduleFlush(turn: StreamingTurnState): void {
+    scheduleTurnFlush(turn, this.options.throttleMs, 20, () => {
+      enqueueStreamingPreviewFlush(
+        turn,
+        this.options.tasks,
+        () => this.renderStreamingPreview(turn),
+        (text) => this.options.sendMessage(turn.channelId, text),
+        (msgId, text) => this.options.editMessage(turn.channelId, msgId, text),
+      );
+    });
+  }
+
+  private finalizeTurn(
+    turn: StreamingTurnState,
+    opts: { errorText?: string; stopReason?: string },
+  ): void {
+    if (turn.finished) {
+      return;
+    }
+    cancelStreamingTurn(turn);
+    this.removeTurn(turn.channelId, turn);
+
+    turn.flushChain = this.options.tasks.track(
+      turn.flushChain.then(async () => {
+        const body = turn.rawText.trim();
+        let finalText: string;
+        if (opts.errorText) {
+          const errBlock = `⚠️ ${opts.errorText}`;
+          finalText = body ? `${body}\n\n${errBlock}` : errBlock;
+        } else if (!body) {
+          if (opts.stopReason === "cancelled") {
+            finalText = "_Stopped._";
+          } else if (turn.messageId) {
+            finalText = "_Done._";
+          } else {
+            return;
+          }
+        } else if (opts.stopReason === "cancelled") {
+          finalText = `${body}\n\n_Stopped._`;
+        } else {
+          finalText = body;
+        }
+
+        const formatted = this.options.formatMarkdown(finalText);
+        const chunks = this.options.chunkText(formatted, this.options.maxChunkLength);
+        await deliverFinalTurnChunks(
+          turn,
+          chunks,
+          (text) => this.options.sendMessage(turn.channelId, text),
+          (msgId, text) => this.options.editMessage(turn.channelId, msgId, text),
+          true,
+        );
+      }),
+    );
+  }
+}
