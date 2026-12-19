@@ -1,5 +1,5 @@
 import type React from "react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { errorMessage, type GitRepoSummary, type Workspace } from "@lagrange/shared";
 import type { LagrangeClient } from "../api";
 import { usePlatform } from "../platform";
@@ -29,7 +29,7 @@ interface ReviewViewProps {
   onCommentsChange: (updater: (prev: ReviewComment[]) => ReviewComment[]) => void;
 }
 
-export function ReviewView({
+export const ReviewView = memo(function ReviewView({
   client,
   workspace,
   activeSessionId,
@@ -664,4 +664,4 @@ export function ReviewView({
       </div>
     </div>
   );
-}
+});

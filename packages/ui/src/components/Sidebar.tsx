@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ChatBinding, ChatPlatform, SessionSummary, Workspace, WorkspaceVcsStatus } from "@lagrange/shared";
 import { useClickOutside } from "../utils";
 import { SessionRow } from "./SessionRow";
@@ -41,7 +41,7 @@ type ContextMenuState =
       confirmDelete: boolean;
     };
 
-export function Sidebar({
+export const Sidebar = memo(function Sidebar({
   workspaces,
   vcsStatusByWs = {},
   chatBindingsBySession = {},
@@ -447,4 +447,4 @@ export function Sidebar({
       )}
     </aside>
   );
-}
+});

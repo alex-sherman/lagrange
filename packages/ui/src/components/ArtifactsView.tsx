@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { errorMessage, type SessionArtifact } from "@lagrange/shared";
 import type { LagrangeClient } from "../api";
 import { usePlatform } from "../platform";
@@ -18,7 +18,7 @@ function formatArtifactTitle(name: string): string {
   return name.replace(/\.md$/i, "").replace(/[_-]+/g, " ");
 }
 
-export function ArtifactsView({
+export const ArtifactsView = memo(function ArtifactsView({
   client,
   sessionId,
   initialArtifactName,
@@ -251,4 +251,4 @@ export function ArtifactsView({
       </div>
     </div>
   );
-}
+});
