@@ -259,14 +259,19 @@ function withSummaryDb<T>(appDataDir: string, fallback: T, fn: (db: Database) =>
 }
 
 export function readHiddenAntigravityIds(appDataDir: string): Set<string> {
+  const expectedAppDir = path.basename(path.resolve(appDataDir));
   return withSummaryDb(appDataDir, new Set<string>(), (db) => {
     const rows = db
-      .query<{ conversation_id: string }, []>(
-        `SELECT conversation_id FROM conversation_summaries WHERE parent_conversation_id != '' OR agent_name != ''
+      .query<{ conversation_id: string }, [string]>(
+        `SELECT conversation_id FROM conversation_summaries
+         WHERE parent_conversation_id != ''
+            OR agent_name != ''
+            OR (app_data_dir != '' AND app_data_dir != ?)
+            OR (step_count = 0 AND title = '' AND preview = '')
          UNION
          SELECT conversation_id FROM conversation_parents`,
       )
-      .all();
+      .all(expectedAppDir);
     return new Set(rows.map((r) => r.conversation_id));
   });
 }
@@ -298,9 +303,10 @@ export function readRecentAntigravityConversations(
   limit = 200,
   projects = readAntigravityProjects(),
 ): AntigravityConversationMeta[] {
+  const expectedAppDir = path.basename(path.resolve(appDataDir));
   return withSummaryDb(appDataDir, [], (db) => {
     const rows = db
-      .query<SummaryRow, [number]>(
+      .query<SummaryRow, [string, number]>(
         `SELECT cs.conversation_id, cs.title, cs.preview, cs.workspace_uris, cs.project_id, cs.last_modified_time,
                 EXISTS (
                   SELECT 1 FROM conversations_fts f
@@ -310,6 +316,7 @@ export function readRecentAntigravityConversations(
          WHERE cs.parent_conversation_id = ''
            AND cs.agent_name = ''
            AND cs.project_id != 'default-cli-project'
+           AND (cs.app_data_dir = '' OR cs.app_data_dir = ?)
            AND (cs.step_count > 0 OR cs.title != '' OR cs.preview != '')
            AND NOT EXISTS (
              SELECT 1 FROM conversation_parents cp
@@ -318,7 +325,7 @@ export function readRecentAntigravityConversations(
          ORDER BY archived ASC, cs.last_modified_time DESC
          LIMIT ?`,
       )
-      .all(limit);
+      .all(expectedAppDir, limit);
     const out: AntigravityConversationMeta[] = [];
     for (const row of rows) {
       const proj = row.project_id ? projects.get(row.project_id) : undefined;

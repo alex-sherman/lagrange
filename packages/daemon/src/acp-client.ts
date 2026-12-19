@@ -211,30 +211,44 @@ export class AcpClient implements AcpSessionHandle {
       : {};
 
     let sessionRes: Record<string, unknown> | undefined;
-    if (options.resumeAcpSessionId) {
-      const params = {
-        sessionId: options.resumeAcpSessionId,
+    try {
+      if (options.resumeAcpSessionId) {
+        const params = {
+          sessionId: options.resumeAcpSessionId,
+          cwd: options.cwd,
+          mcpServers,
+          ...meta,
+        };
+        const primaryMethod = options.loadHistory ? "session/load" : "session/resume";
+        sessionRes = (await client.request(primaryMethod, params).catch((err) => {
+          logLine(
+            "WARN",
+            `ACP ${primaryMethod} failed for ${options.resumeAcpSessionId}: ${errorMessage(err)}`,
+          );
+          return undefined;
+        })) as Record<string, unknown> | undefined;
+        if (!sessionRes && primaryMethod === "session/resume") {
+          sessionRes = (await client.request("session/load", params).catch((err) => {
+            logLine(
+              "WARN",
+              `ACP session/load fallback failed for ${options.resumeAcpSessionId}: ${errorMessage(err)}`,
+            );
+            return undefined;
+          })) as Record<string, unknown> | undefined;
+        }
+        if (!sessionRes && options.loadHistory) {
+          throw new Error(`ACP session/load failed for ${options.resumeAcpSessionId}`);
+        }
+      }
+      sessionRes ??= (await client.request("session/new", {
         cwd: options.cwd,
         mcpServers,
         ...meta,
-      };
-      const primaryMethod = options.loadHistory ? "session/load" : "session/resume";
-      sessionRes = (await client.request(primaryMethod, params).catch((err) => {
-        logLine("WARN", `ACP ${primaryMethod} failed for ${options.resumeAcpSessionId}: ${errorMessage(err)}`);
-        return undefined;
-      })) as Record<string, unknown> | undefined;
-      if (!sessionRes && primaryMethod === "session/resume") {
-        sessionRes = (await client.request("session/load", params).catch((err) => {
-          logLine("WARN", `ACP session/load fallback failed for ${options.resumeAcpSessionId}: ${errorMessage(err)}`);
-          return undefined;
-        })) as Record<string, unknown> | undefined;
-      }
+      })) as Record<string, unknown>;
+    } catch (err) {
+      client.close();
+      throw err;
     }
-    sessionRes ??= (await client.request("session/new", {
-      cwd: options.cwd,
-      mcpServers,
-      ...meta,
-    })) as Record<string, unknown>;
 
     client.acpSessionId = String(sessionRes.sessionId ?? options.resumeAcpSessionId ?? "");
     client.configOptions = normalizeConfigOptions(sessionRes.configOptions);
