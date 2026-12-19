@@ -51,6 +51,26 @@ interface LiveSession {
   pendingConfig: Record<string, string> | null;
   lastLocalTurnAt: number;
   lastLocalUserText: string | null;
+  lastActiveAt: number;
+  lastActiveSeq: number;
+}
+
+const DEFAULT_MAX_IDLE_HANDLES = 1;
+const DEFAULT_IDLE_TIMEOUT_MS = 20 * 60_000;
+const DEFAULT_REAP_INTERVAL_MS = 60_000;
+
+export interface SessionManagerOptions {
+  maxIdleHandles?: number;
+  idleTimeoutMs?: number;
+  reapIntervalMs?: number;
+  now?: () => number;
+  createHandle?: (opts: {
+    sessionId: string;
+    cwd: string;
+    resumeAcpSessionId: string | null;
+    loadHistory: boolean;
+    callbacks: AcpClientCallbacks;
+  }) => Promise<AcpSessionHandle> | AcpSessionHandle;
 }
 
 function deriveTitle(text: string): string {
@@ -71,13 +91,34 @@ export class SessionManager {
   private live = new Map<string, LiveSession>();
   private transcriptMtime = new Map<string, number>();
   private lastIndexSig = "";
+  private lastActiveSeq = 0;
+  private maxIdleHandles: number;
+  private idleTimeoutMs: number;
+  private reapIntervalMs: number;
+  private now: () => number;
+  private createHandleOverride?: SessionManagerOptions["createHandle"];
+  private reapTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(
     private store: Store,
     private config: DaemonConfig,
     private broadcast: (msg: WsServerMessage, sessionId?: string) => void,
     private getDaemonConnection?: () => DaemonConnectionInfo | null,
-  ) {}
+    options?: SessionManagerOptions,
+  ) {
+    this.maxIdleHandles = Math.max(0, options?.maxIdleHandles ?? DEFAULT_MAX_IDLE_HANDLES);
+    this.idleTimeoutMs = options?.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
+    this.reapIntervalMs = options?.reapIntervalMs ?? DEFAULT_REAP_INTERVAL_MS;
+    this.now = options?.now ?? Date.now;
+    this.createHandleOverride = options?.createHandle;
+
+    if (this.reapIntervalMs > 0) {
+      this.reapTimer = setInterval(() => {
+        this.reapIdleHandles();
+      }, this.reapIntervalMs);
+      this.reapTimer.unref?.();
+    }
+  }
 
   private getLive(sessionId: string): LiveSession {
     let entry = this.live.get(sessionId);
@@ -92,10 +133,70 @@ export class SessionManager {
         pendingConfig: null,
         lastLocalTurnAt: 0,
         lastLocalUserText: null,
+        lastActiveAt: 0,
+        lastActiveSeq: 0,
       };
       this.live.set(sessionId, entry);
     }
     return entry;
+  }
+
+  private touchLive(live: LiveSession): void {
+    live.lastActiveAt = this.now();
+    live.lastActiveSeq = ++this.lastActiveSeq;
+  }
+
+  private isEvictable(live: LiveSession): boolean {
+    return Boolean(
+      live.handle &&
+        !live.running &&
+        !live.spawning &&
+        live.queue.length === 0 &&
+        !live.pendingApproval,
+    );
+  }
+
+  private closeIdleHandle(
+    sessionId: string,
+    live: LiveSession,
+    reason: "lru" | "idle-timeout",
+  ): void {
+    const handle = live.handle;
+    if (!handle) return;
+    live.handle = null;
+    logLine("INFO", `Closing idle ACP handle (session=${sessionId}, reason=${reason})`);
+    handle.close();
+  }
+
+  reapIdleHandles(): void {
+    const now = this.now();
+    const idle: Array<{ sessionId: string; live: LiveSession }> = [];
+    for (const [sessionId, live] of this.live) {
+      if (!this.isEvictable(live)) {
+        continue;
+      }
+      if (this.idleTimeoutMs >= 0 && now - live.lastActiveAt >= this.idleTimeoutMs) {
+        this.closeIdleHandle(sessionId, live, "idle-timeout");
+      } else {
+        idle.push({ sessionId, live });
+      }
+    }
+
+    if (idle.length <= this.maxIdleHandles) {
+      return;
+    }
+
+    idle.sort(
+      (a, b) =>
+        b.live.lastActiveAt - a.live.lastActiveAt || b.live.lastActiveSeq - a.live.lastActiveSeq,
+    );
+    for (const entry of idle.slice(this.maxIdleHandles)) {
+      this.closeIdleHandle(entry.sessionId, entry.live, "lru");
+    }
+  }
+
+  hasLiveHandle(sessionId: string): boolean {
+    return Boolean(this.live.get(sessionId)?.handle);
   }
 
   private hydrateSummary(summary: SessionSummary): SessionSummary {
@@ -472,7 +573,10 @@ export class SessionManager {
 
   private async ensureHandle(sessionId: string, loadHistory = false): Promise<AcpSessionHandle> {
     const live = this.getLive(sessionId);
-    if (live.handle) return live.handle;
+    if (live.handle) {
+      this.touchLive(live);
+      return live.handle;
+    }
     if (live.spawning) return live.spawning;
 
     const session = this.store.getSession(sessionId);
@@ -559,6 +663,8 @@ export class SessionManager {
       onExit: (code) => {
         live.handle = null;
         live.running = false;
+        live.pendingApproval = null;
+        live.approvalResolver = null;
         if (code && code !== 0) {
           logLine("ERROR", `Agent process exited (session=${sessionId}, code=${code})`);
           this.emitEvent(sessionId, {
@@ -595,21 +701,31 @@ export class SessionManager {
     }
 
     live.spawning = (async () => {
-      const handle: AcpSessionHandle = this.config.mock
-        ? new MockAcpSession(sessionCwd, callbacks, session.acpSessionId)
-        : await AcpClient.spawn({
-            agyPath: this.config.agyPath,
-            appDataDir: this.config.appDataDir,
+      const handle: AcpSessionHandle = this.createHandleOverride
+        ? await this.createHandleOverride({
+            sessionId,
             cwd: sessionCwd,
             resumeAcpSessionId: session.acpSessionId,
             loadHistory,
-            autoApprove: this.config.autoApprove,
-            mcpServers,
-            systemPromptAppend: daemonConn ? LAGRANGE_SYSTEM_PROMPT_APPEND : undefined,
             callbacks,
-          });
+          })
+        : this.config.mock
+          ? new MockAcpSession(sessionCwd, callbacks, session.acpSessionId)
+          : await AcpClient.spawn({
+              agyPath: this.config.agyPath,
+              appDataDir: this.config.appDataDir,
+              cwd: sessionCwd,
+              resumeAcpSessionId: session.acpSessionId,
+              loadHistory,
+              autoApprove: this.config.autoApprove,
+              mcpServers,
+              systemPromptAppend: daemonConn ? LAGRANGE_SYSTEM_PROMPT_APPEND : undefined,
+              callbacks,
+            });
       live.handle = handle;
       live.spawning = null;
+      this.touchLive(live);
+      this.reapIdleHandles();
       if (isLoadingHistory) {
         isLoadingHistory = false;
         if (historyBuffer.length > 0) {
@@ -652,6 +768,8 @@ export class SessionManager {
       });
       return handle;
     })();
+
+    this.reapIdleHandles();
 
     try {
       return await live.spawning;
@@ -745,6 +863,7 @@ export class SessionManager {
       this.updateAndBroadcast(sessionId, { status: "error" });
     } finally {
       live.lastLocalTurnAt = Date.now();
+      this.touchLive(live);
       const latest = this.store.getSession(sessionId);
       if (!this.config.mock && latest?.acpSessionId) {
         const mtime = getAntigravityTranscriptMtime(
@@ -759,6 +878,8 @@ export class SessionManager {
       const next = live.queue.shift();
       if (next) {
         void this.runTurn(sessionId, next);
+      } else {
+        this.reapIdleHandles();
       }
     }
   }
@@ -793,6 +914,7 @@ export class SessionManager {
   async setConfigOption(sessionId: string, configId: string, value: string): Promise<ConfigOption[]> {
     const live = this.getLive(sessionId);
     if (live.handle) {
+      this.touchLive(live);
       return live.handle.setConfigOption(configId, value);
     }
     live.pendingConfig = { ...(live.pendingConfig ?? {}), [configId]: value };
@@ -820,9 +942,18 @@ export class SessionManager {
   }
 
   closeAll(): void {
+    if (this.reapTimer) {
+      clearInterval(this.reapTimer);
+      this.reapTimer = null;
+    }
     for (const [, live] of this.live) {
       live.handle?.close();
+      live.handle = null;
     }
     this.live.clear();
+  }
+
+  shutdown(): void {
+    this.closeAll();
   }
 }

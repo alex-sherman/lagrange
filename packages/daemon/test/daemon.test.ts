@@ -2,8 +2,10 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, rmSync } from "node:fs";
 import path from "node:path";
 import type { SessionEvent, WsServerMessage } from "@lagrange/shared";
+import type { AcpClientCallbacks, AcpSessionHandle } from "../src/acp-client";
 import { loadConfig } from "../src/config";
 import { startDaemonServer, type RunningDaemon } from "../src/server";
+import { SessionManager } from "../src/session-manager";
 import { Store } from "../src/store";
 
 const tmpRoot = path.resolve(import.meta.dir, "../../../.test-tmp/daemon-suite");
@@ -309,6 +311,251 @@ describe("daemon HTTP + WebSocket + mock ACP", () => {
       expect(moved.workspaceId).toBe(generalWs.id);
     } finally {
       store.close();
+    }
+  });
+});
+
+describe("SessionManager LRU & idle handle reaper", () => {
+  interface FakeHandle extends AcpSessionHandle {
+    closed: boolean;
+    promptCount: number;
+    resumeAcpSessionId: string | null;
+  }
+
+  function createHarness(opts?: {
+    idleTimeoutMs?: number;
+    reapIntervalMs?: number;
+    onPrompt?: (
+      sessionId: string,
+      handle: FakeHandle,
+      callbacks: AcpClientCallbacks,
+    ) => Promise<{ stopReason?: string }>;
+  }) {
+    const dir = path.join(tmpRoot, `reaper-${crypto.randomUUID().slice(0, 8)}`);
+    mkdirSync(dir, { recursive: true });
+    const store = new Store(path.join(dir, "lagrange.sqlite"));
+    const cfg = loadConfig(dir, { host: "127.0.0.1", port: 0, mock: true });
+    let clock = 1_000_000;
+    const handlesBySession = new Map<string, FakeHandle[]>();
+    const turnEnds = new Map<string, Array<() => void>>();
+
+    const manager = new SessionManager(
+      store,
+      cfg,
+      (msg) => {
+        if (msg.type === "session_event" && msg.event.type === "turn_end") {
+          const waiters = turnEnds.get(msg.event.sessionId);
+          if (waiters && waiters.length > 0) {
+            waiters.shift()!();
+          }
+        }
+      },
+      undefined,
+      {
+        maxIdleHandles: 1,
+        idleTimeoutMs: opts?.idleTimeoutMs ?? 20 * 60_000,
+        reapIntervalMs: opts?.reapIntervalMs ?? 0,
+        now: () => clock,
+        createHandle: ({ sessionId, resumeAcpSessionId, callbacks }) => {
+          const list = handlesBySession.get(sessionId) ?? [];
+          const handle: FakeHandle = {
+            acpSessionId: resumeAcpSessionId ?? `acp-${sessionId}-${list.length + 1}`,
+            configOptions: [],
+            closed: false,
+            promptCount: 0,
+            resumeAcpSessionId,
+            async prompt() {
+              handle.promptCount++;
+              if (opts?.onPrompt) {
+                return opts.onPrompt(sessionId, handle, callbacks);
+              }
+              return { stopReason: "end_turn" };
+            },
+            async cancel() {},
+            async setConfigOption() {
+              return [];
+            },
+            close() {
+              handle.closed = true;
+            },
+          };
+          list.push(handle);
+          handlesBySession.set(sessionId, list);
+          return handle;
+        },
+      },
+    );
+
+    const ws = store.upsertWorkspace(dir, "reaper-ws");
+
+    const waitForTurnEnd = (sessionId: string) =>
+      new Promise<void>((resolve) => {
+        const list = turnEnds.get(sessionId) ?? [];
+        list.push(resolve);
+        turnEnds.set(sessionId, list);
+      });
+
+    const runPromptAndWait = async (sessionId: string, text: string) => {
+      const done = waitForTurnEnd(sessionId);
+      await manager.sendPrompt(sessionId, { text });
+      await done;
+      // Let runTurn's finally block finish updating running=false & reaping
+      await Promise.resolve();
+    };
+
+    return {
+      dir,
+      store,
+      ws,
+      manager,
+      handlesBySession,
+      waitForTurnEnd,
+      runPromptAndWait,
+      advanceClock: (ms: number) => {
+        clock += ms;
+      },
+      cleanup: () => {
+        manager.shutdown();
+        store.close();
+        rmSync(dir, { recursive: true, force: true });
+      },
+    };
+  }
+
+  test("evicts older idle handles immediately (cap = 1) and transparently re-opens on next prompt", async () => {
+    const h = createHarness();
+    try {
+      const sA = h.manager.createSession(h.ws.id, "Session A");
+      const sB = h.manager.createSession(h.ws.id, "Session B");
+
+      // Turn on A: A is warm
+      await h.runPromptAndWait(sA.id, "hello A");
+      expect(h.manager.hasLiveHandle(sA.id)).toBe(true);
+      expect(h.handlesBySession.get(sA.id)?.length).toBe(1);
+      const handleA1 = h.handlesBySession.get(sA.id)![0]!;
+      expect(handleA1.closed).toBe(false);
+
+      // Turn on B: once B becomes idle, A is evicted while B stays warm
+      h.advanceClock(1_000);
+      await h.runPromptAndWait(sB.id, "hello B");
+      expect(handleA1.closed).toBe(true);
+      expect(h.manager.hasLiveHandle(sA.id)).toBe(false);
+      expect(h.manager.hasLiveHandle(sB.id)).toBe(true);
+      const handleB1 = h.handlesBySession.get(sB.id)![0]!;
+      expect(handleB1.closed).toBe(false);
+
+      // Second turn on B reuses B's warm handle (0ms cold-start, no new spawn)
+      h.advanceClock(1_000);
+      await h.runPromptAndWait(sB.id, "follow-up B");
+      expect(h.handlesBySession.get(sB.id)?.length).toBe(1);
+      expect(handleB1.promptCount).toBe(2);
+
+      // Next prompt on evicted A transparently re-opens with persisted acpSessionId and evicts B
+      h.advanceClock(1_000);
+      await h.runPromptAndWait(sA.id, "back to A");
+      expect(handleB1.closed).toBe(true);
+      expect(h.manager.hasLiveHandle(sB.id)).toBe(false);
+      expect(h.manager.hasLiveHandle(sA.id)).toBe(true);
+      expect(h.handlesBySession.get(sA.id)?.length).toBe(2);
+      const handleA2 = h.handlesBySession.get(sA.id)![1]!;
+      expect(handleA2.resumeAcpSessionId).toBe(handleA1.acpSessionId);
+      expect(handleA2.closed).toBe(false);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  test("protects running and pendingApproval sessions from LRU and idle-timeout eviction", async () => {
+    let releaseRunningA!: () => void;
+    let approvalRequested!: () => void;
+    const approvalPromise = new Promise<void>((resolve) => {
+      approvalRequested = resolve;
+    });
+
+    const h = createHarness({
+      idleTimeoutMs: 20 * 60_000,
+      onPrompt: async (sessionId, _handle, callbacks) => {
+        if (sessionId === sA.id) {
+          await new Promise<void>((resolve) => {
+            releaseRunningA = resolve;
+          });
+          return { stopReason: "end_turn" };
+        }
+        if (sessionId === sApproval.id) {
+          const perm = callbacks.onPermissionRequest({
+            requestId: "req-1",
+            title: "Run tool",
+            options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+          });
+          approvalRequested();
+          await perm;
+          return { stopReason: "end_turn" };
+        }
+        return { stopReason: "end_turn" };
+      },
+    });
+
+    const sA = h.manager.createSession(h.ws.id, "Running A");
+    const sApproval = h.manager.createSession(h.ws.id, "Approval B");
+    const sIdle1 = h.manager.createSession(h.ws.id, "Idle 1");
+    const sIdle2 = h.manager.createSession(h.ws.id, "Idle 2");
+
+    try {
+      // Start long-running turn on sA and permission-blocked turn on sApproval
+      const doneA = h.waitForTurnEnd(sA.id);
+      await h.manager.sendPrompt(sA.id, { text: "long task" });
+      const doneApproval = h.waitForTurnEnd(sApproval.id);
+      await h.manager.sendPrompt(sApproval.id, { text: "needs approval" });
+      await approvalPromise;
+
+      // Complete turns on two other sessions: sIdle1 gets evicted by sIdle2,
+      // while sA (running) and sApproval (pendingApproval) remain alive.
+      await h.runPromptAndWait(sIdle1.id, "quick 1");
+      h.advanceClock(1_000);
+      await h.runPromptAndWait(sIdle2.id, "quick 2");
+
+      expect(h.manager.hasLiveHandle(sA.id)).toBe(true);
+      expect(h.manager.hasLiveHandle(sApproval.id)).toBe(true);
+      expect(h.manager.hasLiveHandle(sIdle1.id)).toBe(false);
+      expect(h.manager.hasLiveHandle(sIdle2.id)).toBe(true);
+
+      // Advance clock past idle timeout: sIdle2 is reaped, but sA and sApproval are still protected
+      h.advanceClock(25 * 60_000);
+      h.manager.reapIdleHandles();
+      expect(h.manager.hasLiveHandle(sIdle2.id)).toBe(false);
+      expect(h.manager.hasLiveHandle(sA.id)).toBe(true);
+      expect(h.manager.hasLiveHandle(sApproval.id)).toBe(true);
+
+      // Finish sA and sApproval: once both are idle, older one is evicted leaving only 1 idle
+      releaseRunningA();
+      await doneA;
+      await Promise.resolve();
+      expect(h.manager.hasLiveHandle(sA.id)).toBe(true);
+      expect(h.manager.hasLiveHandle(sApproval.id)).toBe(true);
+
+      h.advanceClock(1_000);
+      expect(h.manager.resolvePermission(sApproval.id, "req-1", "allow")).toBe(true);
+      await doneApproval;
+      await Promise.resolve();
+      expect(h.manager.hasLiveHandle(sA.id)).toBe(false);
+      expect(h.manager.hasLiveHandle(sApproval.id)).toBe(true);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  test("periodic reaper timer closes the remaining idle handle after inactivity", async () => {
+    const h = createHarness({ idleTimeoutMs: 40, reapIntervalMs: 15 });
+    try {
+      const s = h.manager.createSession(h.ws.id, "Timed idle");
+      await h.runPromptAndWait(s.id, "hi");
+      expect(h.manager.hasLiveHandle(s.id)).toBe(true);
+
+      h.advanceClock(50);
+      await new Promise((r) => setTimeout(r, 45));
+      expect(h.manager.hasLiveHandle(s.id)).toBe(false);
+    } finally {
+      h.cleanup();
     }
   });
 });

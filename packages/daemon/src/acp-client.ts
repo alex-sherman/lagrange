@@ -307,6 +307,10 @@ export class AcpClient implements AcpSessionHandle {
   }
 
   private attachStreams(): void {
+    this.proc.stdin.on("error", () => {
+      // Ignore EPIPE when child exits during write/end
+    });
+
     attachLineReader(this.proc.stdout, (line) => {
       try {
         this.handleMessage(JSON.parse(line) as JsonRpcRequest);
@@ -502,11 +506,58 @@ export class AcpClient implements AcpSessionHandle {
   }
 
   close(): void {
+    if (this.closed) return;
     this.closed = true;
-    try {
-      this.proc.kill();
-    } catch {
-      // Already exited
+    for (const [, p] of this.pending) {
+      p.reject(new Error("ACP client closed"));
     }
+    this.pending.clear();
+
+    try {
+      if (!this.proc.stdin.destroyed) {
+        this.proc.stdin.end();
+      }
+    } catch {
+      // Already closed
+    }
+
+    if (this.proc.exitCode !== null || this.proc.signalCode !== null) {
+      return;
+    }
+
+    const pid = this.proc.pid;
+    const forceKill = () => {
+      if (this.proc.exitCode !== null || this.proc.signalCode !== null) {
+        return;
+      }
+      if (process.platform === "win32" && pid) {
+        try {
+          const killer = spawn("taskkill", ["/PID", String(pid), "/T", "/F"], {
+            stdio: "ignore",
+            windowsHide: true,
+          });
+          killer.on("error", () => {});
+          killer.unref();
+        } catch {
+          try {
+            this.proc.kill();
+          } catch {
+            // Already exited
+          }
+        }
+      } else {
+        try {
+          this.proc.kill("SIGKILL");
+        } catch {
+          // Already exited
+        }
+      }
+    };
+
+    const timer = setTimeout(forceKill, 1500);
+    timer.unref?.();
+    this.proc.once("exit", () => {
+      clearTimeout(timer);
+    });
   }
 }
