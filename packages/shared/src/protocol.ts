@@ -191,10 +191,17 @@ export interface WorkspaceWorktree {
   vcs: VcsKind;
 }
 
-export interface WorkspaceVcsStatus {
-  workspaceId: string;
+export interface VcsStatusFlags {
   hasUncommitted: boolean;
   hasUnpushed: boolean;
+}
+
+export interface WorkspaceVcsStatus extends VcsStatusFlags {
+  workspaceId: string;
+}
+
+export interface SessionVcsStatus extends VcsStatusFlags {
+  sessionId: string;
 }
 
 export type ChatPlatform = "discord" | "slack";
@@ -266,8 +273,9 @@ export type WsServerMessage =
   | { type: "workspace_deleted"; workspaceId: string }
   | { type: "workspaces_reordered"; workspaceIds: string[] }
   | { type: "workspace_vcs_updated"; status: WorkspaceVcsStatus }
+  | { type: "session_vcs_updated"; status: SessionVcsStatus }
   | { type: "chat_bindings_updated"; bindings: ChatBinding[] }
-  | { type: "git_dirty"; workspaceId: string }
+  | { type: "git_dirty"; workspaceId: string; sessionId?: string }
   | { type: "pong" };
 
 export interface DaemonInfo {

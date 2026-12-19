@@ -6,6 +6,7 @@ import {
   type ChatPlatform,
   type PromptPayload,
   type SessionSummary,
+  type SessionVcsStatus,
   type Workspace,
   type WorkspaceVcsStatus,
   type WorkspaceWorktree,
@@ -74,6 +75,9 @@ export function useWorkspaceSessions({
 }: UseWorkspaceSessionsOptions) {
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [vcsStatusByWs, setVcsStatusByWs] = useState<Record<string, WorkspaceVcsStatus>>({});
+  const [vcsStatusBySession, setVcsStatusBySession] = useState<Record<string, SessionVcsStatus>>(
+    {},
+  );
   const [chatBindingsBySession, setChatBindingsBySession] = useState<
     Record<string, ChatBinding[]>
   >({});
@@ -154,10 +158,13 @@ export function useWorkspaceSessions({
   );
 
   const hydrateSnapshot = useCallback(async (c: LagrangeClient) => {
-    const [wsList, sessList, vcsList, chatList] = await Promise.all([
+    const [wsList, sessList, vcsSnapshot, chatList] = await Promise.all([
       c.listWorkspaces(),
       c.listSessions(),
-      c.listWorkspaceVcsStatuses().catch(() => [] as WorkspaceVcsStatus[]),
+      c.listWorkspaceVcsStatuses().catch(() => ({
+        statuses: [] as WorkspaceVcsStatus[],
+        sessionStatuses: [] as SessionVcsStatus[],
+      })),
       c.listChatBindings().catch(() => [] as ChatBinding[]),
     ]);
     const currentActiveId = activeSessionIdRef.current;
@@ -167,7 +174,10 @@ export function useWorkspaceSessions({
         sessList.some((s) => s.id === currentActiveId && s.unread),
     );
     setWorkspaces(wsList);
-    setVcsStatusByWs(Object.fromEntries(vcsList.map((st) => [st.workspaceId, st])));
+    setVcsStatusByWs(Object.fromEntries(vcsSnapshot.statuses.map((st) => [st.workspaceId, st])));
+    setVcsStatusBySession(
+      Object.fromEntries(vcsSnapshot.sessionStatuses.map((st) => [st.sessionId, st])),
+    );
     setChatBindingsBySession(groupChatBindings(chatList));
     setSessions(
       clearUnread
@@ -205,6 +215,14 @@ export function useWorkspaceSessions({
         }
         setSessions((prev) => upsertSession(prev, incoming));
       } else if (msg.type === "session_deleted") {
+        setVcsStatusBySession((prev) => {
+          if (!(msg.sessionId in prev)) {
+            return prev;
+          }
+          const next = { ...prev };
+          delete next[msg.sessionId];
+          return next;
+        });
         setSessions((prev) => {
           const remaining = prev.filter((s) => s.id !== msg.sessionId);
           setActiveSessionId((cur) => {
@@ -243,6 +261,11 @@ export function useWorkspaceSessions({
         setVcsStatusByWs((prev) => ({
           ...prev,
           [msg.status.workspaceId]: msg.status,
+        }));
+      } else if (msg.type === "session_vcs_updated") {
+        setVcsStatusBySession((prev) => ({
+          ...prev,
+          [msg.status.sessionId]: msg.status,
         }));
       } else if (msg.type === "chat_bindings_updated") {
         setChatBindingsBySession(groupChatBindings(msg.bindings));
@@ -602,6 +625,7 @@ export function useWorkspaceSessions({
   return {
     workspaces,
     vcsStatusByWs,
+    vcsStatusBySession,
     chatBindingsBySession,
     sessions,
     activeSessionId,

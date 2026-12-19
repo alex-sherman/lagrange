@@ -1,13 +1,18 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { ChatBinding, ChatPlatform, SessionSummary, Workspace, WorkspaceVcsStatus } from "@lagrange/shared";
+import type {
+  ChatPlatform,
+  SessionSummary,
+  Workspace,
+  WorkspaceVcsStatus,
+} from "@lagrange/shared";
 import { useClickOutside } from "../utils";
-import { SessionRow } from "./SessionRow";
+import { isSessionInWorktree, SessionRow, type SessionRowMeta } from "./SessionRow";
 import { VcsIndicators } from "./VcsIndicators";
 
 interface SidebarProps {
   workspaces: Workspace[];
   vcsStatusByWs?: Record<string, WorkspaceVcsStatus>;
-  chatBindingsBySession?: Record<string, ChatBinding[]>;
+  sessionMeta?: SessionRowMeta;
   sessions: SessionSummary[];
   activeSessionId: string | null;
   activeWorkspaceId: string | null;
@@ -44,7 +49,7 @@ type ContextMenuState =
 export const Sidebar = memo(function Sidebar({
   workspaces,
   vcsStatusByWs = {},
-  chatBindingsBySession = {},
+  sessionMeta,
   sessions,
   activeSessionId,
   activeWorkspaceId,
@@ -138,7 +143,7 @@ export const Sidebar = memo(function Sidebar({
   const openSessionMenu = (e: React.MouseEvent, session: SessionSummary, workspace: Workspace) => {
     e.preventDefault();
     e.stopPropagation();
-    const sessionBindings = chatBindingsBySession[session.id] ?? [];
+    const sessionBindings = sessionMeta?.chatBindingsBySession?.[session.id] ?? [];
     const platformCount = new Set(sessionBindings.map((b) => b.platform)).size;
     const menuWidth = 212;
     const menuHeight = 168 + platformCount * 72;
@@ -287,8 +292,9 @@ export const Sidebar = memo(function Sidebar({
                     <SessionRow
                       key={s.id}
                       session={s}
+                      workspace={ws}
                       active={s.id === activeSessionId}
-                      chatBindings={chatBindingsBySession[s.id]}
+                      meta={sessionMeta}
                       onClick={() => onSelectSession(s)}
                       onContextMenu={(e) => openSessionMenu(e, s, ws)}
                     />
@@ -341,10 +347,12 @@ export const Sidebar = memo(function Sidebar({
                   onOpenSessionFolder(target, ws);
                 }}
               >
-                Open Project Folder
+                {isSessionInWorktree(menu.session, menu.workspace)
+                  ? "Open Worktree in File Explorer"
+                  : "Open Project Folder"}
               </button>
               {(() => {
-                const sessionBindings = chatBindingsBySession[menu.session.id];
+                const sessionBindings = sessionMeta?.chatBindingsBySession?.[menu.session.id];
                 if (!sessionBindings || sessionBindings.length === 0) {
                   return null;
                 }

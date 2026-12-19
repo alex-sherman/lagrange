@@ -1,6 +1,6 @@
-import type { WorkspaceVcsStatus } from "@lagrange/shared";
+import type { VcsStatusFlags } from "@lagrange/shared";
 
-export function VcsIndicators({ status }: { status?: WorkspaceVcsStatus }) {
+export function VcsIndicators({ status }: { status?: VcsStatusFlags }) {
   if (!status) {
     return null;
   }

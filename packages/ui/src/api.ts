@@ -11,6 +11,7 @@ import type {
   SessionArtifact,
   SessionEventsPage,
   SessionSummary,
+  SessionVcsStatus,
   Workspace,
   WorkspaceVcsStatus,
   WorkspaceWorktree,
@@ -355,9 +356,18 @@ export class LagrangeClient {
     });
   }
 
-  async listWorkspaceVcsStatuses(): Promise<WorkspaceVcsStatus[]> {
-    const res = await this.request<{ statuses: WorkspaceVcsStatus[] }>("/workspaces/vcs-status");
-    return res.statuses;
+  async listWorkspaceVcsStatuses(): Promise<{
+    statuses: WorkspaceVcsStatus[];
+    sessionStatuses: SessionVcsStatus[];
+  }> {
+    const res = await this.request<{
+      statuses: WorkspaceVcsStatus[];
+      sessionStatuses?: SessionVcsStatus[];
+    }>("/workspaces/vcs-status");
+    return {
+      statuses: res.statuses,
+      sessionStatuses: res.sessionStatuses ?? [],
+    };
   }
 
   async listChatBindings(): Promise<ChatBinding[]> {

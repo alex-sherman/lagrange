@@ -1,5 +1,5 @@
 import { memo } from "react";
-import type { WorkspaceVcsStatus } from "@lagrange/shared";
+import type { VcsStatusFlags } from "@lagrange/shared";
 import type { WindowControls } from "../platform";
 import { VcsIndicators } from "./VcsIndicators";
 
@@ -8,7 +8,7 @@ interface TopbarProps {
   isMobile: boolean;
   hasClient: boolean;
   isReviewMode: boolean;
-  activeVcsStatus: WorkspaceVcsStatus | undefined;
+  activeVcsStatus: VcsStatusFlags | undefined;
   windowControls?: WindowControls;
   onToggleSidebar: () => void;
   onToggleReview: () => void;

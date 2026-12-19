@@ -12,6 +12,7 @@ import {
   type LanInfo,
   type PromptPayload,
   type SessionSummary,
+  type SessionVcsStatus,
   type Workspace,
   type WorkspaceVcsStatus,
   type WsClientMessage,
@@ -102,6 +103,11 @@ export function startDaemonServer(options: {
 
   const vcsStatusByWorkspace = new Map<string, WorkspaceVcsStatus>();
   const vcsRefreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const vcsStatusBySession = new Map<string, SessionVcsStatus>();
+  const sessionVcsRefreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  const isWorktreeSession = (session: SessionSummary, ws: Workspace | null): boolean =>
+    Boolean(session.cwd && ws && pathKey(session.cwd) !== pathKey(ws.path) && existsSync(session.cwd));
 
   const resolveWorkspaceScanRoots = (
     workspacePath: string,
@@ -152,6 +158,50 @@ export function startDaemonServer(options: {
     vcsRefreshTimers.set(workspaceId, timer);
   };
 
+  const refreshSessionVcs = async (sessionId: string): Promise<void> => {
+    const session = store.getSession(sessionId);
+    const ws = session ? store.getWorkspace(session.workspaceId) : null;
+    if (!session || session.archived || !isWorktreeSession(session, ws)) {
+      vcsStatusBySession.delete(sessionId);
+      return;
+    }
+    try {
+      const probed = await getWorkspaceVcsStatus(
+        session.workspaceId,
+        [session.cwd!],
+        options.config.scanDepth,
+      );
+      const next: SessionVcsStatus = {
+        sessionId,
+        hasUncommitted: probed.hasUncommitted,
+        hasUnpushed: probed.hasUnpushed,
+      };
+      const prev = vcsStatusBySession.get(sessionId);
+      vcsStatusBySession.set(sessionId, next);
+      if (
+        !prev ||
+        prev.hasUncommitted !== next.hasUncommitted ||
+        prev.hasUnpushed !== next.hasUnpushed
+      ) {
+        broadcast({ type: "session_vcs_updated", status: next });
+      }
+    } catch {
+      // Ignore VCS status probe errors
+    }
+  };
+
+  const scheduleSessionVcsRefresh = (sessionId: string, delayMs = 800): void => {
+    const existing = sessionVcsRefreshTimers.get(sessionId);
+    if (existing) {
+      clearTimeout(existing);
+    }
+    const timer = setTimeout(() => {
+      sessionVcsRefreshTimers.delete(sessionId);
+      void refreshSessionVcs(sessionId);
+    }, delayMs);
+    sessionVcsRefreshTimers.set(sessionId, timer);
+  };
+
   const broadcast = (msg: WsServerMessage, sessionId?: string) => {
     const raw = JSON.stringify(msg);
     for (const ws of clients) {
@@ -160,6 +210,13 @@ export function startDaemonServer(options: {
     }
     if (msg.type === "git_dirty") {
       scheduleWorkspaceVcsRefresh(msg.workspaceId);
+      if (msg.sessionId) {
+        const s = store.getSession(msg.sessionId);
+        const ws = s ? store.getWorkspace(s.workspaceId) : null;
+        if (s && isWorktreeSession(s, ws)) {
+          scheduleSessionVcsRefresh(msg.sessionId);
+        }
+      }
     }
   };
 
@@ -213,8 +270,14 @@ export function startDaemonServer(options: {
 
   // Warm repo discovery cache and initial VCS status indicators on startup
   if (!options.config.mock) {
-    for (const ws of store.listWorkspaces()) {
+    const wsById = new Map(store.listWorkspaces().map((w) => [w.id, w]));
+    for (const ws of wsById.values()) {
       void refreshWorkspaceVcs(ws.id);
+    }
+    for (const s of store.listSessions()) {
+      if (!s.archived && isWorktreeSession(s, wsById.get(s.workspaceId) ?? null)) {
+        void refreshSessionVcs(s.id);
+      }
     }
   }
 
@@ -354,12 +417,28 @@ export function startDaemonServer(options: {
 
         // /workspaces/vcs-status
         if (parts[0] === "workspaces" && parts[1] === "vcs-status" && parts.length === 2 && req.method === "GET") {
-          for (const ws of store.listWorkspaces()) {
-            if (!vcsStatusByWorkspace.has(ws.id) && !options.config.mock) {
-              void refreshWorkspaceVcs(ws.id);
+          const wsList = store.listWorkspaces();
+          const wsById = new Map(wsList.map((w) => [w.id, w]));
+          if (!options.config.mock) {
+            for (const ws of wsList) {
+              if (!vcsStatusByWorkspace.has(ws.id)) {
+                void refreshWorkspaceVcs(ws.id);
+              }
+            }
+            for (const s of store.listSessions()) {
+              if (
+                !s.archived &&
+                !vcsStatusBySession.has(s.id) &&
+                isWorktreeSession(s, wsById.get(s.workspaceId) ?? null)
+              ) {
+                void refreshSessionVcs(s.id);
+              }
             }
           }
-          return json({ statuses: [...vcsStatusByWorkspace.values()] });
+          return json({
+            statuses: [...vcsStatusByWorkspace.values()],
+            sessionStatuses: [...vcsStatusBySession.values()],
+          });
         }
 
         // /workspaces/:id
@@ -418,7 +497,11 @@ export function startDaemonServer(options: {
             uncommittedOnly,
           );
           if (!options.config.mock) {
-            void refreshWorkspaceVcs(workspace.id);
+            if (session && isWorktreeSession(session, workspace)) {
+              void refreshSessionVcs(session.id);
+            } else {
+              void refreshWorkspaceVcs(workspace.id);
+            }
           }
           return json({ repos });
         }
@@ -535,6 +618,9 @@ export function startDaemonServer(options: {
               sessionCwd,
               Boolean(body.lockTitle && sessionTitle?.trim()),
             );
+            if (!options.config.mock && isWorktreeSession(session, targetWorkspace)) {
+              void refreshSessionVcs(session.id);
+            }
             return json(
               createdWorktree ? { session, worktree: createdWorktree } : { session },
               201,
@@ -552,6 +638,12 @@ export function startDaemonServer(options: {
             const ok = sessions.deleteSession(sessionId);
             if (ok) {
               unbindSessionFromAllChatBridges(sessionId);
+              vcsStatusBySession.delete(sessionId);
+              const timer = sessionVcsRefreshTimers.get(sessionId);
+              if (timer) {
+                clearTimeout(timer);
+                sessionVcsRefreshTimers.delete(sessionId);
+              }
             }
             return ok ? json({ ok: true }) : json({ error: "Session not found" }, 404);
           }
@@ -884,6 +976,10 @@ export function startDaemonServer(options: {
       clearTimeout(timer);
     }
     vcsRefreshTimers.clear();
+    for (const timer of sessionVcsRefreshTimers.values()) {
+      clearTimeout(timer);
+    }
+    sessionVcsRefreshTimers.clear();
     sessions.closeAll();
     server.stop(true);
     store.close();

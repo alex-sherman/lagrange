@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { AcpListedSession, SessionSummary, Workspace } from "@lagrange/shared";
-import { SessionRow } from "./SessionRow";
+import { SessionRow, type SessionRowMeta } from "./SessionRow";
 
 export interface PaletteCommand {
   id: string;
@@ -14,6 +14,7 @@ interface QuickSwitcherProps {
   workspaces: Workspace[];
   sessions: SessionSummary[];
   activeSessionId?: string | null;
+  sessionMeta?: SessionRowMeta;
   externalSessions?: AcpListedSession[];
   loadingExternal?: boolean;
   commands: PaletteCommand[];
@@ -49,6 +50,7 @@ export function QuickSwitcher({
   workspaces,
   sessions,
   activeSessionId = null,
+  sessionMeta,
   externalSessions = [],
   loadingExternal = false,
   commands,
@@ -256,14 +258,17 @@ export function QuickSwitcher({
             };
 
             if (row.session) {
+              const sess = row.session;
               return (
                 <SessionRow
                   key={row.id}
                   ref={(el) => {
                     rowRefs.current[idx] = el;
                   }}
-                  session={row.session}
+                  session={sess}
+                  workspace={wsMap.get(sess.workspaceId)}
                   active={idx === selectedIdx}
+                  meta={sessionMeta}
                   subtitle={row.subtitle}
                   badge={row.badge}
                   onMouseMove={onRowMouseMove}

@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import {
   createWorkspaceWorktree,
@@ -9,6 +9,7 @@ import {
   getWorkspaceGitRepos,
   listWorkspaceWorktrees,
   parseJjSummary,
+  removeWorkspaceWorktree,
 } from "../src/git";
 
 const tmpRoot = path.resolve(import.meta.dir, "../../../.test-tmp/git-suite");
@@ -336,6 +337,15 @@ describe("git worktree discovery & diffs", () => {
     const wt2 = await createWorkspaceWorktree(mainRepo, "add_dark_mode", customBase);
     expect(wt2.branch).toBe("add_dark_mode_2");
     expect(wt2.path).toBe(path.resolve(customBase, "main-repo", "add_dark_mode_2"));
+
+    // removeWorkspaceWorktree removes a non-main worktree (even if dirty) and refuses to touch mainRepo
+    writeFileSync(path.join(wt2.path, "dirty.txt"), "uncommitted\n");
+    expect(await removeWorkspaceWorktree(mainRepo, mainRepo)).toBe(false);
+    expect(existsSync(mainRepo)).toBe(true);
+    expect(await removeWorkspaceWorktree(mainRepo, wt2.path)).toBe(true);
+    expect(existsSync(wt2.path)).toBe(false);
+    const afterRemove = await listWorkspaceWorktrees(mainRepo);
+    expect(afterRemove.some((w) => w.branch === "add_dark_mode_2")).toBe(false);
   });
 });
 

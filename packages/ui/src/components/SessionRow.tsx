@@ -1,5 +1,27 @@
 import { forwardRef } from "react";
-import type { ChatBinding, ChatPlatform, SessionSummary } from "@lagrange/shared";
+import type {
+  ChatBinding,
+  ChatPlatform,
+  SessionSummary,
+  SessionVcsStatus,
+  Workspace,
+} from "@lagrange/shared";
+import { VcsIndicators } from "./VcsIndicators";
+
+function normalizeFsPath(p: string): string {
+  return p.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+}
+
+export function isSessionInWorktree(session: SessionSummary, workspace?: Workspace): boolean {
+  return Boolean(
+    session.cwd && workspace && normalizeFsPath(session.cwd) !== normalizeFsPath(workspace.path),
+  );
+}
+
+export interface SessionRowMeta {
+  chatBindingsBySession?: Record<string, ChatBinding[]>;
+  vcsStatusBySession?: Record<string, SessionVcsStatus>;
+}
 
 export function sessionDotClass(s: SessionSummary): string | null {
   if (s.archived) {
@@ -50,19 +72,23 @@ function ChatPlatformIcon({ platform }: { platform: ChatPlatform }) {
 
 export interface SessionRowProps {
   session: SessionSummary;
+  workspace?: Workspace;
   active?: boolean;
   subtitle?: string;
   badge?: string;
-  chatBindings?: ChatBinding[];
+  meta?: SessionRowMeta;
   onClick: () => void;
   onContextMenu?: (e: React.MouseEvent<HTMLButtonElement>) => void;
   onMouseMove?: (e: React.MouseEvent<HTMLButtonElement>) => void;
 }
 
 export const SessionRow = forwardRef<HTMLButtonElement, SessionRowProps>(function SessionRow(
-  { session, active = false, subtitle, badge, chatBindings, onClick, onContextMenu, onMouseMove },
+  { session, workspace, active = false, subtitle, badge, meta, onClick, onContextMenu, onMouseMove },
   ref,
 ) {
+  const isWorktree = isSessionInWorktree(session, workspace);
+  const chatBindings = meta?.chatBindingsBySession?.[session.id];
+  const vcsStatus = meta?.vcsStatusBySession?.[session.id];
   const dot = sessionDotClass(session);
   const platformGroups: Array<{ platform: ChatPlatform; items: ChatBinding[] }> = [];
   if (chatBindings && chatBindings.length > 0) {
@@ -74,6 +100,7 @@ export const SessionRow = forwardRef<HTMLButtonElement, SessionRowProps>(functio
     }
   }
   const hasChat = platformGroups.length > 0;
+  const hasVcs = Boolean(vcsStatus && (vcsStatus.hasUncommitted || vcsStatus.hasUnpushed));
   return (
     <button
       ref={ref}
@@ -84,13 +111,39 @@ export const SessionRow = forwardRef<HTMLButtonElement, SessionRowProps>(functio
       onMouseMove={onMouseMove}
     >
       <div className="session-item-main">
+        {isWorktree && (
+          <span
+            className="worktree-indicator"
+            title={session.cwd ? `Worktree: ${session.cwd}` : "Worktree"}
+            aria-label="Worktree"
+          >
+            <svg
+              width="13"
+              height="13"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.5"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <circle cx="5" cy="3.5" r="1.75" />
+              <circle cx="5" cy="12.5" r="1.75" />
+              <circle cx="11.5" cy="6.5" r="1.75" />
+              <path d="M5 5.25v5.5" />
+              <path d="M11.5 8.25c0 2-1.5 2.75-4.5 2.75H6.75" />
+            </svg>
+          </span>
+        )}
         <span className="session-item-title" title={session.title}>
           {session.title}
         </span>
         {subtitle && <span className="modal-row-sub">· {subtitle}</span>}
       </div>
-      {(hasChat || badge || dot) && (
+      {(hasVcs || hasChat || badge || dot) && (
         <div className="session-item-meta">
+          {hasVcs && <VcsIndicators status={vcsStatus} />}
           {platformGroups.map(({ platform, items }) => {
             const paused = items.every((b) => b.paused);
             const tooltip = formatChatTooltip(platform, items);

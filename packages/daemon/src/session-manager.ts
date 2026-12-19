@@ -33,6 +33,7 @@ import {
   readAntigravityTranscript,
 } from "./antigravity-transcript";
 import type { DaemonConfig } from "./config";
+import { removeWorkspaceWorktree } from "./git";
 import { LAGRANGE_SYSTEM_PROMPT_APPEND } from "./mcp-server";
 import { MockAcpSession } from "./mock-acp";
 import { cleanAgyConversation } from "./proc";
@@ -558,8 +559,20 @@ export class SessionManager {
     this.transcriptMtime.delete(sessionId);
     const deleted = this.store.deleteSession(sessionId, rememberDeletedAcp);
     if (deleted) {
-      if (rememberDeletedAcp && !this.config.mock && existing?.acpSessionId) {
-        cleanAgyConversation(this.config.agyPath, existing.acpSessionId);
+      if (rememberDeletedAcp && !this.config.mock) {
+        if (existing?.acpSessionId) {
+          cleanAgyConversation(this.config.agyPath, existing.acpSessionId);
+        }
+        if (existing?.cwd) {
+          const workspace = this.store.getWorkspace(existing.workspaceId);
+          const cwdKey = pathKey(existing.cwd);
+          const sharedByAnother = this.store
+            .listSessions()
+            .some((s) => s.cwd && pathKey(s.cwd) === cwdKey);
+          if (workspace && cwdKey !== pathKey(workspace.path) && !sharedByAnother) {
+            void removeWorkspaceWorktree(workspace.path, existing.cwd).catch(() => {});
+          }
+        }
       }
       this.broadcast({ type: "session_deleted", sessionId });
     }
@@ -624,7 +637,7 @@ export class SessionManager {
             }
           }
           if (ev.type === "tool_call_update" && (ev.status === "completed" || ev.status === "failed")) {
-            this.broadcast({ type: "git_dirty", workspaceId: workspace.id });
+            this.broadcast({ type: "git_dirty", workspaceId: workspace.id, sessionId });
           }
         }
       },
@@ -846,7 +859,7 @@ export class SessionManager {
         touchUpdatedAt: true,
       });
       if (finished) {
-        this.broadcast({ type: "git_dirty", workspaceId: finished.workspaceId });
+        this.broadcast({ type: "git_dirty", workspaceId: finished.workspaceId, sessionId });
       }
       this.syncTitleFromAntigravity(sessionId);
       if (shouldAutoName) {

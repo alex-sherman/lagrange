@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
 import path from "node:path";
 import {
   buildUntrackedSideBySide,
@@ -881,4 +881,37 @@ export async function createWorkspaceWorktree(
     isMain: false,
     vcs,
   };
+}
+
+export async function removeWorkspaceWorktree(
+  workspacePath: string,
+  worktreePath: string,
+): Promise<boolean> {
+  const root = path.resolve(workspacePath);
+  const targetKey = pathKey(worktreePath);
+  if (!targetKey || targetKey === pathKey(root)) {
+    return false;
+  }
+
+  const worktrees = await listWorkspaceWorktrees(root);
+  const match = worktrees.find((wt) => !wt.isMain && pathKey(wt.path) === targetKey);
+  if (!match) {
+    return false;
+  }
+
+  if (match.vcs === "git") {
+    const res = await runGit(root, ["worktree", "remove", "--force", match.path]);
+    if (res.code !== 0 || existsSync(match.path)) {
+      rmSync(match.path, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
+      await runGit(root, ["worktree", "prune"]);
+    }
+    if (match.branch && match.branch !== "main" && match.branch !== "master") {
+      await runGit(root, ["branch", "-d", match.branch]);
+    }
+    return !existsSync(match.path);
+  }
+
+  await runJj(root, ["workspace", "forget", match.name]);
+  rmSync(match.path, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
+  return !existsSync(match.path);
 }

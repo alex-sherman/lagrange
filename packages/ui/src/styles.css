@@ -333,6 +333,18 @@ button {
   flex-shrink: 0;
 }
 
+.worktree-indicator {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.session-item.active .worktree-indicator {
+  color: var(--green-text);
+}
+
 .chat-indicator {
   display: inline-flex;
   align-items: center;

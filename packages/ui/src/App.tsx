@@ -278,6 +278,14 @@ function AppInner({ platform }: AppProps) {
     [ws.draftWorkspaceId, ws.draftWorktrees, ws.draftWorktree, ws.setDraftWorktree],
   );
 
+  const sessionMeta = useMemo(
+    () => ({
+      chatBindingsBySession: ws.chatBindingsBySession,
+      vcsStatusBySession: ws.vcsStatusBySession,
+    }),
+    [ws.chatBindingsBySession, ws.vcsStatusBySession],
+  );
+
   if (!daemon.connectionLoaded) {
     return (
       <div className="empty-state">
@@ -309,12 +317,14 @@ function AppInner({ platform }: AppProps) {
     );
   }
 
-  const activeVcsStatus = ws.activeWorkspace ? ws.vcsStatusByWs[ws.activeWorkspace.id] : undefined;
+  const activeVcsStatus =
+    (ws.activeSession ? ws.vcsStatusBySession[ws.activeSession.id] : undefined) ??
+    (ws.activeWorkspace ? ws.vcsStatusByWs[ws.activeWorkspace.id] : undefined);
   const sidebarNode = (
     <Sidebar
       workspaces={ws.workspaces}
       vcsStatusByWs={ws.vcsStatusByWs}
-      chatBindingsBySession={ws.chatBindingsBySession}
+      sessionMeta={sessionMeta}
       sessions={ws.sessions}
       activeSessionId={ws.activeSessionId}
       activeWorkspaceId={activeWorkspaceId}
@@ -487,6 +497,7 @@ function AppInner({ platform }: AppProps) {
           workspaces={ws.workspaces}
           sessions={ws.sessions}
           activeSessionId={ws.activeSessionId}
+          sessionMeta={sessionMeta}
           externalSessions={ws.externalSessions}
           loadingExternal={ws.loadingExternal}
           commands={commands}
