@@ -140,6 +140,15 @@ export async function handleSessionRoutes(
     return null;
   }
 
+  // /sessions/search?q=<query>&limit=<n>
+  if (parts.length === 2 && parts[1] === "search" && req.method === "GET") {
+    const q = url.searchParams.get("q") ?? "";
+    const parsedLimit = Number(url.searchParams.get("limit") ?? "20");
+    const limit =
+      Number.isFinite(parsedLimit) && parsedLimit > 0 ? Math.min(50, parsedLimit) : 20;
+    return json({ matches: store.searchSessionMessages(q, limit) });
+  }
+
   const sessionId = parts[1]!;
 
   // /sessions/:id

@@ -33,6 +33,7 @@ import { json, tryServeMobileWebApp } from "./http-helpers";
 import { logLine } from "./logger";
 import { spawnDetachedProcess } from "./proc";
 import { handleChatRoutes } from "./routes/chat";
+import { handleConfigRoutes } from "./routes/config";
 import { handleSessionRoutes } from "./routes/sessions";
 import type { RouteContext } from "./routes/types";
 import { handleWorkspaceRoutes } from "./routes/workspaces";
@@ -384,6 +385,7 @@ export function startDaemonServer(options: {
 
       try {
         const routeRes =
+          (await handleConfigRoutes(req, url, parts, routeCtx)) ??
           (await handleWorkspaceRoutes(req, url, parts, routeCtx)) ??
           (await handleChatRoutes(req, url, parts, routeCtx)) ??
           (await handleSessionRoutes(req, url, parts, routeCtx));

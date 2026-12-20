@@ -14,6 +14,7 @@ interface TopbarProps {
   onToggleReview: () => void;
   onEditConnection: () => void;
   onOpenMobilePair: () => void;
+  onOpenSettings: () => void;
 }
 
 export const Topbar = memo(function Topbar({
@@ -27,6 +28,7 @@ export const Topbar = memo(function Topbar({
   onToggleReview,
   onEditConnection,
   onOpenMobilePair,
+  onOpenSettings,
 }: TopbarProps) {
   return (
     <header
@@ -86,21 +88,40 @@ export const Topbar = memo(function Topbar({
         )}
 
         {!isMobile && hasClient && (
-          <button
-            type="button"
-            className="win-btn topbar-pair-btn"
-            aria-label="Pair Mobile App (QR)"
-            title="Pair Mobile App (QR)"
-            onClick={onOpenMobilePair}
-          >
-            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <rect x="2" y="2" width="4.5" height="4.5" rx="0.6" stroke="currentColor" strokeWidth="1.3" />
-              <rect x="9.5" y="2" width="4.5" height="4.5" rx="0.6" stroke="currentColor" strokeWidth="1.3" />
-              <rect x="2" y="9.5" width="4.5" height="4.5" rx="0.6" stroke="currentColor" strokeWidth="1.3" />
-              <rect x="9.5" y="9.5" width="2" height="2" fill="currentColor" />
-              <rect x="12" y="12" width="2" height="2" fill="currentColor" />
-            </svg>
-          </button>
+          <>
+            <button
+              type="button"
+              className="win-btn topbar-pair-btn"
+              aria-label="Pair Mobile App (QR)"
+              title="Pair Mobile App (QR)"
+              onClick={onOpenMobilePair}
+            >
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <rect x="2" y="2" width="4.5" height="4.5" rx="0.6" stroke="currentColor" strokeWidth="1.3" />
+                <rect x="9.5" y="2" width="4.5" height="4.5" rx="0.6" stroke="currentColor" strokeWidth="1.3" />
+                <rect x="2" y="9.5" width="4.5" height="4.5" rx="0.6" stroke="currentColor" strokeWidth="1.3" />
+                <rect x="9.5" y="9.5" width="2" height="2" fill="currentColor" />
+                <rect x="12" y="12" width="2" height="2" fill="currentColor" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              className="win-btn topbar-pair-btn"
+              aria-label="Settings (Ctrl+,)"
+              title="Settings (Ctrl+,)"
+              onClick={onOpenSettings}
+            >
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <circle cx="8" cy="8" r="2.5" stroke="currentColor" strokeWidth="1.4" />
+                <path
+                  d="M8 1.5v1.8M8 12.7v1.8M1.5 8h1.8M12.7 8h1.8M3.4 3.4l1.3 1.3M11.3 11.3l1.3 1.3M12.6 3.4l-1.3 1.3M4.7 11.3l-1.3 1.3"
+                  stroke="currentColor"
+                  strokeWidth="1.4"
+                  strokeLinecap="round"
+                />
+              </svg>
+            </button>
+          </>
         )}
 
         {windowControls && (

@@ -31,6 +31,7 @@ export interface AntigravityProjectMeta {
   primaryPath: string | null;
   folderPaths: string[];
   archived: boolean;
+  settings?: Record<string, unknown>;
 }
 
 interface SummaryRow {
@@ -90,6 +91,7 @@ export function readAntigravityProjects(
         archived?: boolean;
         isArchived?: boolean;
         sidecar?: unknown;
+        settings?: unknown;
         projectResources?: {
           resources?: { folderUri?: string; gitFolder?: { folderUri?: string } }[];
         };
@@ -113,12 +115,35 @@ export function readAntigravityProjects(
         primaryPath: folderPaths[0] ?? null,
         folderPaths,
         archived: Boolean(raw.archived || raw.isArchived),
+        settings:
+          raw.settings && typeof raw.settings === "object" && !Array.isArray(raw.settings)
+            ? (raw.settings as Record<string, unknown>)
+            : {},
       });
     }
   } catch {
     // Ignore read errors
   }
   return result;
+}
+
+export function getAntigravityProjectForPath(
+  workspacePath: string,
+  projects = readAntigravityProjects(),
+): { id: string; settings: Record<string, unknown> } | null {
+  if (isHomeDir(workspacePath)) {
+    return null;
+  }
+  const target = pathKey(workspacePath);
+  for (const proj of projects.values()) {
+    if (proj.archived || proj.folderPaths.length === 0) {
+      continue;
+    }
+    if (proj.folderPaths.some((p) => pathKey(p) === target)) {
+      return { id: proj.id, settings: proj.settings ?? {} };
+    }
+  }
+  return null;
 }
 
 export function findAntigravityProjectIdForPath(

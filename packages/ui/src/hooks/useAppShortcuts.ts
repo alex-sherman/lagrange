@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, type Dispatch, type SetStateAction } from "react";
 import type { PaletteCommand } from "../components/QuickSwitcher";
 
-export type ModalMode = null | "sessions" | "commands" | "import" | "mobile-info";
+export type ModalMode = null | "sessions" | "commands" | "import" | "mobile-info" | "settings";
 
 interface AppCommand extends PaletteCommand {
   hotkey?: { key: string; shift?: boolean; alt?: boolean };
@@ -152,6 +152,14 @@ export function useAppShortcuts({
     }
 
     list.push(
+      {
+        id: "open-settings",
+        label: "Open Settings",
+        shortcut: "Ctrl+,",
+        hotkey: { key: "," },
+        run: () => setModalMode("settings"),
+        onHotkey: () => setModalMode((m) => (m === "settings" ? null : "settings")),
+      },
       {
         id: "focus-composer",
         label: "Focus Prompt Composer",

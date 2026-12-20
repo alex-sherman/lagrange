@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdirSync, rmSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { SessionEvent, WsServerMessage } from "@lagrange/shared";
 import type { AcpClientCallbacks, AcpSessionHandle } from "../src/acp-client";
@@ -585,6 +585,184 @@ describe("publicHost QR / lan-info config", () => {
       const info = (await res.json()) as { lanEnabled: boolean; urls: string[] };
       expect(info.lanEnabled).toBe(true);
       expect(info.urls[0]).toBe(`http://lagrange.mybox.ts.net:${srv.info.port}`);
+    } finally {
+      srv.stop();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("full-text message search & /config endpoints", () => {
+  test("GET /sessions/search matches message content across sessions with deduped snippets", async () => {
+    const dir = path.join(tmpRoot, "search-test");
+    mkdirSync(dir, { recursive: true });
+    const cfg = loadConfig(dir, { host: "127.0.0.1", port: 0, mock: true });
+    const srv = startDaemonServer({ dataDir: dir, config: cfg, token: "search-tok" });
+    const headers = {
+      Authorization: "Bearer search-tok",
+      "Content-Type": "application/json",
+    };
+    const base = `http://127.0.0.1:${srv.info.port}`;
+    try {
+      const wsRes = await fetch(`${base}/workspaces`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ path: dir, name: "SearchWS" }),
+      });
+      const { workspace } = (await wsRes.json()) as { workspace: { id: string } };
+
+      const s1Res = await fetch(`${base}/sessions`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ workspaceId: workspace.id, title: "Alpha" }),
+      });
+      const { session: s1 } = (await s1Res.json()) as { session: { id: string } };
+
+      const s2Res = await fetch(`${base}/sessions`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ workspaceId: workspace.id, title: "Beta" }),
+      });
+      const { session: s2 } = (await s2Res.json()) as { session: { id: string } };
+
+      await fetch(`${base}/sessions/${s1.id}/prompt`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ text: "Investigate the orbital_resonance_token bug" }),
+      });
+      await fetch(`${base}/sessions/${s2.id}/prompt`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ text: "Unrelated refactor notes" }),
+      });
+      // Wait for both mock turns to finish before stopping the daemon
+      for (let i = 0; i < 40; i++) {
+        const [r1, r2] = await Promise.all([
+          fetch(`${base}/sessions/${s1.id}`, { headers }).then((r) => r.json() as Promise<{ session: { status: string } }>),
+          fetch(`${base}/sessions/${s2.id}`, { headers }).then((r) => r.json() as Promise<{ session: { status: string } }>),
+        ]);
+        if (r1.session.status === "idle" && r2.session.status === "idle") {
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 25));
+      }
+
+      const searchRes = await fetch(`${base}/sessions/search?q=orbital_resonance_token`, {
+        headers,
+      });
+      expect(searchRes.status).toBe(200);
+      const { matches } = (await searchRes.json()) as {
+        matches: Array<{ sessionId: string; title: string; snippet: string }>;
+      };
+      expect(matches.length).toBe(1);
+      expect(matches[0]?.sessionId).toBe(s1.id);
+      expect(matches[0]?.snippet).toContain("orbital_resonance_token");
+    } finally {
+      srv.stop();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("GET /config and POST /config update live settings and flag restart for bridge changes", async () => {
+    const dir = path.join(tmpRoot, "config-api-test");
+    mkdirSync(dir, { recursive: true });
+    const cfg = loadConfig(dir, { host: "127.0.0.1", port: 0, mock: true });
+    const srv = startDaemonServer({ dataDir: dir, config: cfg, token: "cfg-tok" });
+    const headers = {
+      Authorization: "Bearer cfg-tok",
+      "Content-Type": "application/json",
+    };
+    const base = `http://127.0.0.1:${srv.info.port}`;
+    try {
+      const getRes = await fetch(`${base}/config`, { headers });
+      expect(getRes.status).toBe(200);
+      const initial = (await getRes.json()) as {
+        config: { autoApprove: boolean; scanDepth: number; publicHost?: string };
+      };
+      expect(initial.config.autoApprove).toBe(true);
+      expect(initial.config.scanDepth).toBe(3);
+
+      const postRes = await fetch(`${base}/config`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          publicHost: "https://lagrange.example.com",
+          scanDepth: 5,
+          autoApprove: false,
+        }),
+      });
+      expect(postRes.status).toBe(200);
+      const updated = (await postRes.json()) as {
+        config: { autoApprove: boolean; scanDepth: number; publicHost?: string };
+        restartRequired: boolean;
+      };
+      expect(updated.restartRequired).toBe(false);
+      expect(updated.config.publicHost).toBe("https://lagrange.example.com");
+      expect(updated.config.scanDepth).toBe(5);
+      expect(updated.config.autoApprove).toBe(false);
+
+      // Verify /lan-info immediately reflects the updated publicHost
+      const lanRes = await fetch(`${base}/lan-info`, { headers });
+      const lan = (await lanRes.json()) as { urls: string[]; lanEnabled: boolean };
+      expect(lan.lanEnabled).toBe(true);
+      expect(lan.urls[0]).toBe("https://lagrange.example.com");
+
+      // Bridge updates persist and report restartRequired: true
+      const bridgeRes = await fetch(`${base}/config`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          discord: {
+            enabled: true,
+            botToken: "test-token",
+            allowedUserIds: ["111", "222"],
+            chatModel: "gemini-4-hydrogen",
+            threadModel: "gemini-4-neon",
+          },
+        }),
+      });
+      expect(bridgeRes.status).toBe(200);
+      const bridgeOut = (await bridgeRes.json()) as {
+        config: { discord?: { enabled: boolean; allowedUserIds: string[] } };
+        restartRequired: boolean;
+      };
+      expect(bridgeOut.restartRequired).toBe(true);
+      expect(bridgeOut.config.discord?.enabled).toBe(true);
+      expect(bridgeOut.config.discord?.allowedUserIds).toEqual(["111", "222"]);
+
+      // Verify GET /config/projects inspects workspace MCP servers (including disabled ones)
+      const wsDir = path.join(dir, "sample-project");
+      mkdirSync(path.join(wsDir, ".agents"), { recursive: true });
+      writeFileSync(
+        path.join(wsDir, ".agents", "mcp_config.json"),
+        JSON.stringify({
+          mcpServers: {
+            "my-ws-mcp": { command: "bun", args: ["run", "server.ts"] },
+            "disabled-mcp": { command: "node", args: ["old.js"], disabled: true },
+          },
+        }),
+      );
+      await fetch(`${base}/workspaces`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ path: wsDir, name: "SampleProject" }),
+      });
+
+      const projRes = await fetch(`${base}/config/projects`, { headers });
+      expect(projRes.status).toBe(200);
+      const projData = (await projRes.json()) as {
+        globalMcpServers: Array<{ name: string; scope: string; enabled: boolean }>;
+        projects: Array<{
+          name: string;
+          path: string;
+          mcpServers: Array<{ name: string; scope: string; enabled: boolean }>;
+        }>;
+      };
+      expect(projData.globalMcpServers.some((m) => m.name === "lagrange" && m.scope === "builtin")).toBe(true);
+      const sample = projData.projects.find((p) => p.name === "SampleProject");
+      expect(sample).toBeDefined();
+      expect(sample?.mcpServers.find((m) => m.name === "my-ws-mcp")?.enabled).toBe(true);
+      expect(sample?.mcpServers.find((m) => m.name === "disabled-mcp")?.enabled).toBe(false);
     } finally {
       srv.stop();
       rmSync(dir, { recursive: true, force: true });

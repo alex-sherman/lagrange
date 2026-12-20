@@ -300,3 +300,69 @@ export interface AcpListedSession {
   title: string;
   updatedAt: string;
 }
+
+export interface SessionSearchMatch {
+  sessionId: string;
+  workspaceId: string;
+  title: string;
+  snippet: string;
+  matchedAt: number;
+  eventType: "user_message" | "agent_message";
+}
+
+export interface EditableSlackConfig {
+  enabled: boolean;
+  appToken: string;
+  botToken: string;
+  workspacePath?: string;
+  allowedUserIds: string[];
+  model?: string;
+}
+
+export interface EditableDiscordConfig {
+  enabled: boolean;
+  botToken: string;
+  allowedUserIds: string[];
+  chatModel?: string;
+  threadModel?: string;
+}
+
+export interface EditableDaemonConfig {
+  publicHost?: string;
+  autoApprove: boolean;
+  scanDepth: number;
+  slack?: EditableSlackConfig;
+  discord?: EditableDiscordConfig;
+}
+
+export type McpServerScope =
+  | "builtin"
+  | "global"
+  | "global-plugin"
+  | "workspace"
+  | "workspace-plugin";
+
+export interface McpServerInfo {
+  name: string;
+  command: string;
+  args: string[];
+  scope: McpServerScope;
+  source: string;
+  enabled: boolean;
+  disabledReason?: string;
+}
+
+export interface ProjectSettingsSummary {
+  workspaceId: string;
+  name: string;
+  path: string;
+  folders: string[];
+  antigravityProjectId: string | null;
+  antigravitySettings: Record<string, unknown>;
+  mcpServers: McpServerInfo[];
+}
+
+export interface ProjectsSettingsResponse {
+  globalMcpServers: McpServerInfo[];
+  projects: ProjectSettingsSummary[];
+}

@@ -7,6 +7,7 @@ import type {
   SessionEvent,
   SessionEventPayload,
   SessionEventsPage,
+  SessionSearchMatch,
   SessionStatus,
   SessionSummary,
   Workspace,
@@ -514,5 +515,64 @@ export class Store {
 
     collected.reverse();
     return { events: collected, hasMore };
+  }
+
+  searchSessionMessages(query: string, limit = 20): SessionSearchMatch[] {
+    const trimmed = query.trim();
+    if (trimmed.length < 2) {
+      return [];
+    }
+    const lowerQuery = trimmed.toLowerCase();
+    const maxRows = Math.min(Math.max(limit * 10, 50), 500);
+    const rows = this.db
+      .query<
+        {
+          session_id: string;
+          workspace_id: string;
+          title: string;
+          ts: number;
+          type: string;
+          text: string;
+        },
+        [string, number]
+      >(
+        `SELECT e.session_id, s.workspace_id, s.title, e.ts, e.type,
+                json_extract(e.payload, '$.text') AS text
+         FROM events e
+         JOIN sessions s ON s.id = e.session_id
+         WHERE e.type IN ('user_message', 'agent_message_chunk')
+           AND instr(lower(json_extract(e.payload, '$.text')), ?) > 0
+         ORDER BY e.ts DESC, e.seq DESC
+         LIMIT ?`,
+      )
+      .all(lowerQuery, maxRows);
+
+    const seen = new Set<string>();
+    const matches: SessionSearchMatch[] = [];
+    for (const row of rows) {
+      if (seen.has(row.session_id) || typeof row.text !== "string") {
+        continue;
+      }
+      seen.add(row.session_id);
+      const compact = row.text.replace(/\s+/g, " ").trim();
+      const idx = compact.toLowerCase().indexOf(lowerQuery);
+      const radius = 56;
+      const start = idx === -1 ? 0 : Math.max(0, idx - radius);
+      const end = idx === -1 ? Math.min(compact.length, 120) : Math.min(compact.length, idx + trimmed.length + radius);
+      const prefix = start > 0 ? "…" : "";
+      const suffix = end < compact.length ? "…" : "";
+      matches.push({
+        sessionId: row.session_id,
+        workspaceId: row.workspace_id,
+        title: row.title,
+        snippet: `${prefix}${compact.slice(start, end)}${suffix}`,
+        matchedAt: row.ts,
+        eventType: row.type === "user_message" ? "user_message" : "agent_message",
+      });
+      if (matches.length >= limit) {
+        break;
+      }
+    }
+    return matches;
   }
 }

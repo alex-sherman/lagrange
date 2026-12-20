@@ -2,6 +2,12 @@ import { describe, expect, test } from "bun:test";
 import type { GitRepoSummary, SessionEvent } from "@lagrange/shared";
 import { buildTimeline, formatToolDuration } from "../src/components/chat-timeline";
 import {
+  clearComposerDraft,
+  getComposerDraftKey,
+  loadComposerDraft,
+  saveComposerDraft,
+} from "../src/components/composer-drafts";
+import {
   buildRepoFileTree,
   formatReviewLineTag,
   formatReviewPrompt,
@@ -227,5 +233,34 @@ describe("resolveSessionAssetSrc", () => {
     expect(resolveSessionAssetSrc(buildUrl, "s1", "./renders/case.stl")).toBe(
       "/sessions/s1/artifacts/file?name=renders/case.stl",
     );
+  });
+});
+
+describe("composer-drafts", () => {
+  test("isolates drafts per conversation and per draft workspace, and clears cleanly", () => {
+    const k1 = getComposerDraftKey({ id: "sess-1", workspaceId: "ws-a" });
+    const k2 = getComposerDraftKey({ id: "sess-2", workspaceId: "ws-a" });
+    const d1 = getComposerDraftKey({ id: "draft", workspaceId: "ws-a" });
+    const d2 = getComposerDraftKey({ id: "draft", workspaceId: "ws-b" });
+
+    expect(k1).toBe("sess-1");
+    expect(d1).toBe("draft:ws-a");
+    expect(d2).toBe("draft:ws-b");
+
+    saveComposerDraft(k1, { text: "hello session 1", attachments: [] });
+    saveComposerDraft(k2, { text: "hello session 2", attachments: [] });
+    saveComposerDraft(d1, { text: "new prompt for ws-a", attachments: [] });
+
+    expect(loadComposerDraft(k1).text).toBe("hello session 1");
+    expect(loadComposerDraft(k2).text).toBe("hello session 2");
+    expect(loadComposerDraft(d1).text).toBe("new prompt for ws-a");
+    expect(loadComposerDraft(d2).text).toBe("");
+
+    clearComposerDraft(k1);
+    expect(loadComposerDraft(k1).text).toBe("");
+    expect(loadComposerDraft(k2).text).toBe("hello session 2");
+
+    clearComposerDraft(k2);
+    clearComposerDraft(d1);
   });
 });

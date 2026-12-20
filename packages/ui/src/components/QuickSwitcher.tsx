@@ -1,5 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { AcpListedSession, SessionSummary, Workspace } from "@lagrange/shared";
+import type {
+  AcpListedSession,
+  SessionSearchMatch,
+  SessionSummary,
+  Workspace,
+} from "@lagrange/shared";
 import { SessionRow, type SessionRowMeta } from "./SessionRow";
 
 export interface PaletteCommand {
@@ -19,6 +24,7 @@ interface QuickSwitcherProps {
   loadingExternal?: boolean;
   commands: PaletteCommand[];
   onSelectSession: (session: SessionSummary) => void;
+  onSearchSessions?: (query: string) => Promise<SessionSearchMatch[]>;
   onImportSession?: (session: AcpListedSession) => void;
   onClose: () => void;
 }
@@ -27,6 +33,7 @@ interface RowItem {
   id: string;
   title: string;
   subtitle?: string;
+  snippet?: string;
   badge?: string;
   session?: SessionSummary;
   run: () => void;
@@ -55,11 +62,15 @@ export function QuickSwitcher({
   loadingExternal = false,
   commands,
   onSelectSession,
+  onSearchSessions,
   onImportSession,
   onClose,
 }: QuickSwitcherProps) {
   const [query, setQuery] = useState("");
   const [selectedIdx, setSelectedIdx] = useState(0);
+  const [messageMatches, setMessageMatches] = useState<SessionSearchMatch[]>([]);
+  const [searchingMessages, setSearchingMessages] = useState(false);
+  const searchReqIdRef = useRef(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const rowRefs = useRef<Array<HTMLButtonElement | null>>([]);
@@ -70,7 +81,39 @@ export function QuickSwitcher({
     inputRef.current?.focus();
   }, []);
 
+  useEffect(() => {
+    const trimmed = query.trim();
+    if (mode !== "sessions" || !onSearchSessions || trimmed.length < 2) {
+      searchReqIdRef.current += 1;
+      setMessageMatches([]);
+      setSearchingMessages(false);
+      return;
+    }
+    const reqId = ++searchReqIdRef.current;
+    setSearchingMessages(true);
+    const timer = setTimeout(() => {
+      void onSearchSessions(trimmed)
+        .then((matches) => {
+          if (reqId === searchReqIdRef.current) {
+            setMessageMatches(matches);
+          }
+        })
+        .catch(() => {
+          if (reqId === searchReqIdRef.current) {
+            setMessageMatches([]);
+          }
+        })
+        .finally(() => {
+          if (reqId === searchReqIdRef.current) {
+            setSearchingMessages(false);
+          }
+        });
+    }, 150);
+    return () => clearTimeout(timer);
+  }, [mode, query, onSearchSessions]);
+
   const wsMap = useMemo(() => new Map(workspaces.map((w) => [w.id, w])), [workspaces]);
+  const sessionMap = useMemo(() => new Map(sessions.map((s) => [s.id, s])), [sessions]);
 
   const rows = useMemo<RowItem[]>(() => {
     if (mode === "import") {
@@ -126,7 +169,7 @@ export function QuickSwitcher({
         return p !== 0 ? p : b.updatedAt - a.updatedAt;
       });
 
-    return sorted
+    const titleRows: RowItem[] = sorted
       .filter((s) => {
         const ws = wsMap.get(s.workspaceId);
         return scoreMatch(
@@ -148,6 +191,36 @@ export function QuickSwitcher({
           },
         };
       });
+
+    if (query.trim().length < 2 || messageMatches.length === 0) {
+      return titleRows;
+    }
+
+    const existingIds = new Set(titleRows.map((r) => r.id));
+    const snippetRows: RowItem[] = [];
+    for (const match of messageMatches) {
+      if (existingIds.has(match.sessionId) || match.sessionId === activeSessionId) {
+        continue;
+      }
+      const sess = sessionMap.get(match.sessionId);
+      if (!sess) {
+        continue;
+      }
+      const ws = wsMap.get(sess.workspaceId);
+      snippetRows.push({
+        id: `msg:${match.sessionId}`,
+        title: sess.title,
+        subtitle: ws?.name ?? "",
+        snippet: match.snippet,
+        badge: sess.archived ? "archived" : undefined,
+        session: sess,
+        run: () => {
+          onSelectSession(sess);
+          onClose();
+        },
+      });
+    }
+    return [...titleRows, ...snippetRows];
   }, [
     mode,
     commands,
@@ -155,6 +228,8 @@ export function QuickSwitcher({
     activeSessionId,
     externalSessions,
     wsMap,
+    sessionMap,
+    messageMatches,
     query,
     onSelectSession,
     onImportSession,
@@ -230,7 +305,7 @@ export function QuickSwitcher({
               ? "Run a Lagrange command..."
               : mode === "import"
                 ? "Import an Antigravity conversation..."
-                : "Switch session (type to fuzzy filter)..."
+                : "Switch session or search messages..."
           }
           value={query}
           onChange={(e) => setQuery(e.target.value)}
@@ -243,7 +318,9 @@ export function QuickSwitcher({
           )}
           {!(mode === "import" && loadingExternal) && rows.length === 0 && (
             <div style={{ padding: 14, color: "var(--text-muted)", fontSize: 12.5 }}>
-              No matching {mode === "commands" ? "commands" : "sessions"}.
+              {mode === "sessions" && searchingMessages
+                ? "Searching messages..."
+                : `No matching ${mode === "commands" ? "commands" : "sessions"}.`}
             </div>
           )}
           {rows.map((row, idx) => {
@@ -259,6 +336,27 @@ export function QuickSwitcher({
 
             if (row.session) {
               const sess = row.session;
+              if (row.snippet) {
+                return (
+                  <button
+                    key={row.id}
+                    ref={(el) => {
+                      rowRefs.current[idx] = el;
+                    }}
+                    type="button"
+                    className={`modal-row modal-search-row${idx === selectedIdx ? " selected" : ""}`}
+                    onMouseMove={onRowMouseMove}
+                    onClick={row.run}
+                  >
+                    <div className="modal-search-row-head">
+                      <span className="modal-search-row-title">{row.title}</span>
+                      {row.subtitle && <span className="modal-row-sub">· {row.subtitle}</span>}
+                      {row.badge && <span className="kbd">{row.badge}</span>}
+                    </div>
+                    <div className="modal-search-row-snippet">{row.snippet}</div>
+                  </button>
+                );
+              }
               return (
                 <SessionRow
                   key={row.id}

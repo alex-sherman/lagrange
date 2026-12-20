@@ -12,6 +12,12 @@ import {
 } from "@lagrange/shared";
 import { handleScrollKey, isTypingTarget } from "../utils";
 import { buildTimeline } from "./chat-timeline";
+import {
+  clearComposerDraft,
+  getComposerDraftKey,
+  loadComposerDraft,
+  saveComposerDraft,
+} from "./composer-drafts";
 import { Dropdown } from "./Dropdown";
 import { Markdown } from "./Markdown";
 import { QuestionCard } from "./QuestionCard";
@@ -318,15 +324,49 @@ export function ChatView({
   onOpenArtifact,
   resolveImageSrc,
 }: ChatViewProps) {
-  const [text, setText] = useState("");
-  const [attachments, setAttachments] = useState<PromptAttachment[]>([]);
+  const draftKey = getComposerDraftKey(session);
+  const [text, setText] = useState(() => loadComposerDraft(draftKey).text);
+  const [attachments, setAttachments] = useState<PromptAttachment[]>(
+    () => loadComposerDraft(draftKey).attachments,
+  );
   const [sendError, setSendError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const streamRef = useRef<HTMLDivElement | null>(null);
   const prevSessionIdRef = useRef<string | null>(null);
+  const prevDraftKeyRef = useRef<string>(draftKey);
+  const draftKeyRef = useRef<string>(draftKey);
+  draftKeyRef.current = draftKey;
+  const textRef = useRef<string>(text);
+  textRef.current = text;
+  const attachmentsRef = useRef<PromptAttachment[]>(attachments);
+  attachmentsRef.current = attachments;
   const savedScrollTopRef = useRef<number>(0);
   const wasHiddenRef = useRef<boolean>(hidden);
   const timeline = useMemo(() => buildTimeline(events), [events]);
+
+  useEffect(() => {
+    if (prevDraftKeyRef.current === draftKey) {
+      return;
+    }
+    prevDraftKeyRef.current = draftKey;
+    const loaded = loadComposerDraft(draftKey);
+    setText(loaded.text);
+    setAttachments(loaded.attachments);
+    setSendError(null);
+  }, [draftKey]);
+
+  const updateText = (next: string) => {
+    setText(next);
+    saveComposerDraft(draftKeyRef.current, { text: next, attachments: attachmentsRef.current });
+  };
+
+  const updateAttachments = (updater: (prev: PromptAttachment[]) => PromptAttachment[]) => {
+    setAttachments((prev) => {
+      const next = updater(prev);
+      saveComposerDraft(draftKeyRef.current, { text: textRef.current, attachments: next });
+      return next;
+    });
+  };
 
   useLayoutEffect(() => {
     const el = streamRef.current;
@@ -410,6 +450,7 @@ export function ChatView({
     if (sending || (!trimmed && attachments.length === 0 && reviewComments.length === 0)) {
       return;
     }
+    const submitKey = draftKeyRef.current;
     const prevText = text;
     const prevAttachments = attachments;
     const reviewBlock = reviewComments.length > 0 ? formatReviewPrompt(reviewComments) : "";
@@ -423,6 +464,7 @@ export function ChatView({
     setSending(true);
     setText("");
     setAttachments([]);
+    clearComposerDraft(submitKey);
     if (streamRef.current) {
       streamRef.current.scrollTop = 0;
       savedScrollTopRef.current = 0;
@@ -433,9 +475,12 @@ export function ChatView({
         onClearReviewComments?.();
       }
     } catch (err) {
-      setText(prevText);
-      setAttachments(prevAttachments);
-      setSendError(errorMessage(err));
+      saveComposerDraft(submitKey, { text: prevText, attachments: prevAttachments });
+      if (draftKeyRef.current === submitKey) {
+        setText(prevText);
+        setAttachments(prevAttachments);
+        setSendError(errorMessage(err));
+      }
     } finally {
       setSending(false);
     }
@@ -453,7 +498,7 @@ export function ChatView({
         const result = String(reader.result ?? "");
         const comma = result.indexOf(",");
         if (comma === -1) return;
-        setAttachments((prev) => [
+        updateAttachments((prev) => [
           ...prev,
           {
             type: "image",
@@ -636,7 +681,7 @@ export function ChatView({
             )}
             <AttachmentRow
               attachments={attachments}
-              onRemove={(idx) => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
+              onRemove={(idx) => updateAttachments((prev) => prev.filter((_, i) => i !== idx))}
             />
 
             <textarea
@@ -644,7 +689,7 @@ export function ChatView({
               rows={1}
               className="composer-textarea"
               value={text}
-              onChange={(e) => setText(e.target.value)}
+              onChange={(e) => updateText(e.target.value)}
               onPaste={handlePaste}
               onKeyDown={(e) => {
                 if (e.key === "Enter" && !e.shiftKey) {

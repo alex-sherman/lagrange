@@ -3,13 +3,16 @@ import type {
   ChatBinding,
   ChatPlatform,
   ConfigOption,
+  EditableDaemonConfig,
   GitFileDiff,
   GitFileSection,
   GitRepoSummary,
   LanInfo,
+  ProjectsSettingsResponse,
   PromptPayload,
   SessionArtifact,
   SessionEventsPage,
+  SessionSearchMatch,
   SessionSummary,
   SessionVcsStatus,
   Workspace,
@@ -412,6 +415,36 @@ export class LagrangeClient {
 
   async deleteSession(sessionId: string): Promise<void> {
     await this.request(`/sessions/${sessionId}`, { method: "DELETE" });
+  }
+
+  async searchSessions(query: string, limit = 20): Promise<SessionSearchMatch[]> {
+    const trimmed = query.trim();
+    if (trimmed.length < 2) {
+      return [];
+    }
+    const qs = new URLSearchParams({ q: trimmed, limit: String(limit) });
+    const res = await this.request<{ matches: SessionSearchMatch[] }>(
+      `/sessions/search?${qs.toString()}`,
+    );
+    return res.matches;
+  }
+
+  async getConfig(): Promise<EditableDaemonConfig> {
+    const res = await this.request<{ config: EditableDaemonConfig }>("/config");
+    return res.config;
+  }
+
+  async updateConfig(
+    patch: Partial<EditableDaemonConfig>,
+  ): Promise<{ config: EditableDaemonConfig; restartRequired: boolean }> {
+    return this.request<{ config: EditableDaemonConfig; restartRequired: boolean }>("/config", {
+      method: "POST",
+      body: JSON.stringify(patch),
+    });
+  }
+
+  async getProjectSettings(): Promise<ProjectsSettingsResponse> {
+    return this.request<ProjectsSettingsResponse>("/config/projects");
   }
 
   async renameWorkspace(workspaceId: string, name: string): Promise<Workspace> {

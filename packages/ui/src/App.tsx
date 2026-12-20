@@ -6,6 +6,7 @@ import { ConnectionScreen } from "./components/ConnectionScreen";
 import { MobileConnectModal } from "./components/MobileConnectModal";
 import { QuickSwitcher } from "./components/QuickSwitcher";
 import { ReviewView } from "./components/ReviewView";
+import { SettingsModal } from "./components/SettingsModal";
 import { Sidebar } from "./components/Sidebar";
 import { Topbar } from "./components/Topbar";
 import { useAppShortcuts, type ModalMode } from "./hooks/useAppShortcuts";
@@ -256,6 +257,18 @@ function AppInner({ platform }: AppProps) {
     () => artifacts.setArtifactsOpen(false),
     [artifacts.setArtifactsOpen],
   );
+  const openSettingsModal = useCallback(() => {
+    setModalMode("settings");
+  }, []);
+  const handleSearchSessions = useCallback(
+    async (q: string) => {
+      if (!daemon.client) {
+        return [];
+      }
+      return daemon.client.searchSessions(q);
+    },
+    [daemon.client],
+  );
 
   const draftProjectPicker = useMemo(
     () => ({
@@ -358,6 +371,7 @@ function AppInner({ platform }: AppProps) {
         onToggleReview={toggleReviewMode}
         onEditConnection={openConnectionEditor}
         onOpenMobilePair={openMobilePairModal}
+        onOpenSettings={openSettingsModal}
       />
 
       <div
@@ -492,7 +506,7 @@ function AppInner({ platform }: AppProps) {
         )}
       </div>
 
-      {modalMode && modalMode !== "mobile-info" && (
+      {modalMode && modalMode !== "mobile-info" && modalMode !== "settings" && (
         <QuickSwitcher
           mode={modalMode}
           workspaces={ws.workspaces}
@@ -503,6 +517,7 @@ function AppInner({ platform }: AppProps) {
           loadingExternal={ws.loadingExternal}
           commands={commands}
           onSelectSession={ws.handleSelectSession}
+          onSearchSessions={handleSearchSessions}
           onImportSession={(ext) => void ws.handleImportSession(ext)}
           onClose={() => setModalMode(null)}
         />
@@ -510,6 +525,14 @@ function AppInner({ platform }: AppProps) {
 
       {modalMode === "mobile-info" && daemon.client && (
         <MobileConnectModal client={daemon.client} onClose={() => setModalMode(null)} />
+      )}
+
+      {modalMode === "settings" && daemon.client && (
+        <SettingsModal
+          client={daemon.client}
+          activeWorkspaceId={ws.activeWorkspace?.id ?? null}
+          onClose={() => setModalMode(null)}
+        />
       )}
     </div>
   );

@@ -1,5 +1,6 @@
 import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
+import type { McpServerInfo, McpServerScope } from "@lagrange/shared";
 import type { AcpMcpServerConfig } from "./acp-client";
 import { geminiPath, readJsonFile } from "./utils";
 
@@ -130,4 +131,172 @@ export function loadWorkspaceMcpServers(
   }
 
   return result;
+}
+
+function inspectMcpConfigFile(
+  filePath: string,
+  scope: McpServerScope,
+  source: string,
+  pluginDisabledReason?: string,
+): McpServerInfo[] {
+  const parsed = readJsonFile<RawMcpConfigFile>(filePath);
+  if (!parsed?.mcpServers || typeof parsed.mcpServers !== "object") {
+    return [];
+  }
+  const out: McpServerInfo[] = [];
+  for (const [name, raw] of Object.entries(parsed.mcpServers)) {
+    if (!raw || typeof raw !== "object") {
+      continue;
+    }
+    const command = typeof raw.command === "string" ? raw.command.trim() : "";
+    const args = Array.isArray(raw.args)
+      ? raw.args.filter((a): a is string => typeof a === "string")
+      : [];
+    const entryDisabled = raw.disabled === true;
+    const disabledReason = pluginDisabledReason ?? (entryDisabled ? "disabled in config" : undefined);
+    out.push({
+      name,
+      command: command || "(stdio/http)",
+      args,
+      scope,
+      source,
+      enabled: !disabledReason,
+      ...(disabledReason ? { disabledReason } : {}),
+    });
+  }
+  return out;
+}
+
+function inspectPluginsDir(
+  pluginsDir: string,
+  scope: McpServerScope,
+  disabledPlugins: Set<string>,
+): McpServerInfo[] {
+  if (!existsSync(pluginsDir)) {
+    return [];
+  }
+  const out: McpServerInfo[] = [];
+  try {
+    for (const entry of readdirSync(pluginsDir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) {
+        continue;
+      }
+      const pluginDir = path.join(pluginsDir, entry.name);
+      const manifest = readJsonFile<{ disabled?: boolean }>(path.join(pluginDir, "plugin.json"));
+      const disabledReason = disabledPlugins.has(entry.name)
+        ? "plugin disabled in global config"
+        : manifest?.disabled === true
+          ? "plugin disabled in plugin.json"
+          : undefined;
+      out.push(
+        ...inspectMcpConfigFile(
+          path.join(pluginDir, "mcp_config.json"),
+          scope,
+          entry.name,
+          disabledReason,
+        ),
+      );
+    }
+  } catch {
+    // Ignore unreadable plugins directory
+  }
+  return out;
+}
+
+export function inspectGlobalMcpServers(
+  appDataDir = "antigravity",
+  disabledPluginsOverride?: Set<string>,
+): McpServerInfo[] {
+  const disabledPlugins = disabledPluginsOverride ?? readDisabledPlugins();
+  const out: McpServerInfo[] = [
+    {
+      name: "lagrange",
+      command: "bun",
+      args: ["run", "mcp-server.ts"],
+      scope: "builtin",
+      source: "built-in",
+      enabled: true,
+    },
+  ];
+
+  const seen = new Set<string>(["lagrange"]);
+  const pushUnique = (items: McpServerInfo[]) => {
+    for (const item of items) {
+      const key = `${item.name}::${item.source}`;
+      if (seen.has(key)) {
+        continue;
+      }
+      seen.add(key);
+      out.push(item);
+    }
+  };
+
+  pushUnique(
+    inspectMcpConfigFile(
+      geminiPath("config", "mcp_config.json"),
+      "global",
+      "~/.gemini/config/mcp_config.json",
+    ),
+  );
+  pushUnique(
+    inspectMcpConfigFile(
+      geminiPath(appDataDir, "mcp_config.json"),
+      "global",
+      `~/.gemini/${appDataDir}/mcp_config.json`,
+    ),
+  );
+  pushUnique(
+    inspectPluginsDir(geminiPath("config", "plugins"), "global-plugin", disabledPlugins),
+  );
+
+  return out;
+}
+
+export function inspectWorkspaceMcpServers(
+  dirs: string[],
+  disabledPluginsOverride?: Set<string>,
+): McpServerInfo[] {
+  const disabledPlugins = disabledPluginsOverride ?? readDisabledPlugins();
+  const seenDirs = new Set<string>();
+  const seenKeys = new Set<string>();
+  const out: McpServerInfo[] = [];
+
+  const pushUnique = (items: McpServerInfo[]) => {
+    for (const item of items) {
+      const key = `${item.name}::${item.source}`;
+      if (seenKeys.has(key)) {
+        continue;
+      }
+      seenKeys.add(key);
+      out.push(item);
+    }
+  };
+
+  for (const rawDir of dirs) {
+    if (!rawDir) {
+      continue;
+    }
+    const dir = path.resolve(rawDir);
+    const key = process.platform === "win32" ? dir.toLowerCase() : dir;
+    if (seenDirs.has(key) || !existsSync(dir)) {
+      continue;
+    }
+    seenDirs.add(key);
+    const agentsDir = path.join(dir, ".agents");
+    if (!existsSync(agentsDir)) {
+      continue;
+    }
+    pushUnique(
+      inspectMcpConfigFile(
+        path.join(agentsDir, "mcp_config.json"),
+        "workspace",
+        ".agents/mcp_config.json",
+      ),
+    );
+    pushUnique(
+      inspectPluginsDir(path.join(agentsDir, "plugins"), "workspace-plugin", disabledPlugins),
+    );
+  }
+
+  return out;
 }
