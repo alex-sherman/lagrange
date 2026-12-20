@@ -27,6 +27,7 @@ const builds = await Promise.all([
     outdir: distRenderer,
     target: "browser",
     format: "esm",
+    splitting: true,
     sourcemap: "inline",
   }),
   Bun.build({

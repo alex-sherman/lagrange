@@ -2,6 +2,7 @@ import React, { useMemo, useRef, useState } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { usePlatform } from "../platform";
+import { MermaidBlock } from "./MermaidBlock";
 import { StlViewer } from "./StlViewer";
 
 const REMARK_PLUGINS = [remarkGfm];
@@ -178,6 +179,9 @@ export const Markdown = React.memo(function Markdown({
         const className = child?.props?.className ?? "";
         const lang = /language-([\w-]+)/.exec(className)?.[1] ?? "text";
         const code = String(child?.props?.children ?? "").replace(/\n$/, "");
+        if (lang.toLowerCase() === "mermaid") {
+          return <MermaidBlock code={code} />;
+        }
         if (lang.toLowerCase() === "stl") {
           const lines = code
             .split(/\r?\n/)

@@ -666,3 +666,26 @@
   font-family: var(--font-mono);
   padding: 2px 4px;
 }
+
+.mermaid-stage {
+  padding: 16px;
+  background: var(--bg-main);
+  overflow-x: auto;
+  display: flex;
+  justify-content: center;
+  --pele-bg: var(--bg-main);
+  --pele-fg: var(--text-heading);
+  --pele-muted: var(--text-muted);
+  --pele-line: var(--green-text);
+  --pele-surface: var(--bg-card);
+  --pele-surface-alt: var(--bg-canvas);
+  --pele-border: var(--green-forest);
+  --pele-accent: var(--green-neon);
+  --pele-font: var(--font-sans);
+  --pele-radius: 6px;
+}
+
+.mermaid-stage svg {
+  max-width: 100%;
+  height: auto;
+}

@@ -7,6 +7,7 @@
   "types": "./src/index.ts",
   "dependencies": {
     "@lagrange/shared": "workspace:*",
+    "pele": "^1.13.0",
     "qrcode": "^1.5.4",
     "react": "^19.1.0",
     "react-markdown": "^10.1.0",
