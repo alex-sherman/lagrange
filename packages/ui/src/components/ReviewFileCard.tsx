@@ -1,5 +1,5 @@
 import type React from "react";
-import { Fragment, useState } from "react";
+import { Fragment, memo, useCallback, useState } from "react";
 import { MAX_DIFF_LINES, type GitFileEntry } from "@lagrange/shared";
 import {
   cellClass,
@@ -78,11 +78,13 @@ interface ReviewFileCardProps {
   draftTarget: CommentDraftTarget | null;
   editingCommentId: string | null;
   canOpenInEditor: boolean;
-  onRegisterRef: (el: HTMLDivElement | null) => void;
-  onToggleCollapse: () => void;
-  onOpenInEditor: (line?: number) => void;
+  onRegisterRef: (fileKey: string, el: HTMLDivElement | null) => void;
+  onToggleCollapse: (fileKey: string, fileIdx: number) => void;
+  onOpenInEditor: (absPath: string, line?: number) => void;
   onLineClick: (
     e: React.MouseEvent,
+    fileKey: string,
+    displayPath: string,
     side: "old" | "new",
     lineNum: number | null | undefined,
   ) => void;
@@ -94,10 +96,11 @@ interface ReviewFileCardProps {
   onCancelDraftComment: () => void;
 }
 
-export function ReviewFileCard({
+export const ReviewFileCard = memo(function ReviewFileCard({
   fileKey,
   file,
   displayPath,
+  fileIdx,
   isFocused,
   isCollapsed,
   diffLayout,
@@ -119,6 +122,10 @@ export function ReviewFileCard({
 }: ReviewFileCardProps) {
   const diff = entry?.diff;
   const fileCommentCount = fileComments.length;
+  const registerEl = useCallback(
+    (el: HTMLDivElement | null) => onRegisterRef(fileKey, el),
+    [onRegisterRef, fileKey],
+  );
 
   const renderInlineComments = (
     colSpan: number,
@@ -225,7 +232,8 @@ export function ReviewFileCard({
 
   return (
     <div
-      ref={onRegisterRef}
+      ref={registerEl}
+      data-file-key={fileKey}
       className={`diff-file-card${isCollapsed ? " collapsed" : ""}${isFocused ? " focused" : ""}`}
     >
       <div className="diff-file-card-head">
@@ -233,7 +241,7 @@ export function ReviewFileCard({
           type="button"
           className="diff-file-toggle"
           aria-expanded={!isCollapsed}
-          onClick={onToggleCollapse}
+          onClick={() => onToggleCollapse(fileKey, fileIdx)}
           title={displayPath}
         >
           {file.touchedBySession && (
@@ -262,7 +270,7 @@ export function ReviewFileCard({
               type="button"
               className="icon-btn"
               title="Open in editor"
-              onClick={() => onOpenInEditor(diff?.hunks[0]?.newStart)}
+              onClick={() => onOpenInEditor(file.absPath, diff?.hunks[0]?.newStart)}
             >
               ↗
             </button>
@@ -324,7 +332,7 @@ export function ReviewFileCard({
                                   title={
                                     num ? "Click to comment (Shift+click for range)" : undefined
                                   }
-                                  onClick={(e) => onLineClick(e, side, num)}
+                                  onClick={(e) => onLineClick(e, fileKey, displayPath, side, num)}
                                 >
                                   {num ?? ""}
                                 </td>
@@ -367,7 +375,7 @@ export function ReviewFileCard({
                                       ? "Click to comment on old line (Shift+click for range)"
                                       : undefined
                                   }
-                                  onClick={(e) => onLineClick(e, "old", row.left.num)}
+                                  onClick={(e) => onLineClick(e, fileKey, displayPath, "old", row.left.num)}
                                 >
                                   {row.left.num ?? ""}
                                 </td>
@@ -385,7 +393,7 @@ export function ReviewFileCard({
                                       ? "Click to comment on line (Shift+click for range)"
                                       : undefined
                                   }
-                                  onClick={(e) => onLineClick(e, "new", row.right.num)}
+                                  onClick={(e) => onLineClick(e, fileKey, displayPath, "new", row.right.num)}
                                 >
                                   {row.right.num ?? ""}
                                 </td>
@@ -407,4 +415,4 @@ export function ReviewFileCard({
       )}
     </div>
   );
-}
+});

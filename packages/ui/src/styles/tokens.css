@@ -1,0 +1,76 @@
+:root {
+  --bg-canvas: #181a1c;
+  --bg-main: #131516;
+  --bg-code: #1d2022;
+  --bg-card: #222527;
+  --bg-hover: #2d3135;
+  --green-forest: #3f8946;
+  --green-neon: #0cce61;
+  --green-text: #45d483;
+  --green-tile: #285c31;
+  --green-border: rgba(12, 206, 97, 0.35);
+  --text-heading: #f1f3f5;
+  --text-body: #d4d7d4;
+  --text-muted: #9da3a8;
+  --border-hairline: rgba(255, 255, 255, 0.11);
+  --border-strong: rgba(255, 255, 255, 0.17);
+  --diff-add-bg: rgba(12, 206, 97, 0.12);
+  --diff-add-gutter: rgba(12, 206, 97, 0.22);
+  --diff-del-bg: rgba(239, 83, 80, 0.14);
+  --diff-del-gutter: rgba(239, 83, 80, 0.24);
+  --diff-empty-bg: rgba(255, 255, 255, 0.02);
+  --danger: #ef5350;
+  --danger-text: #ff8a80;
+  --warn: #f5b942;
+  --font-sans: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", "Fira Code", Consolas, monospace;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  width: 100%;
+  background: var(--bg-main);
+  color: var(--text-body);
+  font-family: var(--font-sans);
+  font-size: 15px;
+  line-height: 1.58;
+  overflow: hidden;
+}
+
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.22);
+}

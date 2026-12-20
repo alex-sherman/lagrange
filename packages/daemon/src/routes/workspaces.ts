@@ -1,0 +1,203 @@
+import type { GitFileSection, Workspace } from "@lagrange/shared";
+import { ensureAntigravityProject, renameAntigravityProject } from "../antigravity-index";
+import { saveConfigPatch } from "../config";
+import {
+  getGitFileDiff,
+  getWorkspaceGitRepos,
+  invalidateRepoDiscoveryCache,
+  listWorkspaceWorktrees,
+} from "../git";
+import { json } from "../http-helpers";
+import { pathKey } from "../utils";
+import type { RouteContext } from "./types";
+
+export async function handleWorkspaceRoutes(
+  req: Request,
+  url: URL,
+  parts: string[],
+  ctx: RouteContext,
+): Promise<Response | null> {
+  if (parts[0] !== "workspaces") {
+    return null;
+  }
+
+  const { store, sessions, config, broadcast } = ctx;
+
+  // /workspaces
+  if (parts.length === 1) {
+    if (req.method === "GET") {
+      return json({ workspaces: ctx.sortWorkspaces(store.listWorkspaces()) });
+    }
+    if (req.method === "POST") {
+      const body = (await req.json()) as { path?: string; name?: string };
+      if (!body.path) {
+        return json({ error: "path is required" }, 400);
+      }
+      const workspace = store.upsertWorkspace(body.path, body.name);
+      if (!config.mock) {
+        ensureAntigravityProject(workspace.path, workspace.name);
+      }
+      broadcast({ type: "workspace_updated", workspace });
+      return json({ workspace }, 201);
+    }
+    return null;
+  }
+
+  // /workspaces/order
+  if (parts[1] === "order" && parts.length === 2 && req.method === "POST") {
+    const body = (await req.json()) as { workspaceIds?: string[] };
+    if (!Array.isArray(body.workspaceIds)) {
+      return json({ error: "workspaceIds array is required" }, 400);
+    }
+    const current = ctx.sortWorkspaces(store.listWorkspaces());
+    const byId = new Map(current.map((w) => [w.id, w]));
+    const ordered: Workspace[] = [];
+    const seen = new Set<string>();
+    const pushUnique = (ws: Workspace | undefined) => {
+      if (!ws) {
+        return;
+      }
+      const key = pathKey(ws.path);
+      if (seen.has(key)) {
+        return;
+      }
+      seen.add(key);
+      ordered.push(ws);
+    };
+    for (const id of body.workspaceIds) {
+      pushUnique(byId.get(id));
+    }
+    // Preserve any workspaces not present in the submitted subset
+    for (const ws of current) {
+      pushUnique(ws);
+    }
+
+    const orderedPaths = ordered.map((w) => w.path);
+    config.workspaceOrder = orderedPaths;
+    saveConfigPatch(ctx.dataDir, { workspaceOrder: orderedPaths });
+    broadcast({ type: "workspaces_reordered", workspaceIds: ordered.map((w) => w.id) });
+    return json({ workspaces: ordered });
+  }
+
+  // /workspaces/vcs-status
+  if (parts[1] === "vcs-status" && parts.length === 2 && req.method === "GET") {
+    const wsList = store.listWorkspaces();
+    const wsById = new Map(wsList.map((w) => [w.id, w]));
+    if (!config.mock) {
+      for (const ws of wsList) {
+        if (!ctx.vcsStatusByWorkspace.has(ws.id)) {
+          void ctx.refreshWorkspaceVcs(ws.id);
+        }
+      }
+      for (const s of store.listSessions()) {
+        if (
+          !s.archived &&
+          !ctx.vcsStatusBySession.has(s.id) &&
+          ctx.isWorktreeSession(s, wsById.get(s.workspaceId) ?? null)
+        ) {
+          void ctx.refreshSessionVcs(s.id);
+        }
+      }
+    }
+    return json({
+      statuses: [...ctx.vcsStatusByWorkspace.values()],
+      sessionStatuses: [...ctx.vcsStatusBySession.values()],
+    });
+  }
+
+  // /workspaces/:id
+  if (parts.length === 2 && req.method === "DELETE") {
+    const workspaceId = parts[1]!;
+    const ws = store.getWorkspace(workspaceId);
+    if (!ws) {
+      return json({ error: "Workspace not found" }, 404);
+    }
+    // Close live handles and record deleted ACP IDs so deleted sessions don't re-sync
+    for (const s of store.listSessions(workspaceId)) {
+      ctx.unbindSessionFromAllChatBridges(s.id);
+      sessions.deleteSession(s.id, true);
+    }
+    store.deleteWorkspace(workspaceId);
+    invalidateRepoDiscoveryCache(ctx.resolveWorkspaceScanRoots(ws.path));
+    ctx.vcsStatusByWorkspace.delete(workspaceId);
+    broadcast({ type: "workspace_deleted", workspaceId });
+    return json({ ok: true });
+  }
+
+  // /workspaces/:id/rename
+  if (parts[2] === "rename" && parts.length === 3 && req.method === "POST") {
+    const body = (await req.json().catch(() => ({}))) as { name?: string };
+    const name = body.name?.trim();
+    if (!name) {
+      return json({ error: "name is required" }, 400);
+    }
+    const updated = store.renameWorkspace(parts[1]!, name);
+    if (!updated) {
+      return json({ error: "Workspace not found" }, 404);
+    }
+    if (!config.mock) {
+      renameAntigravityProject(updated.path, updated.name);
+    }
+    broadcast({ type: "workspace_updated", workspace: updated });
+    return json({ workspace: updated });
+  }
+
+  // /workspaces/:id/worktrees
+  if (parts[2] === "worktrees" && parts.length === 3 && req.method === "GET") {
+    const workspace = store.getWorkspace(parts[1]!);
+    if (!workspace) {
+      return json({ error: "Workspace not found" }, 404);
+    }
+    const worktrees = await listWorkspaceWorktrees(workspace.path);
+    return json({ worktrees });
+  }
+
+  // /workspaces/:id/git/repos
+  if (parts[2] === "git" && parts[3] === "repos" && req.method === "GET") {
+    const workspace = store.getWorkspace(parts[1]!);
+    if (!workspace) {
+      return json({ error: "Workspace not found" }, 404);
+    }
+    const sessionId = url.searchParams.get("sessionId");
+    const forceRefresh = url.searchParams.get("refresh") === "1";
+    const uncommittedOnly = url.searchParams.get("uncommittedOnly") === "1";
+    const session = sessionId ? store.getSession(sessionId) : null;
+    const touched = session?.touchedFiles ?? [];
+    const scanRoots = ctx.resolveWorkspaceScanRoots(workspace.path, session?.cwd);
+    const repos = await getWorkspaceGitRepos(
+      scanRoots,
+      touched,
+      config.scanDepth,
+      forceRefresh,
+      uncommittedOnly,
+    );
+    if (!config.mock) {
+      if (session && ctx.isWorktreeSession(session, workspace)) {
+        void ctx.refreshSessionVcs(session.id);
+      } else {
+        void ctx.refreshWorkspaceVcs(workspace.id);
+      }
+    }
+    return json({ repos });
+  }
+
+  // /workspaces/:id/git/diff
+  if (parts[2] === "git" && parts[3] === "diff" && req.method === "GET") {
+    const workspace = store.getWorkspace(parts[1]!);
+    if (!workspace) {
+      return json({ error: "Workspace not found" }, 404);
+    }
+    const repoPath = url.searchParams.get("repo");
+    const filePath = url.searchParams.get("file");
+    if (!repoPath || !filePath) {
+      return json({ error: "repo and file are required" }, 400);
+    }
+    const section = (url.searchParams.get("section") ?? "unstaged") as GitFileSection;
+    const oldPath = url.searchParams.get("oldPath") ?? undefined;
+    const baseRev = url.searchParams.get("baseRev") ?? undefined;
+    const diff = await getGitFileDiff(repoPath, filePath, section, oldPath, baseRev);
+    return json({ diff });
+  }
+
+  return null;
+}

@@ -203,10 +203,12 @@ export async function discoverGitRepos(
 
   walk(root, 0);
 
-  // Also expand all nested submodules recursively for every discovered git/colocated repo,
-  // regardless of depth (e.g. submodules nested >3 layers deep).
+  // Also expand all nested submodules recursively for every discovered git/colocated repo
+  // that actually declares submodules (skip spawning git when .gitmodules is absent).
   await Promise.all(
-    gitSubmoduleRoots.map(async (repoAbsPath) => {
+    gitSubmoduleRoots
+      .filter((repoAbsPath) => existsSync(path.join(repoAbsPath, ".gitmodules")))
+      .map(async (repoAbsPath) => {
       const res = await runGit(repoAbsPath, ["submodule", "status", "--recursive"]);
       if (res.code !== 0 || !res.stdout.trim()) {
         return;
@@ -236,16 +238,37 @@ export async function discoverGitRepos(
   return result;
 }
 
-function parsePorcelainZ(
+function parsePorcelainBranch(header: string): string {
+  const rest = header.slice(3).trim();
+  if (!rest || rest.startsWith("HEAD (")) {
+    return "HEAD";
+  }
+  const noCommits = /^No commits yet on (.+)$/.exec(rest);
+  if (noCommits?.[1]) {
+    return noCommits[1].trim();
+  }
+  const dotsIdx = rest.indexOf("...");
+  return (dotsIdx !== -1 ? rest.slice(0, dotsIdx) : rest).trim() || "HEAD";
+}
+
+function parsePorcelainStatusZ(
   raw: string,
   repoPath: string,
   touchedSet: Set<string>,
-): GitFileEntry[] {
+): { branch: string; files: GitFileEntry[] } {
   const entries: GitFileEntry[] = [];
+  let branch = "HEAD";
   const tokens = raw.split("\0");
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i];
-    if (!token || token.length < 4) {
+    if (!token) {
+      continue;
+    }
+    if (token.startsWith("## ")) {
+      branch = parsePorcelainBranch(token);
+      continue;
+    }
+    if (token.length < 4) {
       continue;
     }
     const x = token[0]!;
@@ -270,7 +293,7 @@ function parsePorcelainZ(
       entries.push(makeFileEntry(repoPath, filePath, y, "unstaged", touchedSet, oldPath));
     }
   }
-  return entries;
+  return { branch, files: entries };
 }
 
 function parseJjRenamePath(rawPath: string): { path: string; oldPath?: string } {
@@ -402,6 +425,7 @@ async function resolveGitBaseBranch(
 
 async function resolveJjBaseBranch(
   repoPath: string,
+  parentRev: string,
 ): Promise<{ baseBranch: string; baseRev: string } | null> {
   const bmRes = await runJj(repoPath, [
     "bookmark",
@@ -418,28 +442,16 @@ async function resolveJjBaseBranch(
   if (!baseBranch) {
     return null;
   }
-  const [forkRes, parentRes] = await Promise.all([
-    runJj(repoPath, [
-      "log",
-      "--ignore-working-copy",
-      "--no-graph",
-      "-r",
-      `fork_point(${baseBranch} | @)`,
-      "-T",
-      'commit_id ++ "\\n"',
-    ]),
-    runJj(repoPath, [
-      "log",
-      "--ignore-working-copy",
-      "--no-graph",
-      "-r",
-      "@-",
-      "-T",
-      'commit_id ++ "\\n"',
-    ]),
+  const forkRes = await runJj(repoPath, [
+    "log",
+    "--ignore-working-copy",
+    "--no-graph",
+    "-r",
+    `fork_point(${baseBranch} | @)`,
+    "-T",
+    'commit_id ++ "\\n"',
   ]);
   const baseRev = forkRes.code === 0 ? forkRes.stdout.trim().split(/\r?\n/)[0]?.trim() ?? "" : "";
-  const parentRev = parentRes.code === 0 ? parentRes.stdout.trim().split(/\r?\n/)[0]?.trim() ?? "" : "";
   if (!baseRev || /^0+$/.test(baseRev) || baseRev === parentRev) {
     return null;
   }
@@ -473,11 +485,15 @@ async function getGitRepoSummary(
   touchedSet: Set<string>,
   uncommittedOnly = false,
 ): Promise<GitRepoSummary> {
-  const branchRes = await runGit(repo.absPath, ["rev-parse", "--abbrev-ref", "HEAD"]);
-  const branch = branchRes.code === 0 ? branchRes.stdout.trim() : "HEAD";
+  const statusRes = await runGit(repo.absPath, ["status", "--porcelain=v1", "--branch", "-z", "-uall"]);
+  const parsed =
+    statusRes.code === 0
+      ? parsePorcelainStatusZ(statusRes.stdout, repo.absPath, touchedSet)
+      : { branch: "HEAD", files: [] };
+  const { branch } = parsed;
   const baseInfo = uncommittedOnly ? null : await resolveGitBaseBranch(repo.absPath, branch);
 
-  let files: GitFileEntry[];
+  let files = parsed.files;
   if (baseInfo) {
     const [diffRes, untrackedRes] = await Promise.all([
       runGit(repo.absPath, ["diff", "--name-status", "-z", baseInfo.baseRev]),
@@ -493,10 +509,6 @@ async function getGitRepoSummary(
           )
         : [];
     files = [...tracked, ...untracked];
-  } else {
-    const statusRes = await runGit(repo.absPath, ["status", "--porcelain=v1", "-z", "-uall"]);
-    files =
-      statusRes.code === 0 ? parsePorcelainZ(statusRes.stdout, repo.absPath, touchedSet) : [];
   }
 
   return buildRepoSummary(repo, "git", branch, baseInfo, files);
@@ -507,26 +519,54 @@ async function getJjRepoSummary(
   touchedSet: Set<string>,
   uncommittedOnly = false,
 ): Promise<GitRepoSummary> {
-  // Run diff --summary first so jj snapshots the working copy once,
-  // then query @ metadata and branch base with --ignore-working-copy to avoid lock contention.
-  const workingRes = await runJj(repo.absPath, ["diff", "--summary"]);
+  // Run diff --summary (snapshots working copy) and log --ignore-working-copy in parallel
+  // since --ignore-working-copy doesn't lock the working copy and @/@- metadata doesn't depend on the snapshot.
+  const [workingRes, logRes] = await Promise.all([
+    runJj(repo.absPath, ["diff", "--summary"]),
+    runJj(repo.absPath, [
+      "log",
+      "-r",
+      "@ | @-",
+      "--no-graph",
+      "--ignore-working-copy",
+      "-T",
+      'if(current_working_copy, "@\\t" ++ separate(" ", bookmarks, change_id.shortest(8)), "@-\\t" ++ commit_id ++ "\\t" ++ local_bookmarks.map(|b| b.name()).join(",")) ++ "\\n"',
+    ]),
+  ]);
   if (workingRes.notFound && hasMarker(repo.absPath, ".git")) {
     return getGitRepoSummary(repo, touchedSet, uncommittedOnly);
   }
 
-  const [logRes, baseInfo] = await Promise.all([
-    runJj(repo.absPath, [
-      "log",
-      "-r",
-      "@",
-      "--no-graph",
-      "--ignore-working-copy",
-      "-T",
-      'separate(" ", bookmarks, change_id.shortest(8)) ++ "\\n"',
-    ]),
-    uncommittedOnly ? Promise.resolve(null) : resolveJjBaseBranch(repo.absPath),
-  ]);
-  const branch = logRes.code === 0 && logRes.stdout.trim() ? logRes.stdout.trim() : "@";
+  let branch = "@";
+  let parentRev = "";
+  let parentOnDefaultBase = false;
+  if (logRes.code === 0) {
+    for (const line of logRes.stdout.split(/\r?\n/)) {
+      if (line.startsWith("@\t")) {
+        const label = line.slice(2).trim();
+        if (label) {
+          branch = label;
+        }
+      } else if (line.startsWith("@-\t")) {
+        const [, commitId = "", bms = ""] = line.split("\t");
+        parentRev = commitId.trim();
+        const parentBookmarks = new Set(
+          bms
+            .split(",")
+            .map((b) => b.trim())
+            .filter(Boolean),
+        );
+        if (DEFAULT_BASE_BRANCHES.some((b) => parentBookmarks.has(b))) {
+          parentOnDefaultBase = true;
+        }
+      }
+    }
+  }
+
+  const baseInfo =
+    uncommittedOnly || parentOnDefaultBase
+      ? null
+      : await resolveJjBaseBranch(repo.absPath, parentRev);
 
   const summaryRes = baseInfo
     ? await runJj(repo.absPath, [

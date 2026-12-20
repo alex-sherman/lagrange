@@ -19,6 +19,8 @@ import {
 
 export { formatReviewLineTag, formatReviewPrompt, type ReviewComment };
 
+const EMPTY_COMMENTS: ReviewComment[] = [];
+
 interface ReviewViewProps {
   client: LagrangeClient;
   workspace: Workspace;
@@ -44,6 +46,7 @@ export const ReviewView = memo(function ReviewView({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [diffsByKey, setDiffsByKey] = useState<Record<string, DiffEntryState>>({});
   const [collapsedKeys, setCollapsedKeys] = useState<Record<string, boolean>>({});
+  const [observerNonce, setObserverNonce] = useState(0);
   const [focusedIdx, setFocusedIdx] = useState(0);
   const [diffLayout, setDiffLayout] = useState<"split" | "unified">(compact ? "unified" : "split");
   const [treeOpen, setTreeOpen] = useState(!compact);
@@ -62,6 +65,13 @@ export const ReviewView = memo(function ReviewView({
   const reqIdRef = useRef(0);
   const scrollRafRef = useRef<number | null>(null);
   const ignoreScrollSyncUntilRef = useRef(0);
+  const diffEpochRef = useRef(0);
+  const requestedKeysRef = useRef<Set<string>>(new Set());
+  const pendingQueueRef = useRef<FlatFileItem[]>([]);
+  const activeWorkersRef = useRef(0);
+  const flatFilesByKeyRef = useRef<Map<string, FlatFileItem>>(new Map());
+  const collapsedKeysRef = useRef<Record<string, boolean>>(collapsedKeys);
+  collapsedKeysRef.current = collapsedKeys;
 
   const loadRepos = useCallback(
     async (forceRefresh = false) => {
@@ -114,6 +124,11 @@ export const ReviewView = memo(function ReviewView({
     }
     return { repoTrees: trees, flatFiles: all };
   }, [visibleRepos]);
+
+  flatFilesByKeyRef.current = useMemo(
+    () => new Map(flatFiles.map((item) => [item.key, item])),
+    [flatFiles],
+  );
 
   useEffect(() => {
     setFocusedIdx((prev) => {
@@ -174,29 +189,16 @@ export const ReviewView = memo(function ReviewView({
     return topIdx;
   }, [focusedIdx, isCardVisible, findVisibleFileIndex]);
 
-  // Fetch all file diffs in bounded parallel batches so every expanded file renders cleanly.
-  useEffect(() => {
-    if (flatFiles.length === 0) {
-      return;
-    }
-    let cancelled = false;
-    const queue = [...flatFiles];
-    const concurrency = 6;
-
-    setDiffsByKey((prev) => {
-      const next = { ...prev };
-      for (const item of flatFiles) {
-        if (!next[item.key]) {
-          next[item.key] = { status: "loading" };
-        }
+  const pumpDiffQueue = useCallback(() => {
+    const maxConcurrent = 6;
+    while (activeWorkersRef.current < maxConcurrent && pendingQueueRef.current.length > 0) {
+      const item = pendingQueueRef.current.shift();
+      if (!item) {
+        break;
       }
-      return next;
-    });
-
-    const runWorker = async () => {
-      while (!cancelled && queue.length > 0) {
-        const item = queue.shift();
-        if (!item) break;
+      const epoch = diffEpochRef.current;
+      activeWorkersRef.current += 1;
+      void (async () => {
         try {
           const diff = await client.getGitDiff(
             workspace.id,
@@ -206,14 +208,14 @@ export const ReviewView = memo(function ReviewView({
             item.file.oldPath,
             item.repo.baseRev,
           );
-          if (!cancelled) {
+          if (epoch === diffEpochRef.current) {
             setDiffsByKey((prev) => ({
               ...prev,
               [item.key]: { status: "loaded", diff },
             }));
           }
         } catch (err) {
-          if (!cancelled) {
+          if (epoch === diffEpochRef.current) {
             setDiffsByKey((prev) => ({
               ...prev,
               [item.key]: {
@@ -222,24 +224,89 @@ export const ReviewView = memo(function ReviewView({
               },
             }));
           }
+        } finally {
+          if (epoch === diffEpochRef.current) {
+            activeWorkersRef.current -= 1;
+            pumpDiffQueue();
+          }
         }
+      })();
+    }
+  }, [client, workspace.id]);
+
+  const requestDiff = useCallback(
+    (key: string, priority: "high" | "normal" = "normal") => {
+      if (requestedKeysRef.current.has(key)) {
+        return;
       }
-    };
+      const item = flatFilesByKeyRef.current.get(key);
+      if (!item) {
+        return;
+      }
+      requestedKeysRef.current.add(key);
+      if (priority === "high") {
+        pendingQueueRef.current.unshift(item);
+      } else {
+        pendingQueueRef.current.push(item);
+      }
+      pumpDiffQueue();
+    },
+    [pumpDiffQueue],
+  );
 
-    const workers = Array.from(
-      { length: Math.min(concurrency, flatFiles.length) },
-      () => void runWorker(),
-    );
-    void Promise.all(workers);
-
-    return () => {
-      cancelled = true;
-    };
+  // Reset in-flight queue whenever the repo/file list changes.
+  useEffect(() => {
+    diffEpochRef.current += 1;
+    requestedKeysRef.current.clear();
+    pendingQueueRef.current = [];
+    activeWorkersRef.current = 0;
   }, [client, workspace.id, flatFiles]);
 
-  const toggleCollapse = useCallback((key: string) => {
-    setCollapsedKeys((prev) => ({ ...prev, [key]: !prev[key] }));
-  }, []);
+  // Lazily fetch diffs as file cards approach the review viewport.
+  useEffect(() => {
+    if (hidden || flatFiles.length === 0) {
+      return;
+    }
+    const root = feedScrollRef.current;
+    if (!root) {
+      return;
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) {
+            continue;
+          }
+          const key = entry.target.getAttribute("data-file-key");
+          if (key && !collapsedKeysRef.current[key]) {
+            requestDiff(key, "normal");
+          }
+        }
+      },
+      { root, rootMargin: "1400px 0px", threshold: 0 },
+    );
+
+    for (const item of flatFiles) {
+      const el = fileCardRefs.current[item.key];
+      if (el) {
+        observer.observe(el);
+      }
+    }
+
+    return () => observer.disconnect();
+  }, [flatFiles, hidden, observerNonce, requestDiff]);
+
+  const toggleCollapse = useCallback(
+    (key: string) => {
+      const expanding = Boolean(collapsedKeysRef.current[key]);
+      setCollapsedKeys((prev) => ({ ...prev, [key]: !prev[key] }));
+      if (expanding) {
+        requestDiff(key, "high");
+      }
+    },
+    [requestDiff],
+  );
 
   const allCollapsed = useMemo(
     () => flatFiles.length > 0 && flatFiles.every((f) => Boolean(collapsedKeys[f.key])),
@@ -249,6 +316,7 @@ export const ReviewView = memo(function ReviewView({
   const toggleAllCollapsed = useCallback(() => {
     if (allCollapsed) {
       setCollapsedKeys({});
+      setObserverNonce((n) => n + 1);
     } else {
       const next: Record<string, boolean> = {};
       for (const item of flatFiles) {
@@ -335,6 +403,47 @@ export const ReviewView = memo(function ReviewView({
     [onCommentsChange],
   );
 
+  const handleRegisterCardRef = useCallback((key: string, el: HTMLDivElement | null) => {
+    fileCardRefs.current[key] = el;
+  }, []);
+
+  const handleToggleCardCollapse = useCallback(
+    (key: string, fileIdx: number) => {
+      if (fileIdx >= 0) {
+        setFocusedIdx(fileIdx);
+      }
+      toggleCollapse(key);
+    },
+    [toggleCollapse],
+  );
+
+  const handleOpenInEditor = useCallback(
+    (absPath: string, line?: number) => {
+      void platform.openInEditor?.(absPath, line);
+    },
+    [platform],
+  );
+
+  const handleStartEditComment = useCallback((commentId: string) => {
+    setDraftTarget(null);
+    setEditingCommentId(commentId);
+  }, []);
+
+  const handleCancelEditComment = useCallback(() => {
+    setEditingCommentId(null);
+  }, []);
+
+  const handleRemoveComment = useCallback(
+    (commentId: string) => {
+      onCommentsChange((prev) => prev.filter((x) => x.id !== commentId));
+    },
+    [onCommentsChange],
+  );
+
+  const handleCancelDraftComment = useCallback(() => {
+    setDraftTarget(null);
+  }, []);
+
   const jumpToFile = useCallback(
     (key: string, idx: number) => {
       ignoreScrollSyncUntilRef.current = performance.now() + 200;
@@ -342,6 +451,7 @@ export const ReviewView = memo(function ReviewView({
         setFocusedIdx(idx);
       }
       setCollapsedKeys((prev) => (prev[key] ? { ...prev, [key]: false } : prev));
+      requestDiff(key, "high");
       if (compact) {
         setTreeOpen(false);
       }
@@ -352,7 +462,7 @@ export const ReviewView = memo(function ReviewView({
         });
       });
     },
-    [compact],
+    [compact, requestDiff],
   );
 
   const handleFeedScroll = useCallback(() => {
@@ -402,13 +512,16 @@ export const ReviewView = memo(function ReviewView({
       setFocusedIdx(next);
       const target = flatFiles[next];
       if (target) {
+        if (!collapsedKeysRef.current[target.key]) {
+          requestDiff(target.key, "high");
+        }
         fileCardRefs.current[target.key]?.scrollIntoView({
           behavior: "auto",
           block: "start",
         });
       }
     },
-    [flatFiles, focusedIdx, isCardVisible, findVisibleFileIndex],
+    [flatFiles, focusedIdx, isCardVisible, findVisibleFileIndex, requestDiff],
   );
 
   // Keyboard navigation in Review mode:
@@ -618,6 +731,12 @@ export const ReviewView = memo(function ReviewView({
                 const displayPath =
                   repo.relPath === "." ? file.path : `${repo.relPath}/${file.path}`;
                 const fileIdx = startIdx + i;
+                const fileComments = commentsByFile.get(key) ?? EMPTY_COMMENTS;
+                const cardDraftTarget = draftTarget?.fileKey === key ? draftTarget : null;
+                const cardEditingCommentId =
+                  editingCommentId && fileComments.some((c) => c.id === editingCommentId)
+                    ? editingCommentId
+                    : null;
                 return (
                   <ReviewFileCard
                     key={key}
@@ -629,32 +748,20 @@ export const ReviewView = memo(function ReviewView({
                     isCollapsed={Boolean(collapsedKeys[key])}
                     diffLayout={diffLayout}
                     entry={diffsByKey[key]}
-                    fileComments={commentsByFile.get(key) ?? []}
-                    draftTarget={draftTarget}
-                    editingCommentId={editingCommentId}
+                    fileComments={fileComments}
+                    draftTarget={cardDraftTarget}
+                    editingCommentId={cardEditingCommentId}
                     canOpenInEditor={Boolean(platform.openInEditor)}
-                    onRegisterRef={(el) => {
-                      fileCardRefs.current[key] = el;
-                    }}
-                    onToggleCollapse={() => {
-                      if (fileIdx >= 0) {
-                        setFocusedIdx(fileIdx);
-                      }
-                      toggleCollapse(key);
-                    }}
-                    onOpenInEditor={(line) => void platform.openInEditor?.(file.absPath, line)}
-                    onLineClick={(e, side, num) => handleLineClick(e, key, displayPath, side, num)}
-                    onStartEditComment={(commentId) => {
-                      setDraftTarget(null);
-                      setEditingCommentId(commentId);
-                    }}
-                    onCancelEditComment={() => setEditingCommentId(null)}
+                    onRegisterRef={handleRegisterCardRef}
+                    onToggleCollapse={handleToggleCardCollapse}
+                    onOpenInEditor={handleOpenInEditor}
+                    onLineClick={handleLineClick}
+                    onStartEditComment={handleStartEditComment}
+                    onCancelEditComment={handleCancelEditComment}
                     onSaveEditedComment={saveEditedComment}
-                    onRemoveComment={(commentId) =>
-                      onCommentsChange((prev) => prev.filter((x) => x.id !== commentId))
-                    }
+                    onRemoveComment={handleRemoveComment}
                     onSaveDraftComment={saveDraftComment}
-                    onCancelDraftComment={() => setDraftTarget(null)}
+                    onCancelDraftComment={handleCancelDraftComment}
                   />
                 );
               })}

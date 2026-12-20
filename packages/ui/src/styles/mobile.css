@@ -1,0 +1,147 @@
+/* Compact / Mobile Shell & Safe Areas */
+.app-shell.platform-mobile {
+  height: var(--app-height, 100%);
+}
+
+.app-shell.platform-mobile .topbar {
+  height: calc(48px + env(safe-area-inset-top));
+  padding-top: env(safe-area-inset-top);
+  padding-left: 10px;
+  -webkit-app-region: no-drag;
+}
+
+.app-shell.layout-compact .workspace-body {
+  position: relative;
+}
+
+.sidebar-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.56);
+  z-index: 30;
+  transition: opacity 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.sidebar-backdrop.dragging {
+  transition: none;
+}
+
+.app-shell.layout-compact .sidebar-drawer,
+.app-shell.layout-compact .artifacts-drawer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 40;
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
+  will-change: transform;
+}
+
+.app-shell.layout-compact .sidebar-drawer {
+  left: 0;
+  width: min(84vw, 310px);
+  transform: translateX(-100%);
+}
+
+.app-shell.layout-compact .sidebar-drawer.open,
+.app-shell.layout-compact .artifacts-drawer.open {
+  transform: translateX(0);
+  pointer-events: auto;
+}
+
+.app-shell.layout-compact .sidebar-drawer.dragging,
+.app-shell.layout-compact .artifacts-drawer.dragging {
+  transition: none;
+  pointer-events: auto;
+}
+
+.app-shell.layout-compact .sidebar-drawer .sidebar {
+  position: static;
+  width: 100%;
+  height: 100%;
+  box-shadow: none;
+}
+
+.app-shell.layout-compact .sidebar-drawer.open .sidebar,
+.app-shell.layout-compact .sidebar-drawer.dragging .sidebar {
+  box-shadow: 12px 0 36px rgba(0, 0, 0, 0.55);
+}
+
+.artifacts-panel {
+  position: relative;
+  width: 50vw;
+  min-width: 280px;
+  flex-shrink: 0;
+  background: var(--bg-canvas);
+  border-left: 1px solid var(--border-hairline);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  transition: border-color 0.12s;
+}
+
+.artifacts-panel:focus-within {
+  border-left-color: var(--green-border);
+}
+
+.artifacts-resize-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -3px;
+  width: 7px;
+  cursor: col-resize;
+  z-index: 20;
+}
+
+.artifacts-resize-handle::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 3px;
+  width: 2px;
+  background: transparent;
+  transition: background 0.12s;
+}
+
+.artifacts-resize-handle:hover::after {
+  background: var(--green-forest);
+}
+
+.artifacts-resize-handle.active::after {
+  background: var(--green-neon);
+}
+
+.app-shell.layout-compact .artifacts-drawer {
+  right: 0;
+  width: 100%;
+  background: var(--bg-canvas);
+  box-shadow: none;
+  display: flex;
+  flex-direction: column;
+  transform: translateX(100%);
+}
+
+.app-shell.layout-compact .artifacts-drawer.open,
+.app-shell.layout-compact .artifacts-drawer.dragging {
+  box-shadow: -12px 0 36px rgba(0, 0, 0, 0.55);
+}
+
+.app-shell.platform-mobile .composer-wrap {
+  padding-bottom: max(10px, env(safe-area-inset-bottom));
+}
+
+.app-shell.layout-compact .chat-stream-content {
+  padding: 14px 12px;
+}
+
+.app-shell.layout-compact .msg-card.user {
+  max-width: 88%;
+}
+
+.app-shell.layout-compact .composer-wrap {
+  padding-left: 10px;
+  padding-right: 10px;
+}
