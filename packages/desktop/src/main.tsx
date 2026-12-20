@@ -7,6 +7,7 @@ const desktopPlatform: PlatformAdapter = {
     const info = await window.lagrange.getDaemonInfo();
     return daemonInfoToConnection(info);
   },
+  restartDaemon: () => window.lagrange.restartDaemon(),
   pickWorkspaceFolder: () => window.lagrange.pickWorkspaceFolder(),
   openFolder: (absPath) => window.lagrange.openFolder(absPath),
   openInEditor: (absPath, line) => window.lagrange.openInEditor(absPath, line),

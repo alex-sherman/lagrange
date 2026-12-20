@@ -116,6 +116,52 @@ async function ensureDaemon(): Promise<DaemonInfo> {
   throw new Error("Timed out waiting for Lagrange daemon to start.");
 }
 
+async function restartDaemon(): Promise<boolean> {
+  const currentInfo = cachedDaemonInfo ?? readDaemonInfo();
+  const activeTitles = await listActiveSessionTitles(currentInfo);
+  if (activeTitles.length > 0 && mainWindow) {
+    const preview = activeTitles.slice(0, 5).map((t) => `• ${t}`).join("\n");
+    const extra = activeTitles.length > 5 ? `\n• …and ${activeTitles.length - 5} more` : "";
+    const plural = activeTitles.length === 1 ? "conversation is" : "conversations are";
+    const res = await dialog.showMessageBox(mainWindow, {
+      type: "warning",
+      title: "Active conversations running",
+      message: `${activeTitles.length} ${plural} still active.`,
+      detail: `${preview}${extra}\n\nRestarting the daemon will interrupt active turns.`,
+      buttons: ["Cancel", "Restart Daemon"],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+    });
+    if (res.response !== 1) {
+      return false;
+    }
+  }
+
+  const owned = ownedDaemonChild;
+  if (owned && !owned.killed) {
+    const exited = new Promise<void>((resolve) => owned.once("exit", () => resolve()));
+    stopOwnedDaemon();
+    await Promise.race([exited, new Promise<void>((r) => setTimeout(r, 3000))]);
+  } else if (currentInfo?.pid) {
+    try {
+      process.kill(currentInfo.pid);
+    } catch {
+      // Process may already be gone
+    }
+  }
+
+  // Wait until the old daemon stops responding on /health before spawning a fresh one
+  const stopDeadline = Date.now() + 3000;
+  while (Date.now() < stopDeadline && (await isDaemonAlive(currentInfo))) {
+    await new Promise((r) => setTimeout(r, 100));
+  }
+
+  cachedDaemonInfo = null;
+  cachedDaemonInfo = await ensureDaemon();
+  return true;
+}
+
 let mainWindow: BrowserWindow | null = null;
 let cachedDaemonInfo: DaemonInfo | null = null;
 
@@ -302,6 +348,10 @@ ipcMain.handle("lagrange:getDaemonInfo", async () => {
     cachedDaemonInfo = await ensureDaemon();
   }
   return cachedDaemonInfo;
+});
+
+ipcMain.handle("lagrange:restartDaemon", async () => {
+  return restartDaemon();
 });
 
 ipcMain.handle("lagrange:pickWorkspaceFolder", async () => {

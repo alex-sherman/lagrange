@@ -19,6 +19,7 @@ export interface PlatformAdapter {
   getConnection: () => Promise<DaemonConnection | null>;
   saveConnection?: (conn: DaemonConnection) => Promise<void>;
   clearConnection?: () => Promise<void>;
+  restartDaemon?: () => Promise<boolean>;
   pickWorkspaceFolder?: () => Promise<string | null>;
   openFolder?: (absPath: string) => Promise<boolean>;
   openInEditor?: (absPath: string, line?: number) => Promise<boolean>;

@@ -8,6 +8,7 @@ import {
   type ProjectsSettingsResponse,
 } from "@lagrange/shared";
 import type { LagrangeClient } from "../api";
+import { usePlatform } from "../platform";
 
 interface SettingsModalProps {
   client: LagrangeClient;
@@ -90,9 +91,11 @@ const EMPTY_SLACK: EditableSlackConfig = {
 };
 
 export function SettingsModal({ client, activeWorkspaceId = null, onClose }: SettingsModalProps) {
+  const platform = usePlatform();
   const [tab, setTab] = useState<SettingsTab>("general");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [restarting, setRestarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [showSecrets, setShowSecrets] = useState(false);
@@ -201,6 +204,24 @@ export function SettingsModal({ client, activeWorkspaceId = null, onClose }: Set
       setError(errorMessage(err));
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleRestartDaemon = async () => {
+    if (!platform.restartDaemon || restarting) {
+      return;
+    }
+    setRestarting(true);
+    setError(null);
+    try {
+      const restarted = await platform.restartDaemon();
+      if (restarted) {
+        window.location.reload();
+      }
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setRestarting(false);
     }
   };
 
@@ -528,7 +549,7 @@ export function SettingsModal({ client, activeWorkspaceId = null, onClose }: Set
         </div>
 
         <div className="settings-footer">
-          <div>
+          <div style={{ display: "flex", gap: 8 }}>
             {(tab === "discord" || tab === "slack") && (
               <button
                 type="button"
@@ -536,6 +557,16 @@ export function SettingsModal({ client, activeWorkspaceId = null, onClose }: Set
                 onClick={() => setShowSecrets((v) => !v)}
               >
                 {showSecrets ? "Hide Tokens" : "Show Tokens"}
+              </button>
+            )}
+            {platform.restartDaemon && (
+              <button
+                type="button"
+                className="secondary-btn"
+                disabled={restarting}
+                onClick={() => void handleRestartDaemon()}
+              >
+                {restarting ? "Restarting..." : "Restart Daemon"}
               </button>
             )}
           </div>

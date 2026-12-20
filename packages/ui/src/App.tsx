@@ -211,6 +211,15 @@ function AppInner({ platform }: AppProps) {
     onToggleSidebar: toggleSidebar,
     onCloseSidebar: closeSidebar,
     onEditConnection: openConnectionEditor,
+    onRestartDaemon: platform.restartDaemon
+      ? () => {
+          void platform.restartDaemon?.().then((restarted) => {
+            if (restarted) {
+              window.location.reload();
+            }
+          });
+        }
+      : undefined,
     onFocusComposer: useCallback(
       () => focusComposer(() => setMainMode("chat")),
       [focusComposer],

@@ -3,6 +3,7 @@ import { contextBridge, ipcRenderer } from "electron";
 
 export interface LagrangeBridge {
   getDaemonInfo: () => Promise<DaemonInfo>;
+  restartDaemon: () => Promise<boolean>;
   pickWorkspaceFolder: () => Promise<string | null>;
   openFolder: (absPath: string) => Promise<boolean>;
   openInEditor: (absPath: string, line?: number) => Promise<boolean>;
@@ -15,6 +16,7 @@ export interface LagrangeBridge {
 
 const bridge: LagrangeBridge = {
   getDaemonInfo: () => ipcRenderer.invoke("lagrange:getDaemonInfo"),
+  restartDaemon: () => ipcRenderer.invoke("lagrange:restartDaemon"),
   pickWorkspaceFolder: () => ipcRenderer.invoke("lagrange:pickWorkspaceFolder"),
   openFolder: (absPath: string) => ipcRenderer.invoke("lagrange:openFolder", absPath),
   openInEditor: (absPath: string, line?: number) =>

@@ -26,6 +26,7 @@ interface UseAppShortcutsOptions {
   onToggleSidebar: () => void;
   onCloseSidebar: () => void;
   onEditConnection: () => void;
+  onRestartDaemon?: () => void;
   onFocusComposer: () => void;
   onToggleArchiveActive: () => void;
   onCancelActiveSession: () => void;
@@ -49,6 +50,7 @@ export function useAppShortcuts({
   onToggleSidebar,
   onCloseSidebar,
   onEditConnection,
+  onRestartDaemon,
   onFocusComposer,
   onToggleArchiveActive,
   onCancelActiveSession,
@@ -143,6 +145,13 @@ export function useAppShortcuts({
         label: "Pair Mobile App (QR / LAN)",
         run: () => setModalMode("mobile-info"),
       });
+      if (onRestartDaemon) {
+        list.push({
+          id: "restart-daemon",
+          label: "Restart Daemon",
+          run: onRestartDaemon,
+        });
+      }
     } else {
       list.push({
         id: "change-daemon",
@@ -203,6 +212,7 @@ export function useAppShortcuts({
     onToggleSidebar,
     onCloseSidebar,
     onEditConnection,
+    onRestartDaemon,
     onFocusComposer,
     onToggleArchiveActive,
     onCancelActiveSession,
