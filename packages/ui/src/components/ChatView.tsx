@@ -609,6 +609,14 @@ export function ChatView({
             );
           }
 
+          if (item.kind === "notice") {
+            return (
+              <div key={item.key} className="turn-notice">
+                {item.label}
+              </div>
+            );
+          }
+
           return (
             <div key={item.key} className="msg-card error">
               <div>{item.message}</div>

@@ -18,7 +18,25 @@ export type TimelineItem =
   | { kind: "assistant"; key: number; text: string }
   | { kind: "tools"; key: number; calls: ToolCallEntry[] }
   | { kind: "question"; key: number; questions: AgentQuestionItem[] }
+  | { kind: "notice"; key: number; label: string }
   | { kind: "error"; key: number; message: string };
+
+function formatStopReasonNotice(stopReason?: string): string | null {
+  const normalized = (stopReason ?? "").trim().toLowerCase();
+  if (!normalized || normalized === "end_turn" || normalized === "error") {
+    return null;
+  }
+  if (normalized === "cancelled" || normalized === "canceled") {
+    return "Turn cancelled";
+  }
+  if (normalized === "max_tokens") {
+    return "Stopped (max tokens)";
+  }
+  if (normalized === "refusal") {
+    return "Stopped (refusal)";
+  }
+  return `Stopped (${stopReason})`;
+}
 
 export function formatToolDuration(ms: number): string {
   const clamped = Math.max(0, ms);
@@ -110,6 +128,11 @@ export function buildTimeline(events: SessionEvent[]): TimelineItem[] {
       }
     } else if (ev.type === "agent_question") {
       items.push({ kind: "question", key: ev.seq, questions: ev.questions });
+    } else if (ev.type === "turn_end") {
+      const label = formatStopReasonNotice(ev.stopReason);
+      if (label) {
+        items.push({ kind: "notice", key: ev.seq, label });
+      }
     } else if (ev.type === "error") {
       items.push({ kind: "error", key: ev.seq, message: ev.message });
     }

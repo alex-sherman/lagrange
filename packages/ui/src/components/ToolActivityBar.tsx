@@ -114,6 +114,11 @@ export function ToolActivityBar({
         }}
         title={canExpand ? (expanded ? "Collapse tool calls" : "Expand tool calls") : undefined}
       >
+        {!active &&
+          currentCall &&
+          (currentCall.status === "failed" || currentCall.status === "error") && (
+            <span className="tool-activity-dot failed" />
+          )}
         <span className={`tool-activity-text${active ? " shimmer" : ""}`}>{label}</span>
         {summaryDurationMs !== null && (
           <span className="tool-activity-duration">{formatToolDuration(summaryDurationMs)}</span>

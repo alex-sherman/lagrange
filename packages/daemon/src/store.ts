@@ -473,7 +473,10 @@ export class Store {
       `SELECT seq, session_id, ts, type, payload
        FROM events
        WHERE session_id = ? AND (? IS NULL OR seq < ?)
-         AND type IN ('user_message', 'agent_message_chunk', 'agent_question', 'error', 'tool_call', 'tool_call_update')
+         AND (
+           type IN ('user_message', 'agent_message_chunk', 'agent_question', 'error', 'tool_call', 'tool_call_update')
+           OR (type = 'turn_end' AND COALESCE(json_extract(payload, '$.stopReason'), 'end_turn') NOT IN ('end_turn', 'error'))
+         )
        ORDER BY seq DESC`,
     );
 
@@ -484,7 +487,7 @@ export class Store {
 
     try {
       for (const row of stmt.iterate(sessionId, beforeSeq, beforeSeq)) {
-        if (row.type === "tool_call" || row.type === "tool_call_update") {
+        if (row.type === "tool_call" || row.type === "tool_call_update" || row.type === "turn_end") {
           if (messageCount >= limit && !inAssistantRun) {
             hasMore = true;
             break;

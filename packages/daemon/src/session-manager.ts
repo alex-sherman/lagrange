@@ -851,6 +851,9 @@ export class SessionManager {
       const handle = await this.ensureHandle(sessionId);
       const res = await handle.prompt(payload);
       const stopReason = res.stopReason ?? "end_turn";
+      if (stopReason !== "end_turn") {
+        logLine("INFO", `Turn ended with stopReason=${stopReason} (session=${sessionId})`);
+      }
 
       this.emitEvent(sessionId, { type: "turn_end", stopReason });
       const finished = this.updateAndBroadcast(sessionId, {
@@ -900,6 +903,7 @@ export class SessionManager {
   async cancel(sessionId: string): Promise<void> {
     const live = this.live.get(sessionId);
     if (!live) return;
+    logLine("INFO", `Cancelling session turn (session=${sessionId})`);
     live.queue = [];
     if (live.handle) {
       await live.handle.cancel();
