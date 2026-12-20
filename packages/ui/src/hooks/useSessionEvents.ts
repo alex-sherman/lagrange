@@ -195,10 +195,12 @@ export function useSessionEvents({
 
     const unsubOpen = client.onOpen(refreshAll);
     window.addEventListener("focus", onResume);
+    window.addEventListener("online", onResume);
     document.addEventListener("visibilitychange", onResume);
     return () => {
       unsubOpen();
       window.removeEventListener("focus", onResume);
+      window.removeEventListener("online", onResume);
       document.removeEventListener("visibilitychange", onResume);
     };
   }, [client, subscribeWithLastSeq]);

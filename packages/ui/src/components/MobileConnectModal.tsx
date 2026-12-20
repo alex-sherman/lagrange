@@ -37,13 +37,19 @@ export function MobileConnectModal({ client, onClose }: MobileConnectModalProps)
     };
   }, [client]);
 
+  const fallbackUrl = info?.urls.find((u) => u !== selectedUrl);
+
   useEffect(() => {
     if (!info || !selectedUrl) {
       setQrDataUrl(null);
       return;
     }
     let cancelled = false;
-    const payload = encodePairingPayload({ baseUrl: selectedUrl, token: info.token });
+    const payload = encodePairingPayload({
+      baseUrl: selectedUrl,
+      ...(fallbackUrl ? { fallbackUrl } : {}),
+      token: info.token,
+    });
     void QRCode.toDataURL(payload, {
       width: 220,
       margin: 2,
@@ -66,7 +72,7 @@ export function MobileConnectModal({ client, onClose }: MobileConnectModalProps)
     return () => {
       cancelled = true;
     };
-  }, [info, selectedUrl]);
+  }, [info, selectedUrl, fallbackUrl]);
 
   const copy = async (key: string, value: string) => {
     await platform.copyText(value);
@@ -110,6 +116,12 @@ export function MobileConnectModal({ client, onClose }: MobileConnectModalProps)
                   />
                   <div className="qr-caption">
                     Scan with the Lagrange Android app or iPhone Camera (Safari → Add to Home Screen)
+                    {fallbackUrl && (
+                      <>
+                        <br />
+                        Auto-switches with fallback <code>{fallbackUrl}</code>
+                      </>
+                    )}
                   </div>
                 </div>
               )}

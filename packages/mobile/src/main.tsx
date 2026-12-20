@@ -18,8 +18,12 @@ function loadConnectionFromUrl(): DaemonConnection | null {
   if (!token) {
     return null;
   }
+  const fallbackParam = (params.get("f") ?? params.get("fallback") ?? "").trim();
   const conn: DaemonConnection = {
     baseUrl: window.location.origin,
+    ...(fallbackParam && fallbackParam !== window.location.origin
+      ? { fallbackUrl: fallbackParam }
+      : {}),
     token,
   };
   try {
@@ -48,7 +52,13 @@ function loadSavedConnection(): DaemonConnection | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<DaemonConnection>;
     if (typeof parsed.baseUrl === "string" && typeof parsed.token === "string") {
-      return { baseUrl: parsed.baseUrl, token: parsed.token };
+      return {
+        baseUrl: parsed.baseUrl,
+        ...(typeof parsed.fallbackUrl === "string" && parsed.fallbackUrl.trim()
+          ? { fallbackUrl: parsed.fallbackUrl.trim() }
+          : {}),
+        token: parsed.token,
+      };
     }
   } catch {
     // Ignore malformed storage entries.

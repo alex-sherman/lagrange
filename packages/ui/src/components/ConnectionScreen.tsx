@@ -3,6 +3,7 @@ import { errorMessage } from "@lagrange/shared";
 import {
   normalizeBaseUrl,
   parsePairingPayload,
+  resolveReachableBaseUrl,
   usePlatform,
   type DaemonConnection,
 } from "../platform";
@@ -26,17 +27,23 @@ export function ConnectionScreen({
   const [urlInput, setUrlInput] = useState(
     initialConnection?.baseUrl.replace(/^http:\/\//i, "") ?? "",
   );
+  const [fallbackUrlInput, setFallbackUrlInput] = useState(
+    initialConnection?.fallbackUrl?.replace(/^http:\/\//i, "") ?? "",
+  );
   const [tokenInput, setTokenInput] = useState(initialConnection?.token ?? "");
   const [testing, setTesting] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [error, setError] = useState<string | null>(initialError ?? null);
 
   const testAndConnect = useCallback(
-    async (rawUrl: string, rawToken: string) => {
+    async (rawUrl: string, rawToken: string, rawFallbackUrl = "") => {
       const baseUrl = normalizeBaseUrl(rawUrl);
+      const normalizedFallback = normalizeBaseUrl(rawFallbackUrl);
+      const fallbackUrl =
+        normalizedFallback && normalizedFallback !== baseUrl ? normalizedFallback : undefined;
       const token = rawToken.trim();
       if (!baseUrl) {
-        setError("Enter your desktop's LAN IP and port (e.g. 192.168.1.42:4555).");
+        setError("Enter your desktop's URL or LAN IP and port (e.g. 192.168.1.42:4555).");
         return;
       }
       if (!token) {
@@ -46,8 +53,12 @@ export function ConnectionScreen({
 
       setTesting(true);
       setError(null);
+      let activeUrl = baseUrl;
       try {
-        const res = await fetch(`${baseUrl}/workspaces`, {
+        if (fallbackUrl) {
+          activeUrl = await resolveReachableBaseUrl([baseUrl, fallbackUrl]);
+        }
+        const res = await fetch(`${activeUrl}/workspaces`, {
           headers: { Authorization: `Bearer ${token}` },
           signal: AbortSignal.timeout(6000),
         });
@@ -59,11 +70,11 @@ export function ConnectionScreen({
           setError(`Daemon responded with HTTP ${res.status}.`);
           return;
         }
-        onConnected({ baseUrl, token });
+        onConnected(fallbackUrl ? { baseUrl, fallbackUrl, token } : { baseUrl, token });
       } catch (err) {
         const detail = errorMessage(err);
         setError(
-          `Could not reach ${baseUrl}. Make sure the daemon is running with LAN enabled (bun run daemon:lan) and your phone is on the same Wi-Fi. (${detail})`,
+          `Could not reach ${activeUrl}. Make sure the daemon is running with LAN enabled (bun run daemon:lan) and your phone is on the same Wi-Fi. (${detail})`,
         );
       } finally {
         setTesting(false);
@@ -74,7 +85,7 @@ export function ConnectionScreen({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    await testAndConnect(urlInput, tokenInput);
+    await testAndConnect(urlInput, tokenInput, fallbackUrlInput);
   };
 
   const handleScanQr = async () => {
@@ -94,8 +105,9 @@ export function ConnectionScreen({
         return;
       }
       setUrlInput(parsed.baseUrl.replace(/^http:\/\//i, ""));
+      setFallbackUrlInput(parsed.fallbackUrl?.replace(/^http:\/\//i, "") ?? "");
       setTokenInput(parsed.token);
-      await testAndConnect(parsed.baseUrl, parsed.token);
+      await testAndConnect(parsed.baseUrl, parsed.token, parsed.fallbackUrl ?? "");
     } catch (err) {
       const detail = err instanceof Error ? err.message : String(err);
       setError(`QR scan failed: ${detail}`);
@@ -150,9 +162,23 @@ export function ConnectionScreen({
               autoCapitalize="none"
               autoCorrect="off"
               spellCheck={false}
-              placeholder="192.168.1.42:4555"
+              placeholder="https://lagrange.example.com or 192.168.1.42:4555"
               value={urlInput}
               onChange={(e) => setUrlInput(e.target.value)}
+            />
+          </label>
+
+          <label className="connect-field">
+            <span>Local / Fallback URL (optional)</span>
+            <input
+              type="text"
+              inputMode="url"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
+              placeholder="192.168.1.42:4555"
+              value={fallbackUrlInput}
+              onChange={(e) => setFallbackUrlInput(e.target.value)}
             />
           </label>
 

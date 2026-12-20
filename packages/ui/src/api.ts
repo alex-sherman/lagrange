@@ -18,7 +18,7 @@ import type {
   WsClientMessage,
   WsServerMessage,
 } from "@lagrange/shared";
-import { normalizeBaseUrl, type DaemonConnection } from "./platform";
+import { normalizeBaseUrl, resolveReachableBaseUrl, type DaemonConnection } from "./platform";
 
 export class LagrangeClient {
   private ws: WebSocket | null = null;
@@ -28,17 +28,27 @@ export class LagrangeClient {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private pongTimer: ReturnType<typeof setTimeout> | null = null;
   private closed = false;
+  private activeBaseUrl: string;
+  private readonly candidateUrls: string[];
+  private initialResolvePromise: Promise<void> | null = null;
+  private resolvingPromise: Promise<boolean> | null = null;
   public readonly connection: DaemonConnection;
 
   constructor(connection: DaemonConnection) {
+    const baseUrl = normalizeBaseUrl(connection.baseUrl);
+    const fallbackUrl = connection.fallbackUrl ? normalizeBaseUrl(connection.fallbackUrl) : "";
+    const hasFallback = Boolean(fallbackUrl && fallbackUrl !== baseUrl);
     this.connection = {
-      baseUrl: normalizeBaseUrl(connection.baseUrl),
+      baseUrl,
+      ...(hasFallback ? { fallbackUrl } : {}),
       token: connection.token.trim(),
     };
+    this.activeBaseUrl = baseUrl;
+    this.candidateUrls = hasFallback ? [baseUrl, fallbackUrl] : [baseUrl];
   }
 
   private get baseUrl(): string {
-    return this.connection.baseUrl;
+    return this.activeBaseUrl;
   }
 
   private get wsUrl(): string {
@@ -53,7 +63,40 @@ export class LagrangeClient {
     }
   }
 
-  connect(): void {
+  async resolveActiveEndpoint(): Promise<boolean> {
+    if (this.candidateUrls.length <= 1 || this.closed) {
+      return false;
+    }
+    if (this.resolvingPromise) {
+      return this.resolvingPromise;
+    }
+    this.resolvingPromise = (async () => {
+      const winner = await resolveReachableBaseUrl(this.candidateUrls);
+      const changed = Boolean(winner && winner !== this.activeBaseUrl);
+      if (changed) {
+        this.activeBaseUrl = winner;
+        if (this.ws) {
+          const old = this.ws;
+          this.ws = null;
+          this.clearPongTimer();
+          try {
+            old.close();
+          } catch {
+            // Ignore close errors.
+          }
+          if (!this.closed) {
+            this.openSocket();
+          }
+        }
+      }
+      return changed;
+    })().finally(() => {
+      this.resolvingPromise = null;
+    });
+    return this.resolvingPromise;
+  }
+
+  private openSocket(): void {
     if (this.closed) return;
     if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
       return;
@@ -112,9 +155,22 @@ export class LagrangeClient {
       this.clearPongTimer();
       this.ws = null;
       if (!this.closed) {
-        this.reconnectTimer = setTimeout(() => this.connect(), 1000);
+        this.reconnectTimer = setTimeout(() => {
+          void this.resolveActiveEndpoint().finally(() => this.openSocket());
+        }, 1000);
       }
     };
+  }
+
+  connect(): void {
+    if (this.closed) return;
+    if (this.candidateUrls.length > 1 && !this.initialResolvePromise) {
+      this.initialResolvePromise = this.resolveActiveEndpoint().then(() => {
+        this.openSocket();
+      });
+      return;
+    }
+    this.openSocket();
   }
 
   /**
@@ -123,7 +179,7 @@ export class LagrangeClient {
   ensureConnected(): void {
     if (this.closed) return;
     if (!this.ws || this.ws.readyState === WebSocket.CLOSED || this.ws.readyState === WebSocket.CLOSING) {
-      this.connect();
+      void this.resolveActiveEndpoint().finally(() => this.openSocket());
       return;
     }
     if (this.ws.readyState === WebSocket.OPEN && !this.pongTimer) {
@@ -137,7 +193,7 @@ export class LagrangeClient {
           } catch {
             // Ignore close errors on dead sockets.
           }
-          this.connect();
+          void this.resolveActiveEndpoint().finally(() => this.openSocket());
         }
       }, 1000);
       this.sendWs({ type: "ping" });
@@ -183,20 +239,37 @@ export class LagrangeClient {
   }
 
   private async request<T>(path: string, init?: RequestInit): Promise<T> {
-    const res = await fetch(`${this.baseUrl}${path}`, {
-      ...init,
-      signal: init?.signal ?? AbortSignal.timeout(15_000),
-      headers: {
-        Authorization: `Bearer ${this.connection.token}`,
-        "Content-Type": "application/json",
-        ...(init?.headers ?? {}),
-      },
-    });
-    if (!res.ok) {
-      const text = await res.text();
-      throw new Error(`Daemon API ${res.status}: ${text}`);
+    if (this.initialResolvePromise) {
+      await this.initialResolvePromise;
     }
-    return (await res.json()) as T;
+    const execute = async () => {
+      const res = await fetch(`${this.baseUrl}${path}`, {
+        ...init,
+        signal: init?.signal ?? AbortSignal.timeout(15_000),
+        headers: {
+          Authorization: `Bearer ${this.connection.token}`,
+          "Content-Type": "application/json",
+          ...(init?.headers ?? {}),
+        },
+      });
+      if (!res.ok) {
+        const text = await res.text();
+        throw new Error(`Daemon API ${res.status}: ${text}`);
+      }
+      return (await res.json()) as T;
+    };
+
+    try {
+      return await execute();
+    } catch (err) {
+      if (this.candidateUrls.length > 1 && !(err instanceof Error && err.message.startsWith("Daemon API "))) {
+        const switched = await this.resolveActiveEndpoint();
+        if (switched) {
+          return await execute();
+        }
+      }
+      throw err;
+    }
   }
 
   async getLanInfo(): Promise<LanInfo> {

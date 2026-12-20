@@ -1,8 +1,10 @@
 import { createContext, useContext } from "react";
 
 export interface DaemonConnection {
-  /** Base HTTP(S) URL, e.g. "http://127.0.0.1:4555" or "http://192.168.1.42:4555" */
+  /** Primary HTTP(S) URL, e.g. "https://lagrange.asherman.io" or "http://192.168.1.42:4555" */
   baseUrl: string;
+  /** Optional local/fallback HTTP(S) URL raced against baseUrl (e.g. LAN IP when router lacks NAT hairpinning) */
+  fallbackUrl?: string;
   token: string;
 }
 
@@ -59,8 +61,12 @@ export function daemonInfoToConnection(info: { host: string; port: number; token
 
 export function encodePairingPayload(conn: DaemonConnection): string {
   const baseUrl = normalizeBaseUrl(conn.baseUrl);
+  const fallbackUrl = conn.fallbackUrl ? normalizeBaseUrl(conn.fallbackUrl) : "";
   const token = conn.token.trim();
   const params = new URLSearchParams({ t: token });
+  if (fallbackUrl && fallbackUrl !== baseUrl) {
+    params.set("f", fallbackUrl);
+  }
   return `${baseUrl}/app/?${params.toString()}`;
 }
 
@@ -70,43 +76,62 @@ export function parsePairingPayload(raw: string): DaemonConnection | null {
     return null;
   }
 
-  // 1. lagrange://pair?u=<baseUrl>&t=<token>
+  const cleanFallback = (baseUrl: string, rawFallback: string | null | undefined): string | undefined => {
+    const normalized = rawFallback ? normalizeBaseUrl(rawFallback) : "";
+    return normalized && normalized !== baseUrl ? normalized : undefined;
+  };
+
+  // 1. lagrange://pair?u=<baseUrl>&t=<token>[&f=<fallbackUrl>]
   if (/^lagrange:\/\//i.test(trimmed)) {
     try {
       const parsed = new URL(trimmed);
       const u = parsed.searchParams.get("u") ?? parsed.searchParams.get("url") ?? "";
       const t = parsed.searchParams.get("t") ?? parsed.searchParams.get("token") ?? "";
+      const f = parsed.searchParams.get("f") ?? parsed.searchParams.get("fallback");
       const baseUrl = normalizeBaseUrl(u);
       const token = t.trim();
       if (baseUrl && token) {
-        return { baseUrl, token };
+        const fallbackUrl = cleanFallback(baseUrl, f);
+        return fallbackUrl ? { baseUrl, fallbackUrl, token } : { baseUrl, token };
       }
     } catch {
       return null;
     }
   }
 
-  // 2. JSON payload { baseUrl/url, token }
+  // 2. JSON payload { baseUrl/url, fallbackUrl/localUrl, token }
   if (trimmed.startsWith("{")) {
     try {
-      const obj = JSON.parse(trimmed) as { baseUrl?: string; url?: string; token?: string };
+      const obj = JSON.parse(trimmed) as {
+        baseUrl?: string;
+        url?: string;
+        fallbackUrl?: string;
+        localUrl?: string;
+        token?: string;
+      };
       const baseUrl = normalizeBaseUrl(obj.baseUrl ?? obj.url ?? "");
       const token = (obj.token ?? "").trim();
       if (baseUrl && token) {
-        return { baseUrl, token };
+        const fallbackUrl = cleanFallback(baseUrl, obj.fallbackUrl ?? obj.localUrl);
+        return fallbackUrl ? { baseUrl, fallbackUrl, token } : { baseUrl, token };
       }
     } catch {
       return null;
     }
   }
 
-  // 3. Direct http(s)://host:port?token=...
+  // 3. Direct http(s)://host:port?t=...[&f=...]
   if (/^https?:\/\//i.test(trimmed)) {
     try {
       const parsed = new URL(trimmed);
       const token = (parsed.searchParams.get("token") ?? parsed.searchParams.get("t") ?? "").trim();
       if (token) {
-        return { baseUrl: `${parsed.protocol}//${parsed.host}`, token };
+        const baseUrl = `${parsed.protocol}//${parsed.host}`;
+        const fallbackUrl = cleanFallback(
+          baseUrl,
+          parsed.searchParams.get("f") ?? parsed.searchParams.get("fallback"),
+        );
+        return fallbackUrl ? { baseUrl, fallbackUrl, token } : { baseUrl, token };
       }
     } catch {
       return null;
@@ -114,4 +139,40 @@ export function parsePairingPayload(raw: string): DaemonConnection | null {
   }
 
   return null;
+}
+
+/**
+ * Race GET /health across candidate daemon URLs and return the first one that responds 200 OK.
+ * Falls back to the first URL if none respond within timeoutMs.
+ */
+export async function resolveReachableBaseUrl(
+  candidates: string[],
+  timeoutMs = 3500,
+): Promise<string> {
+  const unique = [...new Set(candidates.map(normalizeBaseUrl).filter(Boolean))];
+  if (unique.length <= 1) {
+    return unique[0] ?? "";
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await Promise.any(
+      unique.map(async (url) => {
+        const res = await fetch(`${url}/health`, {
+          cache: "no-store",
+          signal: controller.signal,
+        });
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+        return url;
+      }),
+    );
+  } catch {
+    return unique[0]!;
+  } finally {
+    clearTimeout(timer);
+    controller.abort();
+  }
 }
