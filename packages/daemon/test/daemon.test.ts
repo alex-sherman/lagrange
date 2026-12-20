@@ -3,7 +3,7 @@ import { mkdirSync, rmSync } from "node:fs";
 import path from "node:path";
 import type { SessionEvent, WsServerMessage } from "@lagrange/shared";
 import type { AcpClientCallbacks, AcpSessionHandle } from "../src/acp-client";
-import { loadConfig } from "../src/config";
+import { formatPublicEndpoint, loadConfig } from "../src/config";
 import { startDaemonServer, type RunningDaemon } from "../src/server";
 import { SessionManager } from "../src/session-manager";
 import { Store } from "../src/store";
@@ -556,6 +556,38 @@ describe("SessionManager LRU & idle handle reaper", () => {
       expect(h.manager.hasLiveHandle(s.id)).toBe(false);
     } finally {
       h.cleanup();
+    }
+  });
+});
+
+describe("publicHost QR / lan-info config", () => {
+  test("formatPublicEndpoint handles plain hostnames, host:port, and full URLs", () => {
+    expect(formatPublicEndpoint("lagrange.asherman.io", 4555)).toBe("http://lagrange.asherman.io:4555");
+    expect(formatPublicEndpoint("lagrange.asherman.io:8443", 4555)).toBe("http://lagrange.asherman.io:8443");
+    expect(formatPublicEndpoint("https://lagrange.asherman.io/", 4555)).toBe("https://lagrange.asherman.io");
+  });
+
+  test("GET /lan-info puts configured publicHost first and enables lanEnabled", async () => {
+    const dir = path.join(tmpRoot, "public-host-test");
+    mkdirSync(dir, { recursive: true });
+    const cfg = loadConfig(dir, {
+      host: "127.0.0.1",
+      port: 0,
+      publicHost: "lagrange.mybox.ts.net",
+      mock: true,
+    });
+    const srv = startDaemonServer({ dataDir: dir, config: cfg, token: "pub-tok" });
+    try {
+      const res = await fetch(`http://127.0.0.1:${srv.info.port}/lan-info`, {
+        headers: { Authorization: "Bearer pub-tok" },
+      });
+      expect(res.status).toBe(200);
+      const info = (await res.json()) as { lanEnabled: boolean; urls: string[] };
+      expect(info.lanEnabled).toBe(true);
+      expect(info.urls[0]).toBe(`http://lagrange.mybox.ts.net:${srv.info.port}`);
+    } finally {
+      srv.stop();
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

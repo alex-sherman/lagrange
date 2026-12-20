@@ -29,6 +29,7 @@ export interface DiscordBridgeConfig {
 export interface DaemonConfig {
   host: string;
   port: number;
+  publicHost?: string;
   agyPath: string;
   appDataDir: string;
   autoApprove: boolean;
@@ -55,6 +56,15 @@ function resolveAgyPath(override?: string): string {
     if (existsSync(candidate)) return candidate;
   }
   return override || "agy";
+}
+
+export function formatPublicEndpoint(publicHost: string, port: number): string {
+  const trimmed = publicHost.trim().replace(/\/+$/, "");
+  if (/^https?:\/\//i.test(trimmed)) {
+    return trimmed;
+  }
+  const hasPort = /:\d+$/.test(trimmed);
+  return hasPort ? `http://${trimmed}` : `http://${trimmed}:${port}`;
 }
 
 export function getLanAddresses(): string[] {
@@ -130,6 +140,9 @@ export function loadConfig(
   return {
     host: overrides?.host ?? process.env.LAGRANGE_HOST ?? fileCfg.host ?? defaultHost,
     port: overrides?.port ?? (process.env.LAGRANGE_PORT ? Number(process.env.LAGRANGE_PORT) : fileCfg.port ?? 4555),
+    publicHost:
+      (overrides?.publicHost ?? process.env.LAGRANGE_PUBLIC_HOST ?? fileCfg.publicHost)?.trim() ||
+      undefined,
     agyPath: resolveAgyPath(overrides?.agyPath ?? process.env.LAGRANGE_AGY_PATH ?? fileCfg.agyPath),
     appDataDir: overrides?.appDataDir ?? process.env.LAGRANGE_APP_DATA_DIR ?? fileCfg.appDataDir ?? "antigravity",
     autoApprove: overrides?.autoApprove ?? fileCfg.autoApprove ?? true,

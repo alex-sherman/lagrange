@@ -28,6 +28,7 @@ import {
 import {
   clearDaemonInfo,
   type DaemonConfig,
+  formatPublicEndpoint,
   getLanAddresses,
   loadOrCreateToken,
   saveConfigPatch,
@@ -350,13 +351,19 @@ export function startDaemonServer(options: {
         const port = server.port ?? options.config.port;
         const bindHost = options.config.host;
         const lanEnabled = bindHost !== "127.0.0.1" && bindHost !== "localhost";
-        const urls = isWildcardHost(bindHost)
+        const detected = isWildcardHost(bindHost)
           ? getLanAddresses().map((ip) => `http://${ip}:${port}`)
           : [`http://${bindHost}:${port}`];
+        const publicUrl = options.config.publicHost
+          ? formatPublicEndpoint(options.config.publicHost, port)
+          : null;
+        const urls = publicUrl
+          ? [publicUrl, ...detected.filter((u) => u !== publicUrl)]
+          : detected;
         const lanInfo: LanInfo = {
           bindHost,
           port,
-          lanEnabled,
+          lanEnabled: lanEnabled || Boolean(publicUrl),
           urls,
           token,
         };
