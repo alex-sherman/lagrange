@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import crypto from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -182,6 +182,35 @@ export function ensureAntigravityProject(
     return id;
   } catch {
     return null;
+  }
+}
+
+export function renameAntigravityProject(
+  workspacePath: string,
+  name: string,
+  projDirOverride?: string,
+): boolean {
+  const trimmed = name.trim();
+  if (!trimmed || isHomeDir(workspacePath)) {
+    return false;
+  }
+  const resolved = path.resolve(workspacePath);
+  const projectId = findAntigravityProjectIdForPath(
+    resolved,
+    readAntigravityProjects(projDirOverride),
+  );
+  if (!projectId) {
+    return false;
+  }
+  const projDir = projDirOverride ?? geminiPath("config", "projects");
+  const filePath = path.join(projDir, `${projectId}.json`);
+  try {
+    const parsed = JSON.parse(readFileSync(filePath, "utf8")) as Record<string, unknown>;
+    parsed.name = trimmed;
+    writeFileSync(filePath, JSON.stringify(parsed, null, 2), "utf8");
+    return true;
+  } catch {
+    return false;
   }
 }
 

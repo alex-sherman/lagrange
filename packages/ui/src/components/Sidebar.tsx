@@ -26,6 +26,7 @@ interface SidebarProps {
   onToggleChatPause?: (session: SessionSummary, platform: ChatPlatform, paused: boolean) => Promise<void>;
   onUnbindChat?: (session: SessionSummary, platform: ChatPlatform) => Promise<void>;
   onOpenWorkspaceFolder?: (workspace: Workspace) => void;
+  onRenameWorkspace: (workspace: Workspace, name: string) => Promise<void>;
   onDeleteWorkspace: (workspace: Workspace) => Promise<void>;
 }
 
@@ -63,6 +64,7 @@ export const Sidebar = memo(function Sidebar({
   onToggleChatPause,
   onUnbindChat,
   onOpenWorkspaceFolder,
+  onRenameWorkspace,
   onDeleteWorkspace,
 }: SidebarProps) {
   const [draggingId, setDraggingId] = useState<string | null>(null);
@@ -71,8 +73,11 @@ export const Sidebar = memo(function Sidebar({
   const [menu, setMenu] = useState<ContextMenuState | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameText, setRenameText] = useState("");
+  const [renamingWorkspaceId, setRenamingWorkspaceId] = useState<string | null>(null);
+  const [renameWorkspaceText, setRenameWorkspaceText] = useState("");
   const menuRef = useRef<HTMLDivElement | null>(null);
   const renameInputRef = useRef<HTMLInputElement | null>(null);
+  const renameWorkspaceInputRef = useRef<HTMLInputElement | null>(null);
 
   const closeMenu = useCallback(() => setMenu(null), []);
   useClickOutside(menuRef, Boolean(menu), closeMenu);
@@ -101,11 +106,26 @@ export const Sidebar = memo(function Sidebar({
     }
   }, [renamingId]);
 
+  useEffect(() => {
+    if (renamingWorkspaceId) {
+      renameWorkspaceInputRef.current?.focus();
+      renameWorkspaceInputRef.current?.select();
+    }
+  }, [renamingWorkspaceId]);
+
   const commitRename = async (session: SessionSummary) => {
     const next = renameText.trim();
     setRenamingId(null);
     if (next && next !== session.title) {
       await onRenameSession(session, next);
+    }
+  };
+
+  const commitWorkspaceRename = async (workspace: Workspace) => {
+    const next = renameWorkspaceText.trim();
+    setRenamingWorkspaceId(null);
+    if (next && next !== workspace.name) {
+      await onRenameWorkspace(workspace, next);
     }
   };
 
@@ -154,7 +174,7 @@ export const Sidebar = memo(function Sidebar({
 
   const openWorkspaceMenu = (workspace: Workspace, anchorX: number, anchorY: number) => {
     const menuWidth = 196;
-    const menuHeight = 104;
+    const menuHeight = 140;
     const x = Math.max(8, Math.min(anchorX, window.innerWidth - menuWidth - 8));
     const y = Math.max(8, Math.min(anchorY, window.innerHeight - menuHeight - 8));
     setMenu((prev) =>
@@ -221,29 +241,35 @@ export const Sidebar = memo(function Sidebar({
                   openWorkspaceMenu(ws, e.clientX, e.clientY);
                 }}
               >
-                <div style={{ minWidth: 0 }}>
-                  <div className="workspace-name" title={ws.path}>
-                    {ws.name}
-                  </div>
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  {renamingWorkspaceId === ws.id ? (
+                    <input
+                      ref={renameWorkspaceInputRef}
+                      className="session-rename-input"
+                      value={renameWorkspaceText}
+                      onChange={(e) => setRenameWorkspaceText(e.target.value)}
+                      onBlur={() => void commitWorkspaceRename(ws)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          void commitWorkspaceRename(ws);
+                        } else if (e.key === "Escape") {
+                          e.preventDefault();
+                          setRenamingWorkspaceId(null);
+                        }
+                      }}
+                    />
+                  ) : (
+                    <div className="workspace-name" title={ws.path}>
+                      {ws.name}
+                    </div>
+                  )}
                   <div className="workspace-path" title={ws.path}>
                     {ws.path}
                   </div>
                 </div>
                 <div className="workspace-head-actions">
                   <VcsIndicators status={vcsStatusByWs[ws.id]} />
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    title="Project actions"
-                    aria-label="Project actions"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      const rect = e.currentTarget.getBoundingClientRect();
-                      openWorkspaceMenu(ws, rect.right - 184, rect.bottom + 4);
-                    }}
-                  >
-                    ⋯
-                  </button>
                   <button
                     type="button"
                     className="icon-btn"
@@ -418,22 +444,32 @@ export const Sidebar = memo(function Sidebar({
             </>
           ) : (
             <>
+              <button
+                type="button"
+                className="context-menu-item"
+                onClick={() => {
+                  const ws = menu.workspace;
+                  setMenu(null);
+                  setRenameWorkspaceText(ws.name);
+                  setRenamingWorkspaceId(ws.id);
+                }}
+              >
+                Rename Project
+              </button>
               {onOpenWorkspaceFolder && (
-                <>
-                  <button
-                    type="button"
-                    className="context-menu-item"
-                    onClick={() => {
-                      const ws = menu.workspace;
-                      setMenu(null);
-                      onOpenWorkspaceFolder(ws);
-                    }}
-                  >
-                    Open in File Explorer
-                  </button>
-                  <div className="context-menu-sep" />
-                </>
+                <button
+                  type="button"
+                  className="context-menu-item"
+                  onClick={() => {
+                    const ws = menu.workspace;
+                    setMenu(null);
+                    onOpenWorkspaceFolder(ws);
+                  }}
+                >
+                  Open in File Explorer
+                </button>
               )}
+              <div className="context-menu-sep" />
               <button
                 type="button"
                 className={`context-menu-item danger${menu.confirmDelete ? " confirm" : ""}`}

@@ -512,6 +512,17 @@ export function useWorkspaceSessions({
     [platform],
   );
 
+  const handleRenameWorkspace = useCallback(
+    async (workspace: Workspace, name: string) => {
+      if (!client) {
+        return;
+      }
+      const updated = await client.renameWorkspace(workspace.id, name);
+      setWorkspaces((prev) => prev.map((w) => (w.id === updated.id ? updated : w)));
+    },
+    [client],
+  );
+
   const handleDeleteWorkspace = useCallback(
     async (workspace: Workspace) => {
       if (!client) {
@@ -654,6 +665,7 @@ export function useWorkspaceSessions({
     handleToggleChatPause,
     handleUnbindChat,
     handleOpenWorkspaceFolder,
+    handleRenameWorkspace,
     handleDeleteWorkspace,
     handleReorderWorkspaces,
     handleOpenImport,

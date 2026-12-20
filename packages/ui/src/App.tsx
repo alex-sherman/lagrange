@@ -338,6 +338,7 @@ function AppInner({ platform }: AppProps) {
       onToggleChatPause={ws.handleToggleChatPause}
       onUnbindChat={ws.handleUnbindChat}
       onOpenWorkspaceFolder={platform.openFolder ? ws.handleOpenWorkspaceFolder : undefined}
+      onRenameWorkspace={ws.handleRenameWorkspace}
       onDeleteWorkspace={ws.handleDeleteWorkspace}
     />
   );

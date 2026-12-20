@@ -23,6 +23,7 @@ import {
   ensureAntigravityProject,
   getAntigravityProjectFoldersForPath,
   readAntigravityProjectOrder,
+  renameAntigravityProject,
 } from "./antigravity-index";
 import {
   clearDaemonInfo,
@@ -460,6 +461,29 @@ export function startDaemonServer(options: {
             broadcast({ type: "workspace_deleted", workspaceId });
             return json({ ok: true });
           }
+        }
+
+        // /workspaces/:id/rename
+        if (
+          parts[0] === "workspaces" &&
+          parts[2] === "rename" &&
+          parts.length === 3 &&
+          req.method === "POST"
+        ) {
+          const body = (await req.json().catch(() => ({}))) as { name?: string };
+          const name = body.name?.trim();
+          if (!name) {
+            return json({ error: "name is required" }, 400);
+          }
+          const updated = store.renameWorkspace(parts[1]!, name);
+          if (!updated) {
+            return json({ error: "Workspace not found" }, 404);
+          }
+          if (!options.config.mock) {
+            renameAntigravityProject(updated.path, updated.name);
+          }
+          broadcast({ type: "workspace_updated", workspace: updated });
+          return json({ workspace: updated });
         }
 
         // /workspaces/:id/worktrees

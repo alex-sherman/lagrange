@@ -341,6 +341,14 @@ export class LagrangeClient {
     await this.request(`/sessions/${sessionId}`, { method: "DELETE" });
   }
 
+  async renameWorkspace(workspaceId: string, name: string): Promise<Workspace> {
+    const res = await this.request<{ workspace: Workspace }>(`/workspaces/${workspaceId}/rename`, {
+      method: "POST",
+      body: JSON.stringify({ name }),
+    });
+    return res.workspace;
+  }
+
   async setConfigOption(sessionId: string, configId: string, value: string): Promise<ConfigOption[]> {
     const res = await this.request<{ configOptions: ConfigOption[] }>(`/sessions/${sessionId}/config`, {
       method: "POST",

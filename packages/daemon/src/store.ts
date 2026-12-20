@@ -202,6 +202,24 @@ export class Store {
     return { id, name: derivedName, path: resolved, createdAt: now, updatedAt: now };
   }
 
+  renameWorkspace(id: string, name: string): Workspace | null {
+    const existing = this.getWorkspace(id);
+    if (!existing) {
+      return null;
+    }
+    const trimmed = name.trim();
+    if (!trimmed) {
+      return existing;
+    }
+    const now = Date.now();
+    this.db.run("UPDATE workspaces SET name = ?, updated_at = ? WHERE id = ?", [
+      trimmed,
+      now,
+      id,
+    ]);
+    return { ...existing, name: trimmed, updatedAt: now };
+  }
+
   deleteWorkspace(id: string): boolean {
     const res = this.db.run("DELETE FROM workspaces WHERE id = ?", [id]);
     return res.changes > 0;

@@ -7,6 +7,7 @@ import {
   ensureAntigravityProject,
   findAntigravityProjectIdForPath,
   readAntigravityProjects,
+  renameAntigravityProject,
   type AntigravityProjectMeta,
 } from "../src/antigravity-index";
 import { extractUserRequestText, parseAntigravityTranscript } from "../src/antigravity-transcript";
@@ -208,6 +209,10 @@ describe("title & worktree slug generator", () => {
       const id2 = ensureAntigravityProject(wsPath, "my-new-app", projDir);
       expect(id2).toBe(id1);
       expect(readAntigravityProjects(projDir).size).toBe(1);
+
+      // Renaming updates the Antigravity project JSON name in place
+      expect(renameAntigravityProject(wsPath, "Renamed App", projDir)).toBe(true);
+      expect(readAntigravityProjects(projDir).get(id1!)?.name).toBe("Renamed App");
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }
