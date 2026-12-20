@@ -278,6 +278,12 @@ function AppInner({ platform }: AppProps) {
     },
     [daemon.client],
   );
+  const handleFetchQuota = useCallback(async () => {
+    if (!daemon.client) {
+      return { groups: [], fetchedAt: Date.now() };
+    }
+    return daemon.client.getAccountQuota();
+  }, [daemon.client]);
 
   const draftProjectPicker = useMemo(
     () => ({
@@ -447,6 +453,7 @@ function AppInner({ platform }: AppProps) {
               onResolvePermission={ws.handleResolveActivePermission}
               onToggleArchive={ws.handleToggleArchiveActive}
               onOpenArtifact={artifacts.openArtifact}
+              onFetchQuota={handleFetchQuota}
               resolveImageSrc={resolveChatImageSrc}
             />
           ) : daemon.client ? (
@@ -466,6 +473,7 @@ function AppInner({ platform }: AppProps) {
               onSetConfig={ws.setDraftConfigValue}
               onResolvePermission={NOOP_ASYNC}
               onToggleArchive={NOOP_ASYNC}
+              onFetchQuota={handleFetchQuota}
             />
           ) : null}
         </main>

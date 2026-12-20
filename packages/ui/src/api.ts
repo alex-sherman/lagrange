@@ -1,4 +1,5 @@
 import type {
+  AccountQuota,
   AcpListedSession,
   ChatBinding,
   ChatPlatform,
@@ -445,6 +446,10 @@ export class LagrangeClient {
 
   async getProjectSettings(): Promise<ProjectsSettingsResponse> {
     return this.request<ProjectsSettingsResponse>("/config/projects");
+  }
+
+  async getAccountQuota(refresh = false): Promise<AccountQuota> {
+    return this.request<AccountQuota>(refresh ? "/usage?refresh=1" : "/usage");
   }
 
   async renameWorkspace(workspaceId: string, name: string): Promise<Workspace> {

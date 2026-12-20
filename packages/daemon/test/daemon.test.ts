@@ -763,6 +763,15 @@ describe("full-text message search & /config endpoints", () => {
       expect(sample).toBeDefined();
       expect(sample?.mcpServers.find((m) => m.name === "my-ws-mcp")?.enabled).toBe(true);
       expect(sample?.mcpServers.find((m) => m.name === "disabled-mcp")?.enabled).toBe(false);
+
+      // Verify GET /usage returns quota groups
+      const usageRes = await fetch(`${base}/usage`, { headers });
+      expect(usageRes.status).toBe(200);
+      const usageData = (await usageRes.json()) as {
+        groups: Array<{ name: string; buckets: Array<{ remainingFraction: number }> }>;
+      };
+      expect(usageData.groups.length).toBeGreaterThan(0);
+      expect(usageData.groups[0]?.buckets.length).toBeGreaterThan(0);
     } finally {
       srv.stop();
       rmSync(dir, { recursive: true, force: true });

@@ -1,9 +1,12 @@
 import type {
+  AccountQuota,
   EditableDaemonConfig,
   EditableDiscordConfig,
   EditableSlackConfig,
   ProjectSettingsSummary,
   ProjectsSettingsResponse,
+  QuotaBucket,
+  QuotaGroup,
 } from "@lagrange/shared";
 import { getAntigravityProjectForPath, readAntigravityProjects } from "../antigravity-index";
 import {
@@ -14,8 +17,102 @@ import {
   type DaemonConfig,
 } from "../config";
 import { json } from "../http-helpers";
+import { runProcess } from "../proc";
 import { inspectGlobalMcpServers, inspectWorkspaceMcpServers } from "../workspace-mcp";
 import type { RouteContext } from "./types";
+
+const QUOTA_CACHE_TTL_MS = 10_000;
+let quotaCache: { data: AccountQuota; expiresAt: number } | null = null;
+let quotaInFlight: Promise<AccountQuota> | null = null;
+
+function parseAgyUsageJson(stdout: string): AccountQuota {
+  const parsed = JSON.parse(stdout) as {
+    command?: {
+      data?: {
+        groups?: Array<{
+          name?: unknown;
+          description?: unknown;
+          buckets?: Array<{
+            id?: unknown;
+            name?: unknown;
+            window?: unknown;
+            remaining_fraction?: unknown;
+            reset_time?: unknown;
+          }>;
+        }>;
+      };
+    };
+  };
+  const rawGroups = parsed?.command?.data?.groups ?? [];
+  const groups: QuotaGroup[] = [];
+  for (const g of rawGroups) {
+    if (!g || typeof g.name !== "string") {
+      continue;
+    }
+    const buckets: QuotaBucket[] = [];
+    for (const b of g.buckets ?? []) {
+      if (!b || typeof b.remaining_fraction !== "number" || !Number.isFinite(b.remaining_fraction)) {
+        continue;
+      }
+      buckets.push({
+        id: typeof b.id === "string" ? b.id : "",
+        name: typeof b.name === "string" ? b.name : "",
+        window: typeof b.window === "string" ? b.window : "",
+        remainingFraction: Math.max(0, Math.min(1, b.remaining_fraction)),
+        ...(typeof b.reset_time === "string" && b.reset_time ? { resetTime: b.reset_time } : {}),
+      });
+    }
+    groups.push({
+      name: g.name,
+      ...(typeof g.description === "string" && g.description ? { description: g.description } : {}),
+      buckets,
+    });
+  }
+  return { groups, fetchedAt: Date.now() };
+}
+
+async function fetchAccountQuota(
+  agyPath: string,
+  mock: boolean,
+  forceRefresh = false,
+): Promise<AccountQuota> {
+  if (mock) {
+    return {
+      fetchedAt: Date.now(),
+      groups: [
+        {
+          name: "Gemini Models",
+          buckets: [
+            { id: "gemini-5h", name: "Five Hour Limit Remaining", window: "5h", remainingFraction: 0.85 },
+            { id: "gemini-weekly", name: "Weekly Limit Remaining", window: "weekly", remainingFraction: 0.92 },
+          ],
+        },
+      ],
+    };
+  }
+  const now = Date.now();
+  if (!forceRefresh && quotaCache && now < quotaCache.expiresAt) {
+    return quotaCache.data;
+  }
+  if (quotaInFlight) {
+    return quotaInFlight;
+  }
+  quotaInFlight = (async () => {
+    const res = await runProcess(agyPath, ["usage", "--json"], {
+      label: "agy usage",
+      timeoutMs: 8_000,
+    });
+    if (res.code !== 0 || !res.stdout.trim()) {
+      throw new Error(res.stderr.trim() || "Failed to fetch account quota");
+    }
+    const data = parseAgyUsageJson(res.stdout);
+    quotaCache = { data, expiresAt: Date.now() + QUOTA_CACHE_TTL_MS };
+    return data;
+  })().finally(() => {
+    quotaInFlight = null;
+  });
+  return quotaInFlight;
+}
 
 function toEditableConfig(config: DaemonConfig): EditableDaemonConfig {
   return {
@@ -41,10 +138,17 @@ function normalizeUserIds(raw: unknown): string[] {
 
 export async function handleConfigRoutes(
   req: Request,
-  _url: URL,
+  url: URL,
   parts: string[],
   ctx: RouteContext,
 ): Promise<Response | null> {
+  // /usage
+  if (parts[0] === "usage" && parts.length === 1 && req.method === "GET") {
+    const forceRefresh = url.searchParams.get("refresh") === "1";
+    const quota = await fetchAccountQuota(ctx.config.agyPath, ctx.config.mock, forceRefresh);
+    return json(quota);
+  }
+
   if (parts[0] !== "config") {
     return null;
   }

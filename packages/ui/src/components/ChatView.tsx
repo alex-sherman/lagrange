@@ -1,10 +1,12 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   errorMessage,
+  type AccountQuota,
   type ConfigOption,
   type ContextUsage,
   type PromptAttachment,
   type PromptPayload,
+  type QuotaGroup,
   type SessionEvent,
   type SessionSummary,
   type Workspace,
@@ -70,17 +72,71 @@ function ContextUsageRing({ usage }: { usage: ContextUsage }) {
   );
 }
 
+function formatResetCountdown(resetTime?: string): string {
+  if (!resetTime) {
+    return "";
+  }
+  const ms = Date.parse(resetTime) - Date.now();
+  if (!Number.isFinite(ms) || ms <= 0) {
+    return "";
+  }
+  const totalMins = Math.floor(ms / 60_000);
+  const days = Math.floor(totalMins / (60 * 24));
+  const hours = Math.floor((totalMins % (60 * 24)) / 60);
+  const mins = totalMins % 60;
+  if (days > 0) {
+    return hours > 0 ? `${days}d ${hours}h` : `${days}d`;
+  }
+  if (hours > 0) {
+    return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
+  }
+  return `${Math.max(1, mins)}m`;
+}
+
+function isGroupForModel(group: QuotaGroup, modelValue: string, modelName: string): boolean {
+  if (group.description && modelName && group.description.toLowerCase().includes(modelName.toLowerCase())) {
+    return true;
+  }
+  const v = modelValue.toLowerCase();
+  const g = group.name.toLowerCase();
+  if (v.includes("gemini") || v.includes("orchestrator")) {
+    return g.includes("gemini");
+  }
+  if (v.includes("claude") || v.includes("gpt")) {
+    return g.includes("claude") || g.includes("gpt");
+  }
+  return false;
+}
+
 function ConfigDropdown({
   option,
   onSelect,
+  onFetchQuota,
 }: {
   option: ConfigOption;
   onSelect: (value: string) => void;
+  onFetchQuota?: () => Promise<AccountQuota>;
 }) {
   const current = option.options.find((o) => o.value === option.currentValue) ?? option.options[0];
+  const isModel = option.id === "model";
+  const [hovered, setHovered] = useState(false);
+  const [quota, setQuota] = useState<AccountQuota | null>(null);
+  const [loadingQuota, setLoadingQuota] = useState(false);
 
-  return (
-    <Dropdown label={<span>{current?.name ?? option.currentValue}</span>} title={option.name}>
+  const handleMouseEnter = () => {
+    if (!isModel || !onFetchQuota) {
+      return;
+    }
+    setHovered(true);
+    setLoadingQuota(true);
+    void onFetchQuota()
+      .then((data) => setQuota(data))
+      .catch(() => {})
+      .finally(() => setLoadingQuota(false));
+  };
+
+  const dropdown = (
+    <Dropdown label={<span>{current?.name ?? option.currentValue}</span>} title={isModel ? undefined : option.name}>
       {(close) =>
         option.options.map((choice) => {
           const active = choice.value === option.currentValue;
@@ -100,6 +156,71 @@ function ConfigDropdown({
         })
       }
     </Dropdown>
+  );
+
+  if (!isModel || !onFetchQuota) {
+    return dropdown;
+  }
+
+  return (
+    <div
+      className="model-quota-wrap"
+      onMouseEnter={handleMouseEnter}
+      onMouseLeave={() => setHovered(false)}
+      onClick={() => setHovered(false)}
+    >
+      {dropdown}
+      {hovered && (quota || loadingQuota) && (
+        <div className="model-quota-popover" role="tooltip">
+          {!quota ? (
+            <div className="model-quota-loading">Loading quota...</div>
+          ) : quota.groups.length === 0 ? (
+            <div className="model-quota-loading">No quota data</div>
+          ) : (
+            quota.groups.map((group) => {
+              const activeGroup = isGroupForModel(
+                group,
+                option.currentValue,
+                current?.name ?? "",
+              );
+              const orderedBuckets = [...group.buckets].sort((a, b) => {
+                if (a.window === "5h" && b.window !== "5h") return -1;
+                if (b.window === "5h" && a.window !== "5h") return 1;
+                return 0;
+              });
+              return (
+                <div
+                  key={group.name}
+                  className={`model-quota-group${activeGroup ? " active" : ""}`}
+                >
+                  <div className="model-quota-group-name">{group.name}</div>
+                  {orderedBuckets.map((b) => {
+                    const pct = Math.round(b.remainingFraction * 100);
+                    const level = pct < 15 ? " low" : pct < 40 ? " warn" : "";
+                    const windowLabel =
+                      b.window === "5h" ? "5h" : b.window === "weekly" ? "Weekly" : b.name || b.window;
+                    const reset = formatResetCountdown(b.resetTime);
+                    return (
+                      <div key={b.id || windowLabel} className="model-quota-row">
+                        <span className="model-quota-win">{windowLabel}</span>
+                        <div className="model-quota-bar">
+                          <div
+                            className={`model-quota-fill${level}`}
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                        <span className="model-quota-pct">{pct}%</span>
+                        {reset && <span className="model-quota-reset">{reset}</span>}
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })
+          )}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -299,6 +420,7 @@ interface ChatViewProps {
   onResolvePermission: (requestId: string, optionId: string) => Promise<void>;
   onToggleArchive: () => Promise<void>;
   onOpenArtifact?: (artifactName: string) => void;
+  onFetchQuota?: () => Promise<AccountQuota>;
   resolveImageSrc?: (src: string) => string;
 }
 
@@ -322,6 +444,7 @@ export function ChatView({
   onResolvePermission,
   onToggleArchive,
   onOpenArtifact,
+  onFetchQuota,
   resolveImageSrc,
 }: ChatViewProps) {
   const draftKey = getComposerDraftKey(session);
@@ -718,6 +841,7 @@ export function ChatView({
                       key={opt.id}
                       option={opt}
                       onSelect={(val) => void onSetConfig(opt.id, val)}
+                      onFetchQuota={onFetchQuota}
                     />
                   ))}
                 {session.queuedCount > 0 && (

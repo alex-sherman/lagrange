@@ -366,3 +366,22 @@ export interface ProjectsSettingsResponse {
   globalMcpServers: McpServerInfo[];
   projects: ProjectSettingsSummary[];
 }
+
+export interface QuotaBucket {
+  id: string;
+  name: string;
+  window: string;
+  remainingFraction: number;
+  resetTime?: string;
+}
+
+export interface QuotaGroup {
+  name: string;
+  description?: string;
+  buckets: QuotaBucket[];
+}
+
+export interface AccountQuota {
+  groups: QuotaGroup[];
+  fetchedAt: number;
+}
