@@ -40,24 +40,31 @@ function formatTokenCount(n: number): string {
   return String(Math.round(n));
 }
 
-function ContextUsageRing({ usage }: { usage: ContextUsage }) {
-  const ratio = Math.max(0, Math.min(1, usage.used / usage.size));
-  const visualRatio = usage.used > 0 ? Math.max(ratio, 0.03) : 0;
+function UsageRing({
+  ratio,
+  level = "",
+  tooltip,
+  size = 18,
+}: {
+  ratio: number;
+  level?: "" | "warn" | "high";
+  tooltip?: string;
+  size?: number;
+}) {
+  const clamped = Math.max(0, Math.min(1, ratio));
+  const visualRatio = clamped > 0 ? Math.max(clamped, 0.03) : 0;
   const r = 7.5;
   const circumference = 2 * Math.PI * r;
   const dashOffset = circumference * (1 - visualRatio);
-  const pctLabel =
-    usage.used > 0 && ratio < 0.005 ? "<1%" : `${Math.round(ratio * 100)}%`;
-  const levelClass = ratio >= 0.85 ? " high" : ratio >= 0.6 ? " warn" : "";
-  const tooltip = `Context: ${formatTokenCount(usage.used)} / ${formatTokenCount(usage.size)} (${pctLabel})`;
 
   return (
     <span
-      className={`context-ring${levelClass}`}
+      className={`context-ring${level ? ` ${level}` : ""}`}
       data-tooltip={tooltip}
       aria-label={tooltip}
+      aria-hidden={tooltip ? undefined : true}
     >
-      <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true">
+      <svg width={size} height={size} viewBox="0 0 20 20" aria-hidden="true">
         <circle className="context-ring-track" cx="10" cy="10" r={r} />
         <circle
           className="context-ring-fill"
@@ -70,6 +77,15 @@ function ContextUsageRing({ usage }: { usage: ContextUsage }) {
       </svg>
     </span>
   );
+}
+
+function ContextUsageRing({ usage }: { usage: ContextUsage }) {
+  const ratio = Math.max(0, Math.min(1, usage.used / usage.size));
+  const pctLabel =
+    usage.used > 0 && ratio < 0.005 ? "<1%" : `${Math.round(ratio * 100)}%`;
+  const level = ratio >= 0.85 ? "high" : ratio >= 0.6 ? "warn" : "";
+  const tooltip = `Context: ${formatTokenCount(usage.used)} / ${formatTokenCount(usage.size)} (${pctLabel})`;
+  return <UsageRing ratio={ratio} level={level} tooltip={tooltip} />;
 }
 
 function formatResetCountdown(resetTime?: string): string {
@@ -120,8 +136,26 @@ function ConfigDropdown({
   const current = option.options.find((o) => o.value === option.currentValue) ?? option.options[0];
   const isModel = option.id === "model";
   const [hovered, setHovered] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const [quota, setQuota] = useState<AccountQuota | null>(null);
   const [loadingQuota, setLoadingQuota] = useState(false);
+
+  useEffect(() => {
+    if (!isModel || !onFetchQuota) {
+      return;
+    }
+    let active = true;
+    void onFetchQuota()
+      .then((data) => {
+        if (active) {
+          setQuota(data);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [isModel, onFetchQuota]);
 
   const handleMouseEnter = () => {
     if (!isModel || !onFetchQuota) {
@@ -135,8 +169,43 @@ function ConfigDropdown({
       .finally(() => setLoadingQuota(false));
   };
 
+  const activeModelMinFraction = useMemo(() => {
+    if (!isModel || !quota) {
+      return null;
+    }
+    const group = quota.groups.find((g) =>
+      isGroupForModel(g, option.currentValue, current?.name ?? ""),
+    );
+    if (!group || group.buckets.length === 0) {
+      return null;
+    }
+    return Math.min(...group.buckets.map((b) => b.remainingFraction));
+  }, [isModel, quota, option.currentValue, current?.name]);
+
+  const quotaLevel =
+    activeModelMinFraction !== null
+      ? activeModelMinFraction < 0.15
+        ? "high"
+        : activeModelMinFraction < 0.4
+          ? "warn"
+          : ""
+      : "";
+
+  const label = (
+    <span className="model-trigger-label">
+      <span>{current?.name ?? option.currentValue}</span>
+      {activeModelMinFraction !== null && (
+        <UsageRing ratio={activeModelMinFraction} level={quotaLevel} />
+      )}
+    </span>
+  );
+
   const dropdown = (
-    <Dropdown label={<span>{current?.name ?? option.currentValue}</span>} title={isModel ? undefined : option.name}>
+    <Dropdown
+      label={label}
+      title={isModel ? undefined : option.name}
+      onOpenChange={isModel ? setMenuOpen : undefined}
+    >
       {(close) =>
         option.options.map((choice) => {
           const active = choice.value === option.currentValue;
@@ -167,10 +236,9 @@ function ConfigDropdown({
       className="model-quota-wrap"
       onMouseEnter={handleMouseEnter}
       onMouseLeave={() => setHovered(false)}
-      onClick={() => setHovered(false)}
     >
       {dropdown}
-      {hovered && (quota || loadingQuota) && (
+      {hovered && !menuOpen && (quota || loadingQuota) && (
         <div className="model-quota-popover" role="tooltip">
           {!quota ? (
             <div className="model-quota-loading">Loading quota...</div>
@@ -196,19 +264,14 @@ function ConfigDropdown({
                   <div className="model-quota-group-name">{group.name}</div>
                   {orderedBuckets.map((b) => {
                     const pct = Math.round(b.remainingFraction * 100);
-                    const level = pct < 15 ? " low" : pct < 40 ? " warn" : "";
+                    const level = pct < 15 ? "high" : pct < 40 ? "warn" : "";
                     const windowLabel =
                       b.window === "5h" ? "5h" : b.window === "weekly" ? "Weekly" : b.name || b.window;
                     const reset = formatResetCountdown(b.resetTime);
                     return (
                       <div key={b.id || windowLabel} className="model-quota-row">
+                        <UsageRing ratio={b.remainingFraction} level={level} size={16} />
                         <span className="model-quota-win">{windowLabel}</span>
-                        <div className="model-quota-bar">
-                          <div
-                            className={`model-quota-fill${level}`}
-                            style={{ width: `${pct}%` }}
-                          />
-                        </div>
                         <span className="model-quota-pct">{pct}%</span>
                         {reset && <span className="model-quota-reset">{reset}</span>}
                       </div>

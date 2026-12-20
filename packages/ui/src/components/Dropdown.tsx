@@ -8,6 +8,7 @@ interface DropdownProps {
   menuDown?: boolean;
   /** Optional external close signal (e.g. parent panel closed). */
   resetOn?: unknown;
+  onOpenChange?: (open: boolean) => void;
   children: (close: () => void) => ReactNode;
 }
 
@@ -17,6 +18,7 @@ export function Dropdown({
   triggerClassName,
   menuDown,
   resetOn,
+  onOpenChange,
   children,
 }: DropdownProps) {
   const [open, setOpen] = useState(false);
@@ -30,6 +32,10 @@ export function Dropdown({
       setOpen(false);
     }
   }, [resetOn]);
+
+  useEffect(() => {
+    onOpenChange?.(open);
+  }, [open, onOpenChange]);
 
   return (
     <div className="config-dropdown" ref={wrapRef}>

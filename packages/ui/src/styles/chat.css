@@ -460,6 +460,14 @@
   color: var(--text-body);
 }
 
+.md-code-block pre.box-drawing {
+  line-height: normal;
+}
+
+.md-code-block pre code {
+  font-family: inherit;
+}
+
 /* Composer */
 .composer-wrap {
   flex-shrink: 0;
@@ -552,7 +560,7 @@
   transition: stroke-dashoffset 0.35s ease, stroke 0.25s ease;
 }
 
-.context-ring:hover::after {
+.context-ring[data-tooltip]:hover::after {
   content: attr(data-tooltip);
   position: absolute;
   bottom: calc(100% + 6px);
@@ -696,12 +704,24 @@
   display: inline-flex;
 }
 
+.model-trigger-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.model-trigger-label .context-ring,
+.model-quota-row .context-ring {
+  width: auto;
+  height: auto;
+}
+
 .model-quota-popover {
   position: absolute;
   bottom: calc(100% + 8px);
   left: 0;
   z-index: 40;
-  min-width: 240px;
+  min-width: 196px;
   padding: 10px 12px;
   border-radius: 8px;
   background: var(--bg-card);
@@ -748,43 +768,19 @@
 }
 
 .model-quota-win {
-  width: 44px;
-  color: var(--text-muted);
-  flex-shrink: 0;
-}
-
-.model-quota-bar {
   flex: 1;
-  height: 5px;
-  border-radius: 999px;
-  background: var(--bg-main);
-  overflow: hidden;
-  min-width: 64px;
-}
-
-.model-quota-fill {
-  height: 100%;
-  border-radius: 999px;
-  background: var(--green-neon);
-}
-
-.model-quota-fill.warn {
-  background: #e5a93c;
-}
-
-.model-quota-fill.low {
-  background: var(--danger-text);
+  color: var(--text-muted);
 }
 
 .model-quota-pct {
-  width: 30px;
+  width: 34px;
   text-align: right;
   color: var(--text-heading);
   flex-shrink: 0;
 }
 
 .model-quota-reset {
-  width: 44px;
+  width: 48px;
   text-align: right;
   color: var(--text-muted);
   flex-shrink: 0;

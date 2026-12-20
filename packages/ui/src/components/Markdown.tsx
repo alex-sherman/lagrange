@@ -213,6 +213,7 @@ export const Markdown = React.memo(function Markdown({
             );
           }
         }
+        const hasBoxDrawing = /[\u2500-\u257F]/.test(code);
         return (
           <div className="md-code-block">
             <div className="md-code-head">
@@ -225,7 +226,7 @@ export const Markdown = React.memo(function Markdown({
                 Copy
               </button>
             </div>
-            <pre>
+            <pre className={hasBoxDrawing ? "box-drawing" : undefined}>
               <code>{code}</code>
             </pre>
           </div>
