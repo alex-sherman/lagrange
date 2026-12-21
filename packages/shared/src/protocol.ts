@@ -328,10 +328,17 @@ export interface EditableDiscordConfig {
   threadModel?: string;
 }
 
+export interface AutoCompactConfig {
+  enabled: boolean;
+  tokenThreshold: number;
+  postPushTokenThreshold: number;
+}
+
 export interface EditableDaemonConfig {
   publicHost?: string;
   autoApprove: boolean;
   scanDepth: number;
+  autoCompact: AutoCompactConfig;
   slack?: EditableSlackConfig;
   discord?: EditableDiscordConfig;
 }

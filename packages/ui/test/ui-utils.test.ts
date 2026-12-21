@@ -123,14 +123,16 @@ describe("chat-timeline", () => {
       { seq: 1, sessionId: "s1", ts: 1000, type: "user_message", text: "Run" },
       { seq: 2, sessionId: "s1", ts: 1100, type: "turn_end", stopReason: "cancelled" },
       { seq: 3, sessionId: "s1", ts: 1200, type: "turn_end", stopReason: "max_tokens" },
-      { seq: 4, sessionId: "s1", ts: 1300, type: "turn_end", stopReason: "end_turn" },
-      { seq: 5, sessionId: "s1", ts: 1400, type: "turn_end", stopReason: "error" },
+      { seq: 4, sessionId: "s1", ts: 1300, type: "turn_end", stopReason: "auto_compact" },
+      { seq: 5, sessionId: "s1", ts: 1400, type: "turn_end", stopReason: "end_turn" },
+      { seq: 6, sessionId: "s1", ts: 1500, type: "turn_end", stopReason: "error" },
     ];
     const items = buildTimeline(events);
     expect(items).toEqual([
       { kind: "user", key: 1, text: "Run", attachments: undefined },
       { kind: "notice", key: 2, label: "Turn cancelled" },
       { kind: "notice", key: 3, label: "Stopped (max tokens)" },
+      { kind: "notice", key: 4, label: "Auto-compacted context" },
     ]);
   });
 });

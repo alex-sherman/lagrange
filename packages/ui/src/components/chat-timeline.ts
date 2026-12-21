@@ -29,6 +29,9 @@ function formatStopReasonNotice(stopReason?: string): string | null {
   if (normalized === "cancelled" || normalized === "canceled") {
     return "Turn cancelled";
   }
+  if (normalized === "auto_compact") {
+    return "Auto-compacted context";
+  }
   if (normalized === "max_tokens") {
     return "Stopped (max tokens)";
   }

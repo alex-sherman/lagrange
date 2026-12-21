@@ -188,6 +188,9 @@ export function SettingsModal({
   const [publicHost, setPublicHost] = useState("");
   const [autoApprove, setAutoApprove] = useState(true);
   const [scanDepth, setScanDepth] = useState(3);
+  const [autoCompactEnabled, setAutoCompactEnabled] = useState(true);
+  const [autoCompactK, setAutoCompactK] = useState(160);
+  const [postPushCompactK, setPostPushCompactK] = useState(80);
 
   const [discord, setDiscord] = useState<EditableDiscordConfig>(EMPTY_DISCORD);
   const [discordUsersText, setDiscordUsersText] = useState("");
@@ -207,6 +210,11 @@ export function SettingsModal({
         setPublicHost(cfg.publicHost ?? "");
         setAutoApprove(cfg.autoApprove);
         setScanDepth(cfg.scanDepth);
+        if (cfg.autoCompact) {
+          setAutoCompactEnabled(cfg.autoCompact.enabled);
+          setAutoCompactK(Math.round(cfg.autoCompact.tokenThreshold / 1000));
+          setPostPushCompactK(Math.round(cfg.autoCompact.postPushTokenThreshold / 1000));
+        }
         if (cfg.discord) {
           setDiscord(cfg.discord);
           setDiscordUsersText(cfg.discord.allowedUserIds.join(", "));
@@ -260,6 +268,11 @@ export function SettingsModal({
         publicHost: publicHost.trim() || undefined,
         autoApprove,
         scanDepth: Math.max(1, Math.min(8, Math.round(scanDepth) || 3)),
+        autoCompact: {
+          enabled: autoCompactEnabled,
+          tokenThreshold: Math.max(10, Math.round(autoCompactK) || 160) * 1000,
+          postPushTokenThreshold: Math.max(0, Math.round(postPushCompactK) || 0) * 1000,
+        },
       };
       if (discordDirty) {
         patch.discord = {
@@ -429,6 +442,44 @@ export function SettingsModal({
                 />
                 <span>Auto-approve agent tool permissions</span>
               </label>
+
+              <label className="settings-checkbox">
+                <input
+                  type="checkbox"
+                  checked={autoCompactEnabled}
+                  onChange={(e) => setAutoCompactEnabled(e.target.checked)}
+                />
+                <span>Auto-compact long conversations</span>
+              </label>
+
+              {autoCompactEnabled && (
+                <div className="settings-row">
+                  <label className="settings-field">
+                    <span className="settings-label">Compact Threshold (k tokens)</span>
+                    <input
+                      type="number"
+                      min={10}
+                      max={900}
+                      step={10}
+                      className="settings-input settings-input-sm"
+                      value={autoCompactK}
+                      onChange={(e) => setAutoCompactK(Number(e.target.value))}
+                    />
+                  </label>
+                  <label className="settings-field">
+                    <span className="settings-label">Post-Push Threshold (k, 0=off)</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={900}
+                      step={10}
+                      className="settings-input settings-input-sm"
+                      value={postPushCompactK}
+                      onChange={(e) => setPostPushCompactK(Number(e.target.value))}
+                    />
+                  </label>
+                </div>
+              )}
             </div>
           )}
 

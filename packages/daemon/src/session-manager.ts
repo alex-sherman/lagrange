@@ -46,6 +46,9 @@ interface LiveSession {
   handle: AcpSessionHandle | null;
   spawning: Promise<AcpSessionHandle> | null;
   running: boolean;
+  autoCompacting: boolean;
+  turnRanPush: boolean;
+  turnAskedQuestion: boolean;
   queue: PromptPayload[];
   pendingApproval: PendingApproval | null;
   approvalResolver: ((optionId: string) => void) | null;
@@ -54,6 +57,12 @@ interface LiveSession {
   lastLocalUserText: string | null;
   lastActiveAt: number;
   lastActiveSeq: number;
+}
+
+const PUSH_CMD_RE = /\b(?:git\s+push|jj\s+git\s+push)\b/i;
+
+function isCompactPrompt(text: string): boolean {
+  return /^\/compact(?:\s|$)/i.test(text.trim());
 }
 
 const DEFAULT_MAX_IDLE_HANDLES = 1;
@@ -128,6 +137,9 @@ export class SessionManager {
         handle: null,
         spawning: null,
         running: false,
+        autoCompacting: false,
+        turnRanPush: false,
+        turnAskedQuestion: false,
         queue: [],
         pendingApproval: null,
         approvalResolver: null,
@@ -641,10 +653,21 @@ export class SessionManager {
           return;
         }
 
+        if (live.autoCompacting) {
+          return;
+        }
+
         this.emitEvent(sessionId, ev);
+
+        if (ev.type === "agent_question") {
+          live.turnAskedQuestion = true;
+        }
 
         // Track touched files from tool call locations & notify review panel on tool completion
         if (ev.type === "tool_call" || ev.type === "tool_call_update") {
+          if (ev.status === "completed" && ev.title && PUSH_CMD_RE.test(ev.title)) {
+            live.turnRanPush = true;
+          }
           if (ev.locations && ev.locations.length > 0) {
             const current = this.store.getSession(sessionId);
             if (current) {
@@ -846,6 +869,8 @@ export class SessionManager {
   private async runTurn(sessionId: string, payload: PromptPayload): Promise<void> {
     const live = this.getLive(sessionId);
     live.running = true;
+    live.turnRanPush = false;
+    live.turnAskedQuestion = false;
     live.lastLocalUserText = payload.text.trim();
 
     const existing = this.store.getSession(sessionId);
@@ -869,10 +894,12 @@ export class SessionManager {
     });
     this.emitEvent(sessionId, { type: "turn_start" });
 
+    let turnStopReason: string | null = null;
     try {
       const handle = await this.ensureHandle(sessionId);
       const res = await handle.prompt(payload);
       const stopReason = res.stopReason ?? "end_turn";
+      turnStopReason = stopReason;
       if (stopReason !== "end_turn") {
         logLine("INFO", `Turn ended with stopReason=${stopReason} (session=${sessionId})`);
       }
@@ -900,6 +927,91 @@ export class SessionManager {
       this.emitEvent(sessionId, { type: "turn_end", stopReason: "error" });
       this.updateAndBroadcast(sessionId, { status: "error" });
     } finally {
+      live.lastLocalTurnAt = Date.now();
+      this.touchLive(live);
+      const latest = this.store.getSession(sessionId);
+      if (!this.config.mock && latest?.acpSessionId) {
+        const mtime = getAntigravityTranscriptMtime(
+          this.config.appDataDir,
+          latest.acpSessionId,
+        );
+        if (mtime > 0) {
+          this.transcriptMtime.set(sessionId, mtime);
+        }
+      }
+      live.running = false;
+      const next = live.queue.shift();
+      if (next) {
+        void this.runTurn(sessionId, next);
+      } else {
+        const compactReason = this.getAutoCompactReason(live, latest, payload.text, turnStopReason);
+        if (compactReason) {
+          void this.runAutoCompact(sessionId, compactReason, latest?.contextUsage?.used ?? 0);
+        } else {
+          this.reapIdleHandles();
+        }
+      }
+    }
+  }
+
+  private getAutoCompactReason(
+    live: LiveSession,
+    session: SessionSummary | null,
+    promptText: string,
+    stopReason: string | null,
+  ): "token-threshold" | "post-push" | null {
+    const cfg = this.config.autoCompact;
+    if (
+      !cfg.enabled ||
+      stopReason !== "end_turn" ||
+      !live.handle ||
+      live.turnAskedQuestion ||
+      isCompactPrompt(promptText)
+    ) {
+      return null;
+    }
+    const used = session?.contextUsage?.used ?? 0;
+    if (used >= cfg.tokenThreshold) {
+      return "token-threshold";
+    }
+    if (live.turnRanPush && cfg.postPushTokenThreshold > 0 && used >= cfg.postPushTokenThreshold) {
+      return "post-push";
+    }
+    return null;
+  }
+
+  private async runAutoCompact(
+    sessionId: string,
+    reason: "token-threshold" | "post-push",
+    usedTokens: number,
+  ): Promise<void> {
+    const live = this.getLive(sessionId);
+    if (!live.handle || live.running) {
+      return;
+    }
+    live.running = true;
+    live.autoCompacting = true;
+    this.updateAndBroadcast(sessionId, { status: "running" });
+    logLine(
+      "INFO",
+      `Auto-compacting session=${sessionId} (reason=${reason}, used=${usedTokens})`,
+    );
+
+    try {
+      const res = await live.handle.prompt({ text: "/compact" });
+      const stopReason = res.stopReason ?? "end_turn";
+      if (stopReason === "end_turn") {
+        this.emitEvent(sessionId, { type: "turn_end", stopReason: "auto_compact" });
+      }
+      this.updateAndBroadcast(sessionId, { status: "idle" });
+    } catch (err) {
+      logLine(
+        "WARN",
+        `Auto-compact failed (session=${sessionId}): ${errorDetail(err)}`,
+      );
+      this.updateAndBroadcast(sessionId, { status: "idle" });
+    } finally {
+      live.autoCompacting = false;
       live.lastLocalTurnAt = Date.now();
       this.touchLive(live);
       const latest = this.store.getSession(sessionId);

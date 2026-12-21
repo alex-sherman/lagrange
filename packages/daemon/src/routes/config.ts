@@ -1,5 +1,6 @@
 import type {
   AccountQuota,
+  AutoCompactConfig,
   EditableDaemonConfig,
   EditableDiscordConfig,
   EditableSlackConfig,
@@ -10,8 +11,10 @@ import type {
 } from "@lagrange/shared";
 import { getAntigravityProjectForPath, readAntigravityProjects } from "../antigravity-index";
 import {
+  DEFAULT_AUTO_COMPACT_TOKENS,
   DEFAULT_DISCORD_CHAT_MODEL,
   DEFAULT_DISCORD_THREAD_MODEL,
+  DEFAULT_POST_PUSH_COMPACT_TOKENS,
   DEFAULT_SLACK_MODEL,
   saveConfigPatch,
   type DaemonConfig,
@@ -119,6 +122,7 @@ function toEditableConfig(config: DaemonConfig): EditableDaemonConfig {
     ...(config.publicHost ? { publicHost: config.publicHost } : {}),
     autoApprove: config.autoApprove,
     scanDepth: config.scanDepth,
+    autoCompact: { ...config.autoCompact },
     ...(config.slack ? { slack: { ...config.slack, allowedUserIds: [...config.slack.allowedUserIds] } } : {}),
     ...(config.discord
       ? { discord: { ...config.discord, allowedUserIds: [...config.discord.allowedUserIds] } }
@@ -224,6 +228,25 @@ export async function handleConfigRoutes(
       }
       ctx.config.scanDepth = depth;
       patch.scanDepth = depth;
+    }
+
+    if ("autoCompact" in body && body.autoCompact && typeof body.autoCompact === "object") {
+      const raw = body.autoCompact as Partial<AutoCompactConfig>;
+      const tokenThreshold =
+        typeof raw.tokenThreshold === "number" && Number.isFinite(raw.tokenThreshold)
+          ? Math.max(10_000, Math.round(raw.tokenThreshold))
+          : ctx.config.autoCompact.tokenThreshold || DEFAULT_AUTO_COMPACT_TOKENS;
+      const postPushTokenThreshold =
+        typeof raw.postPushTokenThreshold === "number" && Number.isFinite(raw.postPushTokenThreshold)
+          ? Math.max(0, Math.round(raw.postPushTokenThreshold))
+          : ctx.config.autoCompact.postPushTokenThreshold ?? DEFAULT_POST_PUSH_COMPACT_TOKENS;
+      const nextAutoCompact: AutoCompactConfig = {
+        enabled: typeof raw.enabled === "boolean" ? raw.enabled : ctx.config.autoCompact.enabled,
+        tokenThreshold,
+        postPushTokenThreshold,
+      };
+      ctx.config.autoCompact = nextAutoCompact;
+      patch.autoCompact = nextAutoCompact;
     }
 
     if ("slack" in body && body.slack && typeof body.slack === "object") {

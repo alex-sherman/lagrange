@@ -808,3 +808,141 @@ describe("full-text message search & /config endpoints", () => {
     }
   });
 });
+
+describe("SessionManager auto-compaction", () => {
+  test("triggers /compact at token threshold and post-push threshold without looping or interrupting queued prompts", async () => {
+    const dir = path.join(tmpRoot, `autocompact-${crypto.randomUUID().slice(0, 8)}`);
+    mkdirSync(dir, { recursive: true });
+    const store = new Store(path.join(dir, "lagrange.sqlite"));
+    const cfg = loadConfig(dir, {
+      host: "127.0.0.1",
+      port: 0,
+      mock: true,
+      autoCompact: { enabled: true, tokenThreshold: 160_000, postPushTokenThreshold: 80_000 },
+    });
+
+    const promptsSeen: string[] = [];
+    let nextUsage = 50_000;
+    let nextPush = false;
+    let nextQuestion = false;
+    let nextStopReason = "end_turn";
+    const turnEnds: Array<{ sessionId: string; stopReason?: string }> = [];
+
+    const manager = new SessionManager(
+      store,
+      cfg,
+      (msg) => {
+        if (msg.type === "session_event" && msg.event.type === "turn_end") {
+          turnEnds.push({ sessionId: msg.event.sessionId, stopReason: msg.event.stopReason });
+        }
+      },
+      undefined,
+      {
+        reapIntervalMs: 0,
+        createHandle: ({ sessionId, callbacks }) => ({
+          acpSessionId: `acp-${sessionId}`,
+          configOptions: [],
+          async prompt(payload) {
+            promptsSeen.push(payload.text);
+            if (payload.text === "/compact") {
+              callbacks.onUsageUpdate?.({ used: 20_000, size: 1_000_000 });
+              callbacks.onEvent({ type: "agent_message_chunk", text: "Compacted." });
+              return { stopReason: "end_turn" };
+            }
+            if (nextPush) {
+              callbacks.onEvent({
+                type: "tool_call",
+                toolCallId: "tc-push",
+                title: "git push origin main",
+                status: "in_progress",
+              });
+              callbacks.onEvent({
+                type: "tool_call_update",
+                toolCallId: "tc-push",
+                title: "git push origin main",
+                status: "completed",
+              });
+            }
+            if (nextQuestion) {
+              callbacks.onEvent({
+                type: "agent_question",
+                questions: [{ question: "Proceed?", options: ["Yes"] }],
+              });
+            }
+            callbacks.onUsageUpdate?.({ used: nextUsage, size: 1_000_000 });
+            callbacks.onEvent({ type: "agent_message_chunk", text: "Done." });
+            return { stopReason: nextStopReason };
+          },
+          async cancel() {},
+          async setConfigOption() {
+            return [];
+          },
+          close() {},
+        }),
+      },
+    );
+
+    const waitUntilIdle = async (sessionId: string, minTurnEnds: number) => {
+      for (let i = 0; i < 60; i++) {
+        const s = manager.getSession(sessionId);
+        if (s?.status === "idle" && turnEnds.length >= minTurnEnds) {
+          return;
+        }
+        await new Promise((r) => setTimeout(r, 10));
+      }
+    };
+
+    try {
+      const ws = store.upsertWorkspace(dir, "compact-ws");
+      const sess = manager.createSession(ws.id, "Long thread");
+
+      // 1. Below threshold without push -> no compact
+      nextUsage = 90_000;
+      nextPush = false;
+      await manager.sendPrompt(sess.id, { text: "Normal turn" });
+      await waitUntilIdle(sess.id, 1);
+      await new Promise((r) => setTimeout(r, 25));
+      expect(promptsSeen).toEqual(["Normal turn"]);
+
+      // 2. Post-push above 80k -> triggers auto-compact once (no loop)
+      nextUsage = 95_000;
+      nextPush = true;
+      await manager.sendPrompt(sess.id, { text: "Push changes" });
+      await waitUntilIdle(sess.id, 3);
+      await new Promise((r) => setTimeout(r, 25));
+      expect(promptsSeen).toEqual(["Normal turn", "Push changes", "/compact"]);
+      expect(turnEnds[turnEnds.length - 1]?.stopReason).toBe("auto_compact");
+      // Ensure /compact was not emitted as a user_message event
+      const events = store.listEvents(sess.id);
+      expect(events.some((e) => e.type === "user_message" && e.text === "/compact")).toBe(false);
+
+      // 3. Above 160k token threshold without push -> triggers auto-compact
+      nextUsage = 175_000;
+      nextPush = false;
+      await manager.sendPrompt(sess.id, { text: "Heavy turn" });
+      await waitUntilIdle(sess.id, 5);
+      await new Promise((r) => setTimeout(r, 25));
+      expect(promptsSeen).toEqual(["Normal turn", "Push changes", "/compact", "Heavy turn", "/compact"]);
+
+      // 4. Guard: agent_question skips auto-compact even above 160k
+      nextUsage = 180_000;
+      nextQuestion = true;
+      await manager.sendPrompt(sess.id, { text: "Ask me first" });
+      await waitUntilIdle(sess.id, 6);
+      await new Promise((r) => setTimeout(r, 25));
+      expect(promptsSeen.length).toBe(6);
+
+      // 5. Guard: cancelled turn skips auto-compact
+      nextQuestion = false;
+      nextStopReason = "cancelled";
+      await manager.sendPrompt(sess.id, { text: "Cancelled turn" });
+      await waitUntilIdle(sess.id, 7);
+      await new Promise((r) => setTimeout(r, 25));
+      expect(promptsSeen.length).toBe(7);
+    } finally {
+      manager.shutdown();
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

@@ -2,12 +2,14 @@ import crypto from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { DaemonInfo } from "@lagrange/shared";
+import type { AutoCompactConfig, DaemonInfo } from "@lagrange/shared";
 import { readJsonFile } from "./utils";
 
 export const DEFAULT_SLACK_MODEL = "gemini-4-hydrogen";
 export const DEFAULT_DISCORD_CHAT_MODEL = "gemini-4-hydrogen";
 export const DEFAULT_DISCORD_THREAD_MODEL = "gemini-4-neon";
+export const DEFAULT_AUTO_COMPACT_TOKENS = 160_000;
+export const DEFAULT_POST_PUSH_COMPACT_TOKENS = 80_000;
 
 export interface SlackBridgeConfig {
   enabled: boolean;
@@ -34,6 +36,7 @@ export interface DaemonConfig {
   appDataDir: string;
   autoApprove: boolean;
   scanDepth: number;
+  autoCompact: AutoCompactConfig;
   mock: boolean;
   workspaceOrder: string[];
   slack?: SlackBridgeConfig;
@@ -137,6 +140,23 @@ export function loadConfig(
         }
       : undefined;
 
+  const rawAutoCompact = overrides?.autoCompact ?? fileCfg.autoCompact;
+  const autoCompact: AutoCompactConfig = {
+    enabled: rawAutoCompact?.enabled ?? true,
+    tokenThreshold:
+      typeof rawAutoCompact?.tokenThreshold === "number" &&
+      Number.isFinite(rawAutoCompact.tokenThreshold) &&
+      rawAutoCompact.tokenThreshold >= 10_000
+        ? Math.round(rawAutoCompact.tokenThreshold)
+        : DEFAULT_AUTO_COMPACT_TOKENS,
+    postPushTokenThreshold:
+      typeof rawAutoCompact?.postPushTokenThreshold === "number" &&
+      Number.isFinite(rawAutoCompact.postPushTokenThreshold) &&
+      rawAutoCompact.postPushTokenThreshold >= 0
+        ? Math.round(rawAutoCompact.postPushTokenThreshold)
+        : DEFAULT_POST_PUSH_COMPACT_TOKENS,
+  };
+
   return {
     host: overrides?.host ?? process.env.LAGRANGE_HOST ?? fileCfg.host ?? defaultHost,
     port: overrides?.port ?? (process.env.LAGRANGE_PORT ? Number(process.env.LAGRANGE_PORT) : fileCfg.port ?? 4555),
@@ -147,6 +167,7 @@ export function loadConfig(
     appDataDir: overrides?.appDataDir ?? process.env.LAGRANGE_APP_DATA_DIR ?? fileCfg.appDataDir ?? "antigravity",
     autoApprove: overrides?.autoApprove ?? fileCfg.autoApprove ?? true,
     scanDepth: overrides?.scanDepth ?? fileCfg.scanDepth ?? 3,
+    autoCompact,
     mock: overrides?.mock ?? process.env.LAGRANGE_MOCK === "1",
     workspaceOrder: Array.isArray(overrides?.workspaceOrder)
       ? overrides.workspaceOrder
