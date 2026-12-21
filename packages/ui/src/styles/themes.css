@@ -227,6 +227,13 @@
   box-shadow: none;
 }
 
+:root[data-theme^="minimal-"] .chat-indicator.discord,
+:root[data-theme^="minimal-"] .chat-indicator.slack,
+:root[data-theme^="minimal-"] .vcs-mark.uncommitted,
+:root[data-theme^="minimal-"] .vcs-arrow.unpushed {
+  color: var(--text-muted);
+}
+
 /* Minimal Project Panel (borderless hairline sections) */
 :root[data-theme^="minimal-"] .sidebar-list {
   padding: 10px 8px;

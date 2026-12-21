@@ -7,7 +7,9 @@ export function VcsIndicators({ status }: { status?: VcsStatusFlags }) {
   return (
     <>
       {status.hasUncommitted && (
-        <span className="vcs-dot uncommitted" title="Uncommitted changes" />
+        <span className="vcs-mark uncommitted" title="Uncommitted changes">
+          *
+        </span>
       )}
       {status.hasUnpushed && (
         <span className="vcs-arrow unpushed" title="Unpushed commits">
