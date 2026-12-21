@@ -946,3 +946,83 @@ describe("SessionManager auto-compaction", () => {
     }
   });
 });
+
+describe("deferred daemon restart (POST /daemon/restart)", () => {
+  test("triggers immediately when idle and defers until active turns complete", async () => {
+    const dir = path.join(tmpRoot, `restart-${crypto.randomUUID().slice(0, 8)}`);
+    mkdirSync(dir, { recursive: true });
+    const cfg = loadConfig(dir, { host: "127.0.0.1", port: 0, mock: true });
+    let restartCalls = 0;
+    const srv = startDaemonServer({
+      dataDir: dir,
+      config: cfg,
+      token: "restart-tok",
+      onRequestRestart: () => {
+        restartCalls += 1;
+      },
+    });
+    const headers = {
+      Authorization: "Bearer restart-tok",
+      "Content-Type": "application/json",
+    };
+    const base = `http://127.0.0.1:${srv.info.port}`;
+    try {
+      // 1. Idle -> immediate
+      const idleRes = await fetch(`${base}/daemon/restart`, { method: "POST", headers });
+      expect(idleRes.status).toBe(200);
+      const idleData = (await idleRes.json()) as {
+        scheduled: boolean;
+        immediate: boolean;
+        activeSessions: unknown[];
+      };
+      expect(idleData.scheduled).toBe(true);
+      expect(idleData.immediate).toBe(true);
+      expect(idleData.activeSessions).toEqual([]);
+      await new Promise((r) => setTimeout(r, 220));
+      expect(restartCalls).toBe(1);
+
+      // 2. Active turn -> deferred until turn finishes
+      const wsRes = await fetch(`${base}/workspaces`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ path: dir, name: "RestartWS" }),
+      });
+      const { workspace } = (await wsRes.json()) as { workspace: { id: string } };
+      const sessRes = await fetch(`${base}/sessions`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ workspaceId: workspace.id, title: "ActiveTurn" }),
+      });
+      const { session } = (await sessRes.json()) as { session: { id: string } };
+
+      await fetch(`${base}/sessions/${session.id}/prompt`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ text: "Do some work" }),
+      });
+      const busyRes = await fetch(`${base}/daemon/restart`, { method: "POST", headers });
+      expect(busyRes.status).toBe(200);
+      const busyData = (await busyRes.json()) as {
+        scheduled: boolean;
+        immediate: boolean;
+        activeSessions: Array<{ id: string }>;
+      };
+      expect(busyData.scheduled).toBe(true);
+      expect(busyData.immediate).toBe(false);
+      expect(busyData.activeSessions.some((s) => s.id === session.id)).toBe(true);
+      expect(restartCalls).toBe(1);
+
+      // Wait for mock turn to finish + 150ms flush delay
+      for (let i = 0; i < 40; i++) {
+        if (restartCalls === 2) {
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      expect(restartCalls).toBe(2);
+    } finally {
+      srv.stop();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

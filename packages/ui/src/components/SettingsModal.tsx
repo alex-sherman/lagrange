@@ -30,6 +30,7 @@ interface SettingsModalProps {
   sidebarFontSizeDelta: number;
   onChangeSidebarFontSizeDelta: (delta: number) => void;
   onEditConnection?: () => void;
+  onConfigSaved?: (config: EditableDaemonConfig) => void;
   onClose: () => void;
 }
 
@@ -170,6 +171,7 @@ export function SettingsModal({
   sidebarFontSizeDelta,
   onChangeSidebarFontSizeDelta,
   onEditConnection,
+  onConfigSaved,
   onClose,
 }: SettingsModalProps) {
   const platform = usePlatform();
@@ -287,6 +289,7 @@ export function SettingsModal({
         };
       }
       const res = await client.updateConfig(patch);
+      onConfigSaved?.(res.config);
       setDiscordDirty(false);
       setSlackDirty(false);
       setStatusMsg(

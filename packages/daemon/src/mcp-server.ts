@@ -227,6 +227,16 @@ const TOOLS: ToolDefinition[] = [
       additionalProperties: false,
     },
   },
+  {
+    name: "restart_daemon",
+    description:
+      "Schedule a graceful Lagrange daemon restart once all active conversations become idle. Never interrupts running turns (including the current turn): the daemon waits until all active turns finish, exits cleanly, and Electron automatically respawns the fresh daemon and reloads the UI.",
+    inputSchema: {
+      type: "object",
+      properties: {},
+      additionalProperties: false,
+    },
+  },
 ];
 
 interface CondensedMessage {
@@ -538,6 +548,15 @@ export function createLagrangeMcpHandler(config: McpServerConfig) {
         args: string[];
         cwd: string;
       }>("POST", "/process/spawn", { command, args: cmdArgs, cwd, env, hideWindow });
+      return okResult(result);
+    }
+
+    if (name === "restart_daemon") {
+      const result = await api<{
+        scheduled: boolean;
+        immediate: boolean;
+        activeSessions: Array<{ id: string; title: string; status: string }>;
+      }>("POST", "/daemon/restart");
       return okResult(result);
     }
 

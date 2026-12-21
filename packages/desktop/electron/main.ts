@@ -2,7 +2,7 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { toLoopbackHost, type DaemonInfo } from "@lagrange/shared";
+import { DAEMON_RESTART_EXIT_CODE, toLoopbackHost, type DaemonInfo } from "@lagrange/shared";
 import { app, BrowserWindow, clipboard, dialog, ipcMain, shell } from "electron";
 
 function getDataDir(): string {
@@ -57,6 +57,8 @@ async function listActiveSessionTitles(info: DaemonInfo | null): Promise<string[
 }
 
 let ownedDaemonChild: ChildProcess | null = null;
+let isQuitting = false;
+let isManualRestart = false;
 
 function stopOwnedDaemon(): void {
   const child = ownedDaemonChild;
@@ -97,9 +99,22 @@ async function ensureDaemon(): Promise<DaemonInfo> {
   });
   closeSync(logFd);
   ownedDaemonChild = child;
-  child.once("exit", () => {
+  child.once("exit", (code) => {
     if (ownedDaemonChild === child) {
       ownedDaemonChild = null;
+    }
+    if (code === DAEMON_RESTART_EXIT_CODE && !isQuitting && !isManualRestart) {
+      cachedDaemonInfo = null;
+      void ensureDaemon()
+        .then((nextInfo) => {
+          cachedDaemonInfo = nextInfo;
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.reloadIgnoringCache();
+          }
+        })
+        .catch(() => {
+          // Next getDaemonInfo IPC will retry
+        });
     }
   });
 
@@ -138,28 +153,33 @@ async function restartDaemon(): Promise<boolean> {
     }
   }
 
-  const owned = ownedDaemonChild;
-  if (owned && !owned.killed) {
-    const exited = new Promise<void>((resolve) => owned.once("exit", () => resolve()));
-    stopOwnedDaemon();
-    await Promise.race([exited, new Promise<void>((r) => setTimeout(r, 3000))]);
-  } else if (currentInfo?.pid) {
-    try {
-      process.kill(currentInfo.pid);
-    } catch {
-      // Process may already be gone
+  isManualRestart = true;
+  try {
+    const owned = ownedDaemonChild;
+    if (owned && !owned.killed) {
+      const exited = new Promise<void>((resolve) => owned.once("exit", () => resolve()));
+      stopOwnedDaemon();
+      await Promise.race([exited, new Promise<void>((r) => setTimeout(r, 3000))]);
+    } else if (currentInfo?.pid) {
+      try {
+        process.kill(currentInfo.pid);
+      } catch {
+        // Process may already be gone
+      }
     }
-  }
 
-  // Wait until the old daemon stops responding on /health before spawning a fresh one
-  const stopDeadline = Date.now() + 3000;
-  while (Date.now() < stopDeadline && (await isDaemonAlive(currentInfo))) {
-    await new Promise((r) => setTimeout(r, 100));
-  }
+    // Wait until the old daemon stops responding on /health before spawning a fresh one
+    const stopDeadline = Date.now() + 3000;
+    while (Date.now() < stopDeadline && (await isDaemonAlive(currentInfo))) {
+      await new Promise((r) => setTimeout(r, 100));
+    }
 
-  cachedDaemonInfo = null;
-  cachedDaemonInfo = await ensureDaemon();
-  return true;
+    cachedDaemonInfo = null;
+    cachedDaemonInfo = await ensureDaemon();
+    return true;
+  } finally {
+    isManualRestart = false;
+  }
 }
 
 let mainWindow: BrowserWindow | null = null;
@@ -407,6 +427,7 @@ app.whenReady().then(() => {
 });
 
 app.on("before-quit", () => {
+  isQuitting = true;
   stopOwnedDaemon();
 });
 

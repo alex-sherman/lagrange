@@ -389,6 +389,8 @@ export interface QuotaGroup {
   buckets: QuotaBucket[];
 }
 
+export const DAEMON_RESTART_EXIT_CODE = 75;
+
 export interface AccountQuota {
   groups: QuotaGroup[];
   fetchedAt: number;

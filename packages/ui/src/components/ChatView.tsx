@@ -79,12 +79,23 @@ function UsageRing({
   );
 }
 
-function ContextUsageRing({ usage }: { usage: ContextUsage }) {
-  const ratio = Math.max(0, Math.min(1, usage.used / usage.size));
+function ContextUsageRing({
+  usage,
+  softLimit,
+}: {
+  usage: ContextUsage;
+  softLimit?: number | null;
+}) {
+  const effectiveMax =
+    softLimit && softLimit > 0 ? Math.min(usage.size, softLimit) : usage.size;
+  const usingSoftLimit = effectiveMax < usage.size;
+  const ratio = Math.max(0, Math.min(1, usage.used / effectiveMax));
   const pctLabel =
     usage.used > 0 && ratio < 0.005 ? "<1%" : `${Math.round(ratio * 100)}%`;
   const level = ratio >= 0.85 ? "high" : ratio >= 0.6 ? "warn" : "";
-  const tooltip = `Context: ${formatTokenCount(usage.used)} / ${formatTokenCount(usage.size)} (${pctLabel})`;
+  const tooltip = usingSoftLimit
+    ? `Context: ${formatTokenCount(usage.used)} / ${formatTokenCount(effectiveMax)} (${pctLabel}, model max ${formatTokenCount(usage.size)})`
+    : `Context: ${formatTokenCount(usage.used)} / ${formatTokenCount(usage.size)} (${pctLabel})`;
   return <UsageRing ratio={ratio} level={level} tooltip={tooltip} />;
 }
 
@@ -484,6 +495,7 @@ interface ChatViewProps {
   onToggleArchive: () => Promise<void>;
   onOpenArtifact?: (artifactName: string) => void;
   onFetchQuota?: () => Promise<AccountQuota>;
+  contextSoftLimit?: number | null;
   resolveImageSrc?: (src: string) => string;
 }
 
@@ -508,6 +520,7 @@ export function ChatView({
   onToggleArchive,
   onOpenArtifact,
   onFetchQuota,
+  contextSoftLimit,
   resolveImageSrc,
 }: ChatViewProps) {
   const draftKey = getComposerDraftKey(session);
@@ -914,7 +927,10 @@ export function ChatView({
 
               <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                 {session.contextUsage && session.contextUsage.size > 0 && (
-                  <ContextUsageRing usage={session.contextUsage} />
+                  <ContextUsageRing
+                    usage={session.contextUsage}
+                    softLimit={contextSoftLimit}
+                  />
                 )}
                 {session.status === "running" && (
                   <button

@@ -64,6 +64,7 @@ export function startDaemonServer(options: {
   config: DaemonConfig;
   token?: string;
   chatBridges?: ChatBindingController[];
+  onRequestRestart?: () => void;
 }): RunningDaemon {
   const token = options.token || loadOrCreateToken(options.dataDir);
   const store = new Store(path.join(options.dataDir, "lagrange.sqlite"));
@@ -182,6 +183,24 @@ export function startDaemonServer(options: {
     sessionVcsRefreshTimers.set(sessionId, timer);
   };
 
+  let pendingRestart = false;
+  let restartTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const maybeTriggerRestart = () => {
+    if (!pendingRestart || restartTimer) {
+      return;
+    }
+    if (sessions.listActiveSessions().length > 0) {
+      return;
+    }
+    pendingRestart = false;
+    logLine("INFO", "All conversations idle — triggering scheduled daemon restart");
+    restartTimer = setTimeout(() => {
+      restartTimer = null;
+      options.onRequestRestart?.();
+    }, 150);
+  };
+
   const broadcast = (msg: WsServerMessage, sessionId?: string) => {
     const raw = JSON.stringify(msg);
     for (const ws of clients) {
@@ -206,7 +225,9 @@ export function startDaemonServer(options: {
     token,
   });
 
-  const sessions = new SessionManager(store, options.config, broadcast, getDaemonConnection);
+  const sessions = new SessionManager(store, options.config, broadcast, getDaemonConnection, {
+    onSessionIdle: maybeTriggerRestart,
+  });
   sessions.syncFromAntigravityIndex();
 
   const chatBridges = new Map<ChatPlatform, { controller: ChatBindingController; unsub: () => void }>();
@@ -393,6 +414,24 @@ export function startDaemonServer(options: {
           return routeRes;
         }
 
+        // /daemon/restart — schedule a graceful restart once all active turns become idle
+        if (parts[0] === "daemon" && parts[1] === "restart" && parts.length === 2 && req.method === "POST") {
+          const active = sessions.listActiveSessions();
+          pendingRestart = true;
+          logLine(
+            "INFO",
+            `Daemon restart scheduled (${active.length} active ${active.length === 1 ? "session" : "sessions"})`,
+          );
+          if (active.length === 0) {
+            maybeTriggerRestart();
+          }
+          return json({
+            scheduled: true,
+            immediate: active.length === 0,
+            activeSessions: active.map((s) => ({ id: s.id, title: s.title, status: s.status })),
+          });
+        }
+
         // /process/spawn — launch a detached process outside agy acp's lifetime
         if (parts[0] === "process" && parts[1] === "spawn" && parts.length === 2 && req.method === "POST") {
           const body = (await req.json()) as {
@@ -495,6 +534,11 @@ export function startDaemonServer(options: {
   writeDaemonInfo(options.dataDir, info);
 
   const stop = () => {
+    pendingRestart = false;
+    if (restartTimer) {
+      clearTimeout(restartTimer);
+      restartTimer = null;
+    }
     for (const entry of chatBridges.values()) {
       entry.unsub();
     }

@@ -1,4 +1,4 @@
-import { isWildcardHost } from "@lagrange/shared";
+import { DAEMON_RESTART_EXIT_CODE, isWildcardHost } from "@lagrange/shared";
 import { getDataDir, getLanAddresses, loadConfig } from "./config";
 import { initLogger, logLine } from "./logger";
 import { ensureHiddenWindowsConsole } from "./proc";
@@ -27,7 +27,20 @@ process.on("exit", (code) => {
 
 const config = loadConfig(dataDir, { mock, lan });
 
-const running = startDaemonServer({ dataDir, config });
+let slackBridge: ReturnType<typeof startSlackBridge> | null = null;
+let discordBridge: ReturnType<typeof startDiscordBridge> | null = null;
+
+const running = startDaemonServer({
+  dataDir,
+  config,
+  onRequestRestart: () => {
+    logLine("INFO", `Restarting daemon (exit code ${DAEMON_RESTART_EXIT_CODE})`);
+    discordBridge?.stop();
+    slackBridge?.stop();
+    running.stop();
+    process.exit(DAEMON_RESTART_EXIT_CODE);
+  },
+});
 logLine(
   "INFO",
   `Lagrange daemon listening on http://${running.info.host}:${running.info.port}${running.info.mock ? " [mock]" : ""}`,
@@ -39,7 +52,7 @@ if (isWildcardHost(running.info.host)) {
   }
 }
 
-const slackBridge = config.slack?.enabled
+slackBridge = config.slack?.enabled
   ? startSlackBridge({
       daemonUrl: `http://127.0.0.1:${running.info.port}`,
       daemonToken: running.info.token,
@@ -52,7 +65,7 @@ if (slackBridge) {
   running.registerChatBridge(slackBridge);
 }
 
-const discordBridge = config.discord?.enabled
+discordBridge = config.discord?.enabled
   ? startDiscordBridge({
       daemonUrl: `http://127.0.0.1:${running.info.port}`,
       daemonToken: running.info.token,

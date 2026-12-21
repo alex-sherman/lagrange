@@ -74,6 +74,7 @@ export interface SessionManagerOptions {
   idleTimeoutMs?: number;
   reapIntervalMs?: number;
   now?: () => number;
+  onSessionIdle?: () => void;
   createHandle?: (opts: {
     sessionId: string;
     cwd: string;
@@ -106,6 +107,7 @@ export class SessionManager {
   private idleTimeoutMs: number;
   private reapIntervalMs: number;
   private now: () => number;
+  private onSessionIdle?: () => void;
   private createHandleOverride?: SessionManagerOptions["createHandle"];
   private reapTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -120,6 +122,7 @@ export class SessionManager {
     this.idleTimeoutMs = options?.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
     this.reapIntervalMs = options?.reapIntervalMs ?? DEFAULT_REAP_INTERVAL_MS;
     this.now = options?.now ?? Date.now;
+    this.onSessionIdle = options?.onSessionIdle;
     this.createHandleOverride = options?.createHandle;
 
     if (this.reapIntervalMs > 0) {
@@ -206,6 +209,19 @@ export class SessionManager {
     for (const entry of idle.slice(this.maxIdleHandles)) {
       this.closeIdleHandle(entry.sessionId, entry.live, "lru");
     }
+  }
+
+  listActiveSessions(): SessionSummary[] {
+    const active: SessionSummary[] = [];
+    for (const [sessionId, live] of this.live) {
+      if (live.running || live.spawning || live.pendingApproval || live.queue.length > 0) {
+        const s = this.getSession(sessionId);
+        if (s) {
+          active.push(s);
+        }
+      }
+    }
+    return active;
   }
 
   hasLiveHandle(sessionId: string): boolean {
@@ -831,9 +847,8 @@ export class SessionManager {
 
     try {
       return await live.spawning;
-    } catch (err) {
+    } finally {
       live.spawning = null;
-      throw err;
     }
   }
 
@@ -949,6 +964,7 @@ export class SessionManager {
           void this.runAutoCompact(sessionId, compactReason, latest?.contextUsage?.used ?? 0);
         } else {
           this.reapIdleHandles();
+          this.onSessionIdle?.();
         }
       }
     }
@@ -1030,6 +1046,7 @@ export class SessionManager {
         void this.runTurn(sessionId, next);
       } else {
         this.reapIdleHandles();
+        this.onSessionIdle?.();
       }
     }
   }

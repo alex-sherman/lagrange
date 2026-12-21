@@ -108,6 +108,7 @@ describe("Lagrange MCP server", () => {
       "create_session",
       "rename_session",
       "spawn_detached",
+      "restart_daemon",
     ]);
   });
 

@@ -163,6 +163,37 @@ function AppInner({ platform }: AppProps) {
     onSetArtifactsOpen: artifacts.setArtifactsOpen,
   });
 
+  const [contextSoftLimit, setContextSoftLimit] = useState<number | null>(null);
+
+  const applyDaemonConfig = useCallback((cfg: { autoCompact?: { enabled: boolean; tokenThreshold: number } }) => {
+    setContextSoftLimit(
+      cfg.autoCompact?.enabled && cfg.autoCompact.tokenThreshold > 0
+        ? cfg.autoCompact.tokenThreshold
+        : null,
+    );
+  }, []);
+
+  useEffect(() => {
+    const client = daemon.client;
+    if (!client) {
+      return;
+    }
+    let cancelled = false;
+    void client
+      .getConfig()
+      .then((cfg) => {
+        if (!cancelled) {
+          applyDaemonConfig(cfg);
+        }
+      })
+      .catch(() => {
+        // Non-critical: fall back to model context size
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [daemon.client, applyDaemonConfig]);
+
   const activeWorkspaceId = ws.activeWorkspace?.id ?? null;
   const reviewComments = useReviewComments(activeWorkspaceId, ws.draftWorkspaceId);
 
@@ -490,6 +521,7 @@ function AppInner({ platform }: AppProps) {
               onToggleArchive={ws.handleToggleArchiveActive}
               onOpenArtifact={artifacts.openArtifact}
               onFetchQuota={handleFetchQuota}
+              contextSoftLimit={contextSoftLimit}
               resolveImageSrc={resolveChatImageSrc}
             />
           ) : daemon.client ? (
@@ -593,6 +625,7 @@ function AppInner({ platform }: AppProps) {
           sidebarFontSizeDelta={sidebarFontSizeDelta}
           onChangeSidebarFontSizeDelta={setSidebarFontSizeDelta}
           onEditConnection={isMobile ? openConnectionEditor : undefined}
+          onConfigSaved={applyDaemonConfig}
           onClose={() => setModalMode(null)}
         />
       )}
