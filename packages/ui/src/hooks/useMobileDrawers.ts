@@ -111,8 +111,14 @@ export function useMobileDrawers({
           }
         } else if (dx > 0) {
           s.action = "open-sidebar";
+          if (document.activeElement instanceof HTMLElement) {
+            document.activeElement.blur();
+          }
         } else if (hasActiveSession) {
           s.action = "open-artifacts";
+          if (document.activeElement instanceof HTMLElement) {
+            document.activeElement.blur();
+          }
         } else {
           return;
         }

@@ -1,12 +1,12 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { deflateSync } from "node:zlib";
 
-// Pure-TypeScript 4x supersampled rasterizer for assets/lagrange-logo.svg
-// Produces crisp anti-aliased PNG (256x256) and multi-size Windows ICO (16..256).
+// Pure-TypeScript supersampled rasterizer for assets/lagrange-logo.svg (Depth & Weave)
+// Produces crisp anti-aliased desktop PNG/ICO and mobile launcher icons.
 
-const WHITE: [number, number, number] = [0xf1, 0xf3, 0xf5];
-const GREEN: [number, number, number] = [0x0c, 0xce, 0x61];
+type RGB = [number, number, number];
+type RGBA = [number, number, number, number];
 
 const COS45 = Math.SQRT1_2;
 const SIN45 = Math.SQRT1_2;
@@ -14,16 +14,97 @@ const SIN45 = Math.SQRT1_2;
 // Tight framing (~90% of bounds) so taskbar/Start Menu/favicon icons stay bold & legible
 const ICON_SCALE = 1.72;
 
-function sampleLogo(x512: number, y512: number): [number, number, number, number] {
-  const x = (x512 - 256) / ICON_SCALE + 256;
-  const y = (y512 - 256) / ICON_SCALE + 256;
+const BG_DARK: RGB = [0x11, 0x12, 0x12];
 
-  // Central green equilibrium dot: cx=256, cy=256, r=22
+function clamp01(v: number): number {
+  return v < 0 ? 0 : v > 1 ? 1 : v;
+}
+
+function lerpRgb(a: RGB, b: RGB, t: number): RGB {
+  const k = clamp01(t);
+  return [
+    a[0] + (b[0] - a[0]) * k,
+    a[1] + (b[1] - a[1]) * k,
+    a[2] + (b[2] - a[2]) * k,
+  ];
+}
+
+function sampleStops(stops: Array<[number, RGB]>, t: number): RGB {
+  const k = clamp01(t);
+  for (let i = 0; i < stops.length - 1; i++) {
+    const [t0, c0] = stops[i]!;
+    const [t1, c1] = stops[i + 1]!;
+    if (k <= t1) {
+      return lerpRgb(c0, c1, (k - t0) / (t1 - t0));
+    }
+  }
+  return stops[stops.length - 1]![1];
+}
+
+function blendOver(dst: RGBA, sr: number, sg: number, sb: number, sa: number): RGBA {
+  if (sa <= 0) return dst;
+  const da = dst[3];
+  const outA = sa + da * (1 - sa);
+  if (outA <= 1e-6) return [0, 0, 0, 0];
+  return [
+    (sr * sa + dst[0] * da * (1 - sa)) / outA,
+    (sg * sa + dst[1] * da * (1 - sa)) / outA,
+    (sb * sa + dst[2] * da * (1 - sa)) / outA,
+    outA,
+  ];
+}
+
+function rectDist(px: number, py: number, x0: number, y0: number, x1: number, y1: number): number {
+  const dx = Math.max(x0 - px, 0, px - x1);
+  const dy = Math.max(y0 - py, 0, py - y1);
+  return Math.hypot(dx, dy);
+}
+
+function lDist(px: number, py: number): number {
+  const dStem = rectDist(px, py, 172, 172, 210, 340);
+  const dFoot = rectDist(px, py, 172, 304, 340, 340);
+  return Math.min(dStem, dFoot);
+}
+
+function ellipseDist(u: number, v: number, rx: number, ry: number): number {
+  const f = (u * u) / (rx * rx) + (v * v) / (ry * ry) - 1;
+  const gx = (2 * u) / (rx * rx);
+  const gy = (2 * v) / (ry * ry);
+  const gradLen = Math.hypot(gx, gy);
+  return gradLen > 1e-6 ? Math.abs(f) / gradLen : 1e6;
+}
+
+const L_STOPS: Array<[number, RGB]> = [
+  [0, [0xff, 0xff, 0xff]],
+  [0.55, [0xea, 0xed, 0xf1]],
+  [1, [0xc9, 0xd1, 0xd9]],
+];
+
+const BACK_RING_STOPS: Array<[number, RGB]> = [
+  [0, [0x08, 0x73, 0x36]],
+  [0.65, [0x0b, 0x99, 0x48]],
+  [1, [0x0d, 0xb8, 0x57]],
+];
+
+const FRONT_RING_STOPS: Array<[number, RGB]> = [
+  [0, [0x0d, 0xb8, 0x57]],
+  [0.55, [0x19, 0xdb, 0x6c]],
+  [1, [0x48, 0xf5, 0x94]],
+];
+
+const ORB_STOPS: Array<[number, RGB]> = [
+  [0, [0x9e, 0xff, 0xc8]],
+  [0.38, [0x14, 0xd9, 0x6a]],
+  [0.82, [0x09, 0x9c, 0x49]],
+  [1, [0x06, 0x6e, 0x33]],
+];
+
+function sampleLogo(x512: number, y512: number, logoScale = ICON_SCALE): RGBA {
+  const x = (x512 - 256) / logoScale + 256;
+  const y = (y512 - 256) / logoScale + 256;
+
   const dx = x - 256;
   const dy = y - 256;
-  if (dx * dx + dy * dy <= 22 * 22) {
-    return [GREEN[0], GREEN[1], GREEN[2], 255];
-  }
 
   // Rotated ellipse coordinates for rotate(-45) around (256, 256)
   const u = dx * COS45 - dy * SIN45;
@@ -31,38 +112,106 @@ function sampleLogo(x512: number, y512: number): [number, number, number, number
 
   const rx = 166;
   const ry = 76;
-  const halfStroke = 6.2;
-  const f = (u * u) / (rx * rx) + (v * v) / (ry * ry) - 1;
-  const gx = (2 * u) / (rx * rx);
-  const gy = (2 * v) / (ry * ry);
-  const gradLen = Math.hypot(gx, gy);
-  const onEllipse = gradLen > 1e-6 && Math.abs(f) / gradLen <= halfStroke;
+  const halfStroke = 6.0;
+  const dEll = ellipseDist(u, v, rx, ry);
+  const onEllipse = dEll <= halfStroke;
 
-  // Front half of ellipse (v >= 0) passes IN FRONT OF the L foot
-  if (onEllipse && v >= 0) {
-    return [GREEN[0], GREEN[1], GREEN[2], 255];
+  let out: RGBA = [0, 0, 0, 0];
+
+  // 1. Back half of orbital ring (v < 0)
+  if (onEllipse && v < 0) {
+    const base = sampleStops(BACK_RING_STOPS, (v + ry) / ry);
+    // Cast shadow from L monogram shifted by (3, 4)
+    const dShadow = lDist(x - 3, y - 4);
+    const sh = 0.55 * Math.exp(-(dShadow * dShadow) / (2 * 5 * 5));
+    const k = 1 - sh;
+    out = [base[0] * k, base[1] * k, base[2] * k, 1];
   }
 
-  // Geometric L monogram: M172 172 H210 V304 H340 V340 H172 Z
+  // 2. Geometric L monogram: M172 172 H210 V304 H340 V340 H172 Z
   const inL =
     (x >= 172 && x <= 210 && y >= 172 && y <= 340) ||
     (x >= 172 && x <= 340 && y >= 304 && y <= 340);
   if (inL) {
-    return [WHITE[0], WHITE[1], WHITE[2], 255];
+    const tL = ((x - 172) + (y - 172)) / (2 * 168);
+    let col = sampleStops(L_STOPS, tL);
+
+    // Subtle top-left rim highlight
+    const onRim =
+      (x <= 173.8 && y >= 172 && y <= 340) ||
+      (y <= 173.8 && x >= 172 && x <= 210) ||
+      (x >= 210 && x <= 340 && y >= 304 && y <= 305.8);
+    if (onRim) {
+      col = lerpRgb(col, [255, 255, 255], 0.65);
+    }
+
+    // Cast shadow of front orbital ring onto L foot (ring shifted +5 in y)
+    const dxs = x - 256;
+    const dys = y - 261;
+    const us = dxs * COS45 - dys * SIN45;
+    const vs = dxs * SIN45 + dys * COS45;
+    if (vs >= -8) {
+      const dEllSh = Math.max(0, ellipseDist(us, vs, rx, ry) - 7);
+      const fade = clamp01((vs + 8) / 10);
+      const sh = 0.38 * fade * Math.exp(-(dEllSh * dEllSh) / (2 * 5 * 5));
+      const k = 1 - sh;
+      col = [col[0] * k, col[1] * k, col[2] * k];
+    }
+
+    out = [col[0], col[1], col[2], 1];
   }
 
-  // Back half of ellipse (v < 0) passes BEHIND the L stem
-  if (onEllipse) {
-    return [GREEN[0], GREEN[1], GREEN[2], 255];
+  // 3. Front half of orbital ring (v >= 0)
+  if (onEllipse && v >= 0) {
+    let col = sampleStops(FRONT_RING_STOPS, v / ry);
+    // Tapered inner specular highlight along shifted ellipse (v + 1.5)
+    if (v > 6) {
+      const dHi = ellipseDist(u, v + 1.5, rx, ry);
+      if (dHi <= 1.4) {
+        const hiAlpha = 0.68 * clamp01((v - 6) / (ry - 6));
+        col = lerpRgb(col, [0xd4, 0xff, 0xe7], hiAlpha);
+      }
+    }
+    out = [col[0], col[1], col[2], 1];
   }
 
-  return [0, 0, 0, 0];
+  // 4. Soft drop shadow beneath equilibrium sphere
+  const orbShDist = Math.hypot(x - 256, y - 259);
+  if (orbShDist < 36) {
+    const edge = Math.max(0, orbShDist - 20);
+    const shA = 0.38 * Math.exp(-(edge * edge) / (2 * 4 * 4));
+    out = blendOver(out, 0, 0, 0, shA);
+  }
+
+  // 5. Central Lagrange equilibrium sphere (cx=256, cy=256, r=22)
+  if (dx * dx + dy * dy <= 22 * 22) {
+    const hx = 256 - 22 * 0.24;
+    const hy = 256 - 22 * 0.36;
+    const tOrb = Math.hypot(x - hx, y - hy) / (44 * 0.68);
+    const col = sampleStops(ORB_STOPS, tOrb);
+    out = [col[0], col[1], col[2], 1];
+  }
+
+  return out;
 }
 
-function renderRgba(size: number, ssaa = 4): Uint8Array {
+interface RenderOptions {
+  ssaa?: number;
+  logoScale?: number;
+  background?: RGB | null;
+  roundMask?: boolean;
+}
+
+function renderRgba(size: number, opts: RenderOptions = {}): Uint8Array {
+  const ssaa = opts.ssaa ?? 4;
+  const logoScale = opts.logoScale ?? ICON_SCALE;
+  const bg = opts.background ?? null;
+  const roundMask = opts.roundMask ?? false;
+
   const out = new Uint8Array(size * size * 4);
   const totalSamples = ssaa * ssaa;
   const scale = 512 / size;
+  const rLimit = 256 * 256;
 
   for (let py = 0; py < size; py++) {
     for (let px = 0; px < size; px++) {
@@ -70,25 +219,41 @@ function renderRgba(size: number, ssaa = 4): Uint8Array {
       let gSum = 0;
       let bSum = 0;
       let aSum = 0;
+
       for (let sy = 0; sy < ssaa; sy++) {
         const y512 = (py + (sy + 0.5) / ssaa) * scale;
         for (let sx = 0; sx < ssaa; sx++) {
           const x512 = (px + (sx + 0.5) / ssaa) * scale;
-          const c = sampleLogo(x512, y512);
+          if (roundMask) {
+            const rx = x512 - 256;
+            const ry = y512 - 256;
+            if (rx * rx + ry * ry > rLimit) continue;
+          }
+
+          let c = sampleLogo(x512, y512, logoScale);
+          if (bg) {
+            c = [
+              c[0] * c[3] + bg[0] * (1 - c[3]),
+              c[1] * c[3] + bg[1] * (1 - c[3]),
+              c[2] * c[3] + bg[2] * (1 - c[3]),
+              1,
+            ];
+          }
           if (c[3] > 0) {
-            rSum += c[0];
-            gSum += c[1];
-            bSum += c[2];
-            aSum += 1;
+            rSum += c[0] * c[3];
+            gSum += c[1] * c[3];
+            bSum += c[2] * c[3];
+            aSum += c[3];
           }
         }
       }
+
       const idx = (py * size + px) * 4;
       if (aSum > 0) {
-        out[idx] = Math.round(rSum / aSum);
-        out[idx + 1] = Math.round(gSum / aSum);
-        out[idx + 2] = Math.round(bSum / aSum);
-        out[idx + 3] = Math.round((aSum / totalSamples) * 255);
+        out[idx] = Math.min(255, Math.round(rSum / aSum));
+        out[idx + 1] = Math.min(255, Math.round(gSum / aSum));
+        out[idx + 2] = Math.min(255, Math.round(bSum / aSum));
+        out[idx + 3] = Math.min(255, Math.round((aSum / totalSamples) * 255));
       }
     }
   }
@@ -194,7 +359,7 @@ mkdirSync(assetsDir, { recursive: true });
 const sizes = [16, 24, 32, 48, 64, 128, 256];
 const frames = sizes.map((size) => ({
   size,
-  png: encodePng(size, size, renderRgba(size, size <= 48 ? 6 : 4)),
+  png: encodePng(size, size, renderRgba(size, { ssaa: size <= 48 ? 6 : 4 })),
 }));
 
 const png256 = frames[frames.length - 1]!.png;
@@ -203,3 +368,43 @@ const ico = encodeIco(frames);
 writeFileSync(path.join(assetsDir, "lagrange-icon.png"), png256);
 writeFileSync(path.join(assetsDir, "lagrange-icon.ico"), ico);
 console.log(`Generated assets/lagrange-icon.png (${png256.length} bytes) and assets/lagrange-icon.ico (${ico.length} bytes).`);
+
+// Update Android adaptive & legacy launcher icons if present
+const androidResDir = path.join(repoRoot, "packages/mobile/android/app/src/main/res");
+if (existsSync(androidResDir)) {
+  const androidDensities: Array<{ dir: string; launcher: number; foreground: number }> = [
+    { dir: "mipmap-mdpi", launcher: 48, foreground: 108 },
+    { dir: "mipmap-hdpi", launcher: 72, foreground: 162 },
+    { dir: "mipmap-xhdpi", launcher: 96, foreground: 216 },
+    { dir: "mipmap-xxhdpi", launcher: 144, foreground: 324 },
+    { dir: "mipmap-xxxhdpi", launcher: 192, foreground: 432 },
+  ];
+  for (const { dir, launcher, foreground } of androidDensities) {
+    const outDir = path.join(androidResDir, dir);
+    if (!existsSync(outDir)) continue;
+    const ssaa = launcher <= 96 ? 4 : 3;
+    writeFileSync(
+      path.join(outDir, "ic_launcher.png"),
+      encodePng(launcher, launcher, renderRgba(launcher, { ssaa, logoScale: 1.54, background: BG_DARK })),
+    );
+    writeFileSync(
+      path.join(outDir, "ic_launcher_round.png"),
+      encodePng(launcher, launcher, renderRgba(launcher, { ssaa, logoScale: 1.48, background: BG_DARK, roundMask: true })),
+    );
+    writeFileSync(
+      path.join(outDir, "ic_launcher_foreground.png"),
+      encodePng(foreground, foreground, renderRgba(foreground, { ssaa: foreground <= 216 ? 3 : 2, logoScale: 1.12 })),
+    );
+  }
+  console.log("Updated Android launcher mipmap icons.");
+}
+
+// Update iOS AppIcon if present
+const iosIconPath = path.join(repoRoot, "packages/mobile/ios/App/App/Assets.xcassets/AppIcon.appiconset/AppIcon-512@2x.png");
+if (existsSync(iosIconPath)) {
+  writeFileSync(
+    iosIconPath,
+    encodePng(1024, 1024, renderRgba(1024, { ssaa: 2, logoScale: 1.56, background: BG_DARK })),
+  );
+  console.log("Updated iOS AppIcon-512@2x.png.");
+}

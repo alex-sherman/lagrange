@@ -182,6 +182,16 @@ function AppInner({ platform }: AppProps) {
     }
   }, [shouldAutoFocusComposer, mainMode, ws.activeSessionId, modalMode]);
 
+  // Dismiss the mobile soft keyboard when opening the projects drawer, artifacts drawer, or review view
+  useEffect(() => {
+    if (isCompact && (sidebarOpen || artifacts.artifactsOpen || mainMode === "review")) {
+      composerRef.current?.blur();
+      if (document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      }
+    }
+  }, [isCompact, sidebarOpen, artifacts.artifactsOpen, mainMode]);
+
   const toggleReviewMode = useCallback(() => {
     if (mainMode === "review") {
       runWithComposerFocus(() => setMainMode("chat"));
