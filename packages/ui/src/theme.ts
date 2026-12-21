@@ -9,6 +9,7 @@ export type ThemeId =
   | "minimal-auto";
 export type ResolvedTheme = "default" | "minimal-dark" | "minimal-light" | "minimal-warm";
 export type MinimalFontId =
+  | "literata"
   | "stix"
   | "source-serif"
   | "eb-garamond"
@@ -30,6 +31,11 @@ export interface MinimalFontOption {
 }
 
 export const MINIMAL_FONT_OPTIONS: readonly MinimalFontOption[] = [
+  {
+    id: "literata",
+    label: "Literata (Bookerly)",
+    description: "Warm e-reader book serif (uses Bookerly if installed, otherwise Literata)",
+  },
   {
     id: "stix",
     label: "STIX Two Text",
@@ -86,7 +92,7 @@ export const THEME_OPTIONS: readonly ThemeOption[] = [
   {
     id: "minimal-warm",
     label: "Minimal — Warm Paper",
-    description: "Soft unbleached book paper with warm charcoal ink",
+    description: "Warm sepia parchment with rich umber ink",
   },
   {
     id: "minimal-auto",
@@ -107,7 +113,7 @@ const THEME_COLORS: Record<ResolvedTheme, string> = {
   default: "#111212",
   "minimal-dark": "#111111",
   "minimal-light": "#ffffff",
-  "minimal-warm": "#f6f3ec",
+  "minimal-warm": "#f9f0db",
 };
 
 export function isThemeId(value: string | null): value is ThemeId {
@@ -131,7 +137,7 @@ export function getStoredTheme(): ThemeId {
 
 export function getStoredMinimalFont(): MinimalFontId {
   const raw = readStorage(localStorage, FONT_STORAGE_KEY);
-  return isMinimalFontId(raw) ? raw : "newsreader";
+  return isMinimalFontId(raw) ? raw : "literata";
 }
 
 export function applyMinimalFont(id: MinimalFontId): void {
