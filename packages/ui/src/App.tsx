@@ -421,7 +421,6 @@ function AppInner({ platform }: AppProps) {
         windowControls={platform.windowControls}
         onToggleSidebar={toggleSidebar}
         onToggleReview={toggleReviewMode}
-        onEditConnection={openConnectionEditor}
         onOpenMobilePair={openMobilePairModal}
         onOpenSettings={openSettingsModal}
       />
@@ -593,6 +592,7 @@ function AppInner({ platform }: AppProps) {
           onChangeFontSizeDelta={setFontSizeDelta}
           sidebarFontSizeDelta={sidebarFontSizeDelta}
           onChangeSidebarFontSizeDelta={setSidebarFontSizeDelta}
+          onEditConnection={isMobile ? openConnectionEditor : undefined}
           onClose={() => setModalMode(null)}
         />
       )}

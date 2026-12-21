@@ -12,7 +12,6 @@ interface TopbarProps {
   windowControls?: WindowControls;
   onToggleSidebar: () => void;
   onToggleReview: () => void;
-  onEditConnection: () => void;
   onOpenMobilePair: () => void;
   onOpenSettings: () => void;
 }
@@ -26,7 +25,6 @@ export const Topbar = memo(function Topbar({
   windowControls,
   onToggleSidebar,
   onToggleReview,
-  onEditConnection,
   onOpenMobilePair,
   onOpenSettings,
 }: TopbarProps) {
@@ -65,13 +63,13 @@ export const Topbar = memo(function Topbar({
               <span>Diff</span>
               <VcsIndicators status={activeVcsStatus} />
             </button>
-            {isMobile && (
+            {isMobile && hasClient && (
               <button
                 type="button"
                 className="topbar-nav-btn"
-                aria-label="Daemon connection settings"
-                title="Connection settings"
-                onClick={onEditConnection}
+                aria-label="Settings"
+                title="Settings"
+                onClick={onOpenSettings}
               >
                 <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
                   <circle cx="8" cy="8" r="2.5" stroke="currentColor" strokeWidth="1.4" />

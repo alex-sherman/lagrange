@@ -29,6 +29,7 @@ interface SettingsModalProps {
   onChangeFontSizeDelta: (delta: number) => void;
   sidebarFontSizeDelta: number;
   onChangeSidebarFontSizeDelta: (delta: number) => void;
+  onEditConnection?: () => void;
   onClose: () => void;
 }
 
@@ -168,6 +169,7 @@ export function SettingsModal({
   onChangeFontSizeDelta,
   sidebarFontSizeDelta,
   onChangeSidebarFontSizeDelta,
+  onEditConnection,
   onClose,
 }: SettingsModalProps) {
   const platform = usePlatform();
@@ -698,6 +700,18 @@ export function SettingsModal({
                 onClick={() => void handleRestartDaemon()}
               >
                 {restarting ? "Restarting..." : "Restart Daemon"}
+              </button>
+            )}
+            {onEditConnection && (
+              <button
+                type="button"
+                className="secondary-btn"
+                onClick={() => {
+                  onClose();
+                  onEditConnection();
+                }}
+              >
+                Connection...
               </button>
             )}
           </div>
