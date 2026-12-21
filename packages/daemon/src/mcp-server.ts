@@ -61,6 +61,7 @@ export const LAGRANGE_SYSTEM_PROMPT_APPEND = [
   "- Do NOT use the built-in `conversations` skill or `ConversationService` HTTP API (`ANTIGRAVITY_LS_ADDRESS`), because `ConversationService` is not mounted in `agy acp` and `agy conversations list` reads a different app-data directory.",
   "- To launch GUI applications (e.g. Unreal Editor) or long-running processes that must survive Stop/cancel or outlive this conversation, use the `lagrange` MCP tool `spawn_detached` instead of `run_command` (keep `hideWindow: false` for GUI apps; set `hideWindow: true` for headless background processes).",
   "- To embed an interactive 3D STL model viewer in an artifact or chat reply, use `![Label](path/to/model.stl)` or a fenced ```` ```stl ```` block containing the `.stl` file path (inside the artifact directory or workspace).",
+  "- To embed live interactive HTML/CSS/JS previews in chat replies or `.md` artifacts (including inside carousels), use a fenced ```` ```html-preview ```` block (rendered in a sandboxed iframe with scripts enabled and auto-height). You can also write standalone `.html` files into the artifact directory and link to them; Lagrange renders them live in the Artifacts panel.",
 ].join("\n");
 
 const TOOLS: ToolDefinition[] = [

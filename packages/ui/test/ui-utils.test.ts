@@ -7,6 +7,7 @@ import {
   loadComposerDraft,
   saveComposerDraft,
 } from "../src/components/composer-drafts";
+import { buildHtmlPreviewSrcDoc } from "../src/components/HtmlPreviewBlock";
 import {
   buildRepoFileTree,
   formatReviewLineTag,
@@ -280,5 +281,29 @@ describe("composer-drafts", () => {
 
     clearComposerDraft(k2);
     clearComposerDraft(d1);
+  });
+});
+
+describe("buildHtmlPreviewSrcDoc", () => {
+  test("wraps HTML fragments with a document shell and optional resize script", () => {
+    const fragment = "<div class=\"card\">Hello</div>";
+    const wrapped = buildHtmlPreviewSrcDoc(fragment, "preview-1");
+    expect(wrapped).toContain("<!DOCTYPE html>");
+    expect(wrapped).toContain(fragment);
+    expect(wrapped).toContain("lagrange-html-preview-height");
+    expect(wrapped).toContain("preview-1");
+
+    const staticWrapped = buildHtmlPreviewSrcDoc(fragment);
+    expect(staticWrapped).toContain(fragment);
+    expect(staticWrapped).not.toContain("lagrange-html-preview-height");
+  });
+
+  test("preserves full HTML documents and injects resize script before </body>", () => {
+    const doc = "<!DOCTYPE html><html><body><h1>Demo</h1></body></html>";
+    const injected = buildHtmlPreviewSrcDoc(doc, "preview-2");
+    expect(injected).toContain("<h1>Demo</h1>");
+    expect(injected).toContain("lagrange-html-preview-height");
+    expect(injected.endsWith("</body></html>")).toBe(true);
+    expect(buildHtmlPreviewSrcDoc(doc)).toBe(doc);
   });
 });

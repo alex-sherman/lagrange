@@ -4,6 +4,7 @@ import type { LagrangeClient } from "../api";
 import { usePlatform } from "../platform";
 import { handleScrollKey, isTypingTarget, resolveSessionAssetSrc } from "../utils";
 import { Dropdown } from "./Dropdown";
+import { HtmlPreviewBlock } from "./HtmlPreviewBlock";
 import { Markdown } from "./Markdown";
 
 interface ArtifactsViewProps {
@@ -15,7 +16,7 @@ interface ArtifactsViewProps {
 }
 
 function formatArtifactTitle(name: string): string {
-  return name.replace(/\.md$/i, "").replace(/[_-]+/g, " ");
+  return name.replace(/\.(?:md|html?)$/i, "").replace(/[_-]+/g, " ");
 }
 
 export const ArtifactsView = memo(function ArtifactsView({
@@ -239,15 +240,22 @@ export const ArtifactsView = memo(function ArtifactsView({
           </div>
         )}
 
-        {activeArtifact && (
-          <article className="artifact-article">
-            <Markdown
-              text={activeArtifact.content}
-              resolveImageSrc={resolveImageSrc}
-              onOpenArtifact={handleOpenArtifact}
+        {activeArtifact &&
+          (/\.html?$/i.test(activeArtifact.name) ? (
+            <HtmlPreviewBlock
+              html={activeArtifact.content}
+              label={activeArtifact.name}
+              fullHeight
             />
-          </article>
-        )}
+          ) : (
+            <article className="artifact-article">
+              <Markdown
+                text={activeArtifact.content}
+                resolveImageSrc={resolveImageSrc}
+                onOpenArtifact={handleOpenArtifact}
+              />
+            </article>
+          ))}
       </div>
     </div>
   );

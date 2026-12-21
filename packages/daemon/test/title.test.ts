@@ -11,6 +11,7 @@ import {
   type AntigravityProjectMeta,
 } from "../src/antigravity-index";
 import { extractUserRequestText, parseAntigravityTranscript } from "../src/antigravity-transcript";
+import { isArtifactFileName } from "../src/http-helpers";
 import {
   generateTitleForPrompt,
   sanitizeGeneratedTitle,
@@ -216,5 +217,14 @@ describe("title & worktree slug generator", () => {
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  test("recognizes markdown and html artifact filenames while ignoring hidden/other files", () => {
+    expect(isArtifactFileName("notes.md")).toBe(true);
+    expect(isArtifactFileName("demo.html")).toBe(true);
+    expect(isArtifactFileName("DEMO.HTM")).toBe(true);
+    expect(isArtifactFileName(".hidden.html")).toBe(false);
+    expect(isArtifactFileName("image.png")).toBe(false);
+    expect(isArtifactFileName("notes.md.metadata.json")).toBe(false);
   });
 });

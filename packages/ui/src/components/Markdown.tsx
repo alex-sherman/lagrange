@@ -2,6 +2,7 @@ import React, { useMemo, useRef, useState } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { usePlatform } from "../platform";
+import { HtmlPreviewBlock } from "./HtmlPreviewBlock";
 import { MermaidBlock } from "./MermaidBlock";
 import { StlViewer } from "./StlViewer";
 
@@ -19,9 +20,10 @@ function allowSafeUrl(url: string, key?: string): string {
 }
 
 function extractArtifactNameFromPath(filePath: string): string | null {
-  const match = /[\\/]\.gemini[\\/][^\\/]+[\\/]brain[\\/][^\\/]+[\\/]([^\\/]+\.md)$/i.exec(
-    filePath,
-  );
+  const match =
+    /[\\/]\.gemini[\\/][^\\/]+[\\/]brain[\\/][^\\/]+[\\/]([^\\/]+\.(?:md|html?))$/i.exec(
+      filePath,
+    );
   return match?.[1] ?? null;
 }
 
@@ -181,6 +183,9 @@ export const Markdown = React.memo(function Markdown({
         const code = String(child?.props?.children ?? "").replace(/\n$/, "");
         if (lang.toLowerCase() === "mermaid") {
           return <MermaidBlock code={code} />;
+        }
+        if (lang.toLowerCase() === "html-preview") {
+          return <HtmlPreviewBlock html={code} />;
         }
         if (lang.toLowerCase() === "stl") {
           const lines = code

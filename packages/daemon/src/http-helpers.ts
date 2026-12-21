@@ -58,6 +58,10 @@ export function json(data: unknown, status = 200): Response {
   });
 }
 
+export function isArtifactFileName(name: string): boolean {
+  return !name.startsWith(".") && /\.(?:md|html?)$/i.test(name);
+}
+
 export function computeArtifactsEtag(appDataDir: string, acpSessionId: string): string {
   const dir = getSessionArtifactsDir(appDataDir, acpSessionId);
   if (!existsSync(dir)) {
@@ -71,7 +75,7 @@ export function computeArtifactsEtag(appDataDir: string, acpSessionId: string): 
   }
   const sigs: string[] = [];
   for (const name of entries) {
-    if (name.startsWith(".") || !name.toLowerCase().endsWith(".md")) {
+    if (!isArtifactFileName(name)) {
       continue;
     }
     const absPath = path.join(dir, name);
@@ -111,7 +115,7 @@ export function listSessionArtifactsOnDisk(
     return [];
   }
   for (const name of entries) {
-    if (name.startsWith(".") || !name.toLowerCase().endsWith(".md")) {
+    if (!isArtifactFileName(name)) {
       continue;
     }
     const absPath = path.join(dir, name);
