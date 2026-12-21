@@ -1,0 +1,274 @@
+/* ==========================================================================
+   Minimalist Monochrome Themes (Noir / Paper / Warm Paper)
+   Shares layout, widths, and spacing with the default theme via CSS tokens;
+   overrides only palette, typography, and the flat sidebar project list.
+   ========================================================================== */
+
+:root[data-theme^="minimal-"] {
+  --font-sans: "Newsreader", "Charter", "Iowan Old Style", "Sitka Text", Georgia, serif;
+  --font-mono: "IBM Plex Mono", "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+  --font-size-base: 16px;
+  --topbar-bg: var(--bg-main);
+  --topbar-border: var(--border-hairline);
+  --topbar-btn-bg: transparent;
+  --topbar-btn-hover: var(--bg-hover);
+  --topbar-toggle-bg: transparent;
+  --topbar-toggle-active-bg: var(--bg-hover);
+  --topbar-toggle-fg: var(--text-muted);
+  --user-msg-border: var(--border-hairline);
+  --composer-accent: 1px solid var(--border-strong);
+  --composer-accent-focus: var(--text-heading);
+  --modal-top-accent: 1px solid var(--border-strong);
+  --menu-top-accent: 1px solid var(--border-strong);
+  --link-underline: var(--border-strong);
+}
+
+:root[data-theme="minimal-dark"] {
+  --bg-canvas: #151515;
+  --bg-main: #111111;
+  --bg-code: #181818;
+  --bg-card: #161616;
+  --bg-hover: #212121;
+  --green-forest: #d4d4d4;
+  --green-neon: #d4d4d4;
+  --green-text: #d4d4d4;
+  --green-tile: #222222;
+  --green-border: rgba(255, 255, 255, 0.22);
+  --text-heading: #dcdcdc;
+  --text-body: #c2c2c2;
+  --text-muted: #7a7a7a;
+  --border-hairline: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --diff-add-bg: rgba(92, 214, 133, 0.08);
+  --diff-add-gutter: rgba(92, 214, 133, 0.15);
+  --diff-del-bg: rgba(239, 98, 95, 0.1);
+  --diff-del-gutter: rgba(239, 98, 95, 0.16);
+  --diff-empty-bg: rgba(255, 255, 255, 0.02);
+  --danger: #d9716e;
+  --danger-text: #e3918e;
+  --warn: #cfa95a;
+  --btn-primary-bg: #d4d4d4;
+  --btn-primary-hover: #e4e4e4;
+  --btn-primary-fg: #111111;
+  --btn-primary-border: #d4d4d4;
+  --user-msg-bg: #181818;
+  --surface-subtle: rgba(255, 255, 255, 0.04);
+  --accent-soft: rgba(255, 255, 255, 0.06);
+  --accent-ring: rgba(255, 255, 255, 0.3);
+  --backdrop-bg: rgba(0, 0, 0, 0.62);
+  --shadow-popover: 0 12px 32px rgba(0, 0, 0, 0.6);
+  --shadow-modal: 0 16px 44px rgba(0, 0, 0, 0.65);
+  --track-bg: rgba(255, 255, 255, 0.14);
+  --scroll-thumb: rgba(255, 255, 255, 0.14);
+  --scroll-thumb-hover: rgba(255, 255, 255, 0.26);
+  --overlay-bg: rgba(17, 17, 17, 0.74);
+  --kbd-bg: rgba(255, 255, 255, 0.05);
+}
+
+:root[data-theme="minimal-light"] {
+  --bg-canvas: #fafafa;
+  --bg-main: #ffffff;
+  --bg-code: #f5f5f5;
+  --bg-card: #ffffff;
+  --bg-hover: #f0f0f0;
+  --green-forest: #111111;
+  --green-neon: #000000;
+  --green-text: #000000;
+  --green-tile: #eeeeee;
+  --green-border: rgba(0, 0, 0, 0.26);
+  --text-heading: #000000;
+  --text-body: #181818;
+  --text-muted: #666666;
+  --border-hairline: rgba(0, 0, 0, 0.1);
+  --border-strong: rgba(0, 0, 0, 0.22);
+  --diff-add-bg: rgba(22, 138, 68, 0.08);
+  --diff-add-gutter: rgba(22, 138, 68, 0.16);
+  --diff-del-bg: rgba(204, 48, 48, 0.08);
+  --diff-del-gutter: rgba(204, 48, 48, 0.16);
+  --diff-empty-bg: rgba(0, 0, 0, 0.025);
+  --danger: #b83232;
+  --danger-text: #9e2222;
+  --warn: #9e6b12;
+  --btn-primary-bg: #000000;
+  --btn-primary-hover: #262626;
+  --btn-primary-fg: #ffffff;
+  --btn-primary-border: #000000;
+  --user-msg-bg: #f6f6f6;
+  --surface-subtle: rgba(0, 0, 0, 0.035);
+  --accent-soft: rgba(0, 0, 0, 0.05);
+  --accent-ring: rgba(0, 0, 0, 0.35);
+  --backdrop-bg: rgba(0, 0, 0, 0.28);
+  --shadow-popover: 0 10px 28px rgba(0, 0, 0, 0.12);
+  --shadow-modal: 0 16px 40px rgba(0, 0, 0, 0.14);
+  --track-bg: rgba(0, 0, 0, 0.14);
+  --scroll-thumb: rgba(0, 0, 0, 0.16);
+  --scroll-thumb-hover: rgba(0, 0, 0, 0.32);
+  --overlay-bg: rgba(255, 255, 255, 0.8);
+  --pill-sub: #1f5fa8;
+  --pill-jj: #6b3fa0;
+  --kbd-bg: rgba(0, 0, 0, 0.04);
+}
+
+:root[data-theme="minimal-warm"] {
+  --bg-canvas: #efeae0;
+  --bg-main: #f6f3ec;
+  --bg-code: #ece7dc;
+  --bg-card: #f9f7f2;
+  --bg-hover: #e7e1d5;
+  --green-forest: #2c2822;
+  --green-neon: #1c1915;
+  --green-text: #1c1915;
+  --green-tile: #e5dfd2;
+  --green-border: rgba(28, 25, 21, 0.24);
+  --text-heading: #1c1915;
+  --text-body: #2c2822;
+  --text-muted: #766e62;
+  --border-hairline: rgba(28, 25, 21, 0.1);
+  --border-strong: rgba(28, 25, 21, 0.2);
+  --diff-add-bg: rgba(34, 130, 68, 0.08);
+  --diff-add-gutter: rgba(34, 130, 68, 0.16);
+  --diff-del-bg: rgba(190, 52, 48, 0.08);
+  --diff-del-gutter: rgba(190, 52, 48, 0.16);
+  --diff-empty-bg: rgba(28, 25, 21, 0.03);
+  --danger: #a8322e;
+  --danger-text: #8f2420;
+  --warn: #946212;
+  --btn-primary-bg: #1c1915;
+  --btn-primary-hover: #332e27;
+  --btn-primary-fg: #f6f3ec;
+  --btn-primary-border: #1c1915;
+  --user-msg-bg: #eee9df;
+  --surface-subtle: rgba(28, 25, 21, 0.04);
+  --accent-soft: rgba(28, 25, 21, 0.055);
+  --accent-ring: rgba(28, 25, 21, 0.32);
+  --backdrop-bg: rgba(28, 25, 21, 0.26);
+  --shadow-popover: 0 10px 28px rgba(28, 25, 21, 0.1);
+  --shadow-modal: 0 16px 40px rgba(28, 25, 21, 0.12);
+  --track-bg: rgba(28, 25, 21, 0.14);
+  --scroll-thumb: rgba(28, 25, 21, 0.16);
+  --scroll-thumb-hover: rgba(28, 25, 21, 0.3);
+  --overlay-bg: rgba(246, 243, 236, 0.82);
+  --pill-sub: #1f5fa8;
+  --pill-jj: #6b3fa0;
+  --kbd-bg: rgba(28, 25, 21, 0.045);
+}
+
+/* Minimal Font Options */
+:root[data-theme^="minimal-"][data-font="stix"] {
+  --font-sans: "STIX Two Text", "Times New Roman", Georgia, serif;
+  --font-size-base: 16px;
+}
+
+:root[data-theme^="minimal-"][data-font="source-serif"] {
+  --font-sans: "Source Serif 4", "Charter", Georgia, serif;
+  --font-size-base: 16px;
+}
+
+:root[data-theme^="minimal-"][data-font="eb-garamond"] {
+  --font-sans: "EB Garamond", Garamond, Georgia, serif;
+  --font-size-base: 17px;
+}
+
+:root[data-theme^="minimal-"][data-font="ibm-plex-serif"] {
+  --font-sans: "IBM Plex Serif", Georgia, serif;
+  --font-size-base: 15.5px;
+}
+
+:root[data-theme^="minimal-"][data-font="newsreader"] {
+  --font-sans: "Newsreader", "Charter", "Iowan Old Style", "Sitka Text", Georgia, serif;
+  --font-size-base: 16px;
+}
+
+:root[data-theme^="minimal-"][data-font="ibm-plex-sans"] {
+  --font-sans: "IBM Plex Sans", "Inter", system-ui, -apple-system, sans-serif;
+  --font-size-base: 15px;
+}
+
+:root[data-theme^="minimal-"][data-font="ibm-plex-mono"] {
+  --font-sans: "IBM Plex Mono", "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+  --font-size-base: 14px;
+}
+
+/* Typography rendering & inverted selection */
+:root[data-theme^="minimal-"],
+:root[data-theme^="minimal-"] body,
+:root[data-theme^="minimal-"] #root {
+  font-optical-sizing: auto;
+  font-feature-settings: "kern" 1, "liga" 1;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+:root[data-theme^="minimal-"] ::selection {
+  background: var(--btn-primary-bg);
+  color: var(--btn-primary-fg);
+}
+
+:root[data-theme^="minimal-"] .brand-badge {
+  font-family: var(--font-sans);
+  font-weight: 500;
+  font-size: 15px;
+  letter-spacing: 0.02em;
+}
+
+:root[data-theme^="minimal-"] .md-body blockquote {
+  border-left-width: 1.5px;
+  border-left-color: var(--border-strong);
+  font-style: italic;
+}
+
+:root[data-theme^="minimal-"] .composer-inner:focus-within {
+  border-color: var(--text-heading);
+}
+
+:root[data-theme^="minimal-"] .status-dot.running,
+:root[data-theme^="minimal-"] .status-dot.needs_approval,
+:root[data-theme^="minimal-"] .tool-activity-dot.running {
+  box-shadow: none;
+}
+
+/* Minimal Project Panel (borderless hairline sections) */
+:root[data-theme^="minimal-"] .sidebar-list {
+  padding: 10px 8px;
+  gap: 12px;
+}
+
+:root[data-theme^="minimal-"] .workspace-card {
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+:root[data-theme^="minimal-"] .workspace-card:last-child {
+  border-bottom: none;
+}
+
+:root[data-theme^="minimal-"] .workspace-card-head {
+  padding: 2px 6px 6px;
+  border-bottom: none;
+}
+
+:root[data-theme^="minimal-"] .workspace-name {
+  font-family: var(--font-mono);
+  font-size: calc(11px + var(--sidebar-font-size-delta));
+  font-weight: 500;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--text-muted);
+}
+
+:root[data-theme^="minimal-"] .session-list {
+  padding: 0;
+}
+
+:root[data-theme^="minimal-"] .session-item {
+  border: none;
+  border-left: 2px solid transparent;
+  border-radius: 4px;
+}
+
+:root[data-theme^="minimal-"] .session-item.active {
+  border-left-color: var(--text-heading);
+}

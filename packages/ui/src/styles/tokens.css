@@ -24,6 +24,42 @@
   --warn: #f5b942;
   --font-sans: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
   --font-mono: "JetBrains Mono", "Cascadia Code", "Fira Code", Consolas, monospace;
+  --font-size-base: 15px;
+  --font-size-delta: 0px;
+  --sidebar-font-size-delta: 0px;
+
+  /* Semantic surface & accent tokens (shared across themes) */
+  --topbar-bg: linear-gradient(135deg, #1d4327 0%, #122a19 100%);
+  --topbar-border: rgba(69, 212, 131, 0.22);
+  --topbar-btn-bg: rgba(0, 0, 0, 0.18);
+  --topbar-btn-hover: rgba(255, 255, 255, 0.14);
+  --topbar-toggle-bg: rgba(0, 0, 0, 0.22);
+  --topbar-toggle-active-bg: rgba(255, 255, 255, 0.2);
+  --topbar-toggle-fg: rgba(241, 243, 245, 0.85);
+  --btn-primary-bg: var(--green-forest);
+  --btn-primary-hover: #479a4f;
+  --btn-primary-fg: var(--text-heading);
+  --btn-primary-border: rgba(12, 206, 97, 0.4);
+  --user-msg-bg: #1f2822;
+  --user-msg-border: rgba(12, 206, 97, 0.22);
+  --surface-subtle: rgba(255, 255, 255, 0.05);
+  --accent-soft: rgba(12, 206, 97, 0.12);
+  --accent-ring: rgba(12, 206, 97, 0.45);
+  --composer-accent: 3px solid var(--green-forest);
+  --composer-accent-focus: var(--green-neon);
+  --modal-top-accent: 3px solid var(--green-neon);
+  --menu-top-accent: 2px solid var(--green-neon);
+  --backdrop-bg: rgba(0, 0, 0, 0.58);
+  --shadow-popover: 0 12px 32px rgba(0, 0, 0, 0.55);
+  --shadow-modal: 0 20px 60px rgba(0, 0, 0, 0.65);
+  --track-bg: rgba(255, 255, 255, 0.14);
+  --scroll-thumb: rgba(255, 255, 255, 0.12);
+  --scroll-thumb-hover: rgba(255, 255, 255, 0.22);
+  --overlay-bg: rgba(19, 21, 22, 0.72);
+  --link-underline: rgba(69, 212, 131, 0.4);
+  --pill-sub: #7cc4fa;
+  --pill-jj: #c59cff;
+  --kbd-bg: rgba(0, 0, 0, 0.35);
 }
 
 * {
@@ -40,7 +76,7 @@ body,
   background: var(--bg-main);
   color: var(--text-body);
   font-family: var(--font-sans);
-  font-size: 15px;
+  font-size: calc(var(--font-size-base) + var(--font-size-delta));
   line-height: 1.58;
   overflow: hidden;
 }
@@ -67,10 +103,10 @@ button {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.12);
+  background: var(--scroll-thumb);
   border-radius: 4px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.22);
+  background: var(--scroll-thumb-hover);
 }

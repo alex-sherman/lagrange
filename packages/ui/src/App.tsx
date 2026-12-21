@@ -18,6 +18,7 @@ import { useReviewComments } from "./hooks/useReviewComments";
 import { useSessionEvents } from "./hooks/useSessionEvents";
 import { useWorkspaceSessions } from "./hooks/useWorkspaceSessions";
 import { PlatformProvider, type PlatformAdapter } from "./platform";
+import { useTheme } from "./theme";
 import { readStorage, resolveSessionAssetSrc, writeStorage } from "./utils";
 
 type MainMode = "chat" | "review";
@@ -38,6 +39,20 @@ export function App({ platform }: AppProps) {
 }
 
 function AppInner({ platform }: AppProps) {
+  const {
+    theme,
+    setTheme,
+    cycleTheme,
+    minimalFont,
+    setMinimalFont,
+    cycleMinimalFont,
+    fontSizeDelta,
+    setFontSizeDelta,
+    stepFontSizeDelta,
+    sidebarFontSizeDelta,
+    setSidebarFontSizeDelta,
+    stepSidebarFontSizeDelta,
+  } = useTheme();
   const isMobile = platform.kind === "mobile";
   const isCompact = useIsCompactViewport(isMobile);
   const isTabletOrWider = useMediaQuery("(min-width: 700px)");
@@ -241,6 +256,17 @@ function AppInner({ platform }: AppProps) {
     onCancelActiveSession: useCallback(
       () => void ws.handleCancelActive(),
       [ws.handleCancelActive],
+    ),
+    onSetTheme: setTheme,
+    onCycleTheme: cycleTheme,
+    onSetMinimalFont: setMinimalFont,
+    onCycleMinimalFont: cycleMinimalFont,
+    onStepFontSize: stepFontSizeDelta,
+    onResetFontSize: useCallback(() => setFontSizeDelta(0), [setFontSizeDelta]),
+    onStepSidebarFontSize: stepSidebarFontSizeDelta,
+    onResetSidebarFontSize: useCallback(
+      () => setSidebarFontSizeDelta(0),
+      [setSidebarFontSizeDelta],
     ),
   });
 
@@ -559,6 +585,14 @@ function AppInner({ platform }: AppProps) {
         <SettingsModal
           client={daemon.client}
           activeWorkspaceId={ws.activeWorkspace?.id ?? null}
+          theme={theme}
+          onChangeTheme={setTheme}
+          minimalFont={minimalFont}
+          onChangeMinimalFont={setMinimalFont}
+          fontSizeDelta={fontSizeDelta}
+          onChangeFontSizeDelta={setFontSizeDelta}
+          sidebarFontSizeDelta={sidebarFontSizeDelta}
+          onChangeSidebarFontSizeDelta={setSidebarFontSizeDelta}
           onClose={() => setModalMode(null)}
         />
       )}

@@ -17,7 +17,7 @@
 .sidebar-backdrop {
   position: absolute;
   inset: 0;
-  background: rgba(0, 0, 0, 0.56);
+  background: var(--backdrop-bg);
   z-index: 30;
   transition: opacity 0.2s cubic-bezier(0.22, 1, 0.36, 1);
 }

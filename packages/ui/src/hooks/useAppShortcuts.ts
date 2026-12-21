@@ -1,5 +1,11 @@
 import { useEffect, useMemo, useRef, type Dispatch, type SetStateAction } from "react";
 import type { PaletteCommand } from "../components/QuickSwitcher";
+import {
+  MINIMAL_FONT_OPTIONS,
+  THEME_OPTIONS,
+  type MinimalFontId,
+  type ThemeId,
+} from "../theme";
 
 export type ModalMode = null | "sessions" | "commands" | "import" | "mobile-info" | "settings";
 
@@ -30,6 +36,14 @@ interface UseAppShortcutsOptions {
   onFocusComposer: () => void;
   onToggleArchiveActive: () => void;
   onCancelActiveSession: () => void;
+  onSetTheme: (theme: ThemeId) => void;
+  onCycleTheme: () => void;
+  onSetMinimalFont: (font: MinimalFontId) => void;
+  onCycleMinimalFont: () => void;
+  onStepFontSize: (step: number) => void;
+  onResetFontSize: () => void;
+  onStepSidebarFontSize: (step: number) => void;
+  onResetSidebarFontSize: () => void;
 }
 
 export function useAppShortcuts({
@@ -54,6 +68,14 @@ export function useAppShortcuts({
   onFocusComposer,
   onToggleArchiveActive,
   onCancelActiveSession,
+  onSetTheme,
+  onCycleTheme,
+  onSetMinimalFont,
+  onCycleMinimalFont,
+  onStepFontSize,
+  onResetFontSize,
+  onStepSidebarFontSize,
+  onResetSidebarFontSize,
 }: UseAppShortcutsOptions): PaletteCommand[] {
   const commands = useMemo<AppCommand[]>(() => {
     const list: AppCommand[] = [
@@ -192,6 +214,56 @@ export function useAppShortcuts({
         hotkey: { key: "." },
         run: onCancelActiveSession,
       },
+      {
+        id: "cycle-theme",
+        label: "Cycle Theme",
+        run: onCycleTheme,
+      },
+      ...THEME_OPTIONS.map((opt) => ({
+        id: `theme-${opt.id}`,
+        label: `Theme: ${opt.label}`,
+        run: () => onSetTheme(opt.id),
+      })),
+      {
+        id: "cycle-minimal-font",
+        label: "Cycle Minimal Font",
+        run: onCycleMinimalFont,
+      },
+      ...MINIMAL_FONT_OPTIONS.map((opt) => ({
+        id: `font-${opt.id}`,
+        label: `Font: ${opt.label}`,
+        run: () => onSetMinimalFont(opt.id),
+      })),
+      {
+        id: "font-size-increase",
+        label: "Font Size: Increase (+1 px)",
+        run: () => onStepFontSize(1),
+      },
+      {
+        id: "font-size-decrease",
+        label: "Font Size: Decrease (-1 px)",
+        run: () => onStepFontSize(-1),
+      },
+      {
+        id: "font-size-reset",
+        label: "Font Size: Reset to Default",
+        run: onResetFontSize,
+      },
+      {
+        id: "sidebar-font-size-increase",
+        label: "Projects Panel Font Size: Increase (+1 px)",
+        run: () => onStepSidebarFontSize(1),
+      },
+      {
+        id: "sidebar-font-size-decrease",
+        label: "Projects Panel Font Size: Decrease (-1 px)",
+        run: () => onStepSidebarFontSize(-1),
+      },
+      {
+        id: "sidebar-font-size-reset",
+        label: "Projects Panel Font Size: Reset to Default",
+        run: onResetSidebarFontSize,
+      },
     );
 
     return list;
@@ -216,6 +288,14 @@ export function useAppShortcuts({
     onFocusComposer,
     onToggleArchiveActive,
     onCancelActiveSession,
+    onSetTheme,
+    onCycleTheme,
+    onSetMinimalFont,
+    onCycleMinimalFont,
+    onStepFontSize,
+    onResetFontSize,
+    onStepSidebarFontSize,
+    onResetSidebarFontSize,
   ]);
 
   const commandsRef = useRef(commands);

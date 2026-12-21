@@ -29,13 +29,13 @@
 }
 
 .pill.sub {
-  color: #7cc4fa;
-  border-color: rgba(124, 196, 250, 0.35);
+  color: var(--pill-sub);
+  border-color: color-mix(in srgb, var(--pill-sub) 35%, transparent);
 }
 
 .pill.jj {
-  color: #c59cff;
-  border-color: rgba(197, 156, 255, 0.35);
+  color: var(--pill-jj);
+  border-color: color-mix(in srgb, var(--pill-jj) 35%, transparent);
 }
 
 .pill.status-modified {
@@ -105,12 +105,12 @@
 }
 
 .diff-num-clickable:hover {
-  background: rgba(12, 206, 97, 0.22);
+  background: var(--accent-soft);
   color: var(--text-heading);
 }
 
 .diff-row-selected td {
-  box-shadow: inset 0 0 0 9999px rgba(12, 206, 97, 0.08);
+  box-shadow: inset 0 0 0 9999px var(--accent-soft);
 }
 
 .diff-comment-row td {
@@ -342,7 +342,7 @@
 }
 
 .review-toolbar-actions .secondary-btn.active {
-  border-color: rgba(12, 206, 97, 0.45);
+  border-color: var(--accent-ring);
   color: var(--green-text);
 }
 
@@ -430,7 +430,7 @@
 }
 
 .review-tree-file.active {
-  background: rgba(12, 206, 97, 0.12);
+  background: var(--accent-soft);
   color: var(--text-heading);
 }
 
@@ -457,7 +457,7 @@
   font-family: var(--font-mono);
   padding: 0 5px;
   border-radius: 999px;
-  background: rgba(12, 206, 97, 0.18);
+  background: var(--accent-soft);
   color: var(--green-text);
 }
 
@@ -511,7 +511,7 @@
 }
 
 .diff-file-card.focused {
-  border-color: rgba(12, 206, 97, 0.45);
+  border-color: var(--accent-ring);
 }
 
 .diff-file-card-head {

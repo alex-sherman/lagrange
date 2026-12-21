@@ -9,11 +9,78 @@ import {
 } from "@lagrange/shared";
 import type { LagrangeClient } from "../api";
 import { usePlatform } from "../platform";
+import {
+  FONT_SIZE_DELTA_MAX,
+  FONT_SIZE_DELTA_MIN,
+  MINIMAL_FONT_OPTIONS,
+  THEME_OPTIONS,
+  type MinimalFontId,
+  type ThemeId,
+} from "../theme";
 
 interface SettingsModalProps {
   client: LagrangeClient;
   activeWorkspaceId?: string | null;
+  theme: ThemeId;
+  onChangeTheme: (theme: ThemeId) => void;
+  minimalFont: MinimalFontId;
+  onChangeMinimalFont: (font: MinimalFontId) => void;
+  fontSizeDelta: number;
+  onChangeFontSizeDelta: (delta: number) => void;
+  sidebarFontSizeDelta: number;
+  onChangeSidebarFontSizeDelta: (delta: number) => void;
   onClose: () => void;
+}
+
+function FontSizeStepper({
+  label,
+  value,
+  onChange,
+}: {
+  label: string;
+  value: number;
+  onChange: (next: number) => void;
+}) {
+  return (
+    <div className="settings-field">
+      <span className="settings-label">{label}</span>
+      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+        <button
+          type="button"
+          className="secondary-btn"
+          disabled={value <= FONT_SIZE_DELTA_MIN}
+          onClick={() => onChange(value - 1)}
+          aria-label={`Decrease ${label.toLowerCase()}`}
+        >
+          −
+        </button>
+        <span
+          style={{
+            fontFamily: "var(--font-mono)",
+            fontSize: 12.5,
+            minWidth: 64,
+            textAlign: "center",
+          }}
+        >
+          {value === 0 ? "Default" : `${value > 0 ? "+" : ""}${value} px`}
+        </span>
+        <button
+          type="button"
+          className="secondary-btn"
+          disabled={value >= FONT_SIZE_DELTA_MAX}
+          onClick={() => onChange(value + 1)}
+          aria-label={`Increase ${label.toLowerCase()}`}
+        >
+          +
+        </button>
+        {value !== 0 && (
+          <button type="button" className="icon-btn" onClick={() => onChange(0)}>
+            Reset
+          </button>
+        )}
+      </div>
+    </div>
+  );
 }
 
 type SettingsTab = "general" | "projects" | "discord" | "slack";
@@ -90,7 +157,19 @@ const EMPTY_SLACK: EditableSlackConfig = {
   model: "",
 };
 
-export function SettingsModal({ client, activeWorkspaceId = null, onClose }: SettingsModalProps) {
+export function SettingsModal({
+  client,
+  activeWorkspaceId = null,
+  theme,
+  onChangeTheme,
+  minimalFont,
+  onChangeMinimalFont,
+  fontSizeDelta,
+  onChangeFontSizeDelta,
+  sidebarFontSizeDelta,
+  onChangeSidebarFontSizeDelta,
+  onClose,
+}: SettingsModalProps) {
   const platform = usePlatform();
   const [tab, setTab] = useState<SettingsTab>("general");
   const [loading, setLoading] = useState(true);
@@ -259,6 +338,58 @@ export function SettingsModal({ client, activeWorkspaceId = null, onClose }: Set
 
           {!loading && tab === "general" && (
             <div className="settings-form">
+              <label className="settings-field">
+                <span className="settings-label">Theme</span>
+                <select
+                  className="settings-input"
+                  value={theme}
+                  onChange={(e) => onChangeTheme(e.target.value as ThemeId)}
+                >
+                  {THEME_OPTIONS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+                <span className="settings-hint">
+                  {THEME_OPTIONS.find((opt) => opt.id === theme)?.description ??
+                    "Applied immediately."}
+                </span>
+              </label>
+
+              {theme !== "default" && (
+                <label className="settings-field">
+                  <span className="settings-label">Minimal Font</span>
+                  <select
+                    className="settings-input"
+                    value={minimalFont}
+                    onChange={(e) => onChangeMinimalFont(e.target.value as MinimalFontId)}
+                  >
+                    {MINIMAL_FONT_OPTIONS.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                  <span className="settings-hint">
+                    {MINIMAL_FONT_OPTIONS.find((opt) => opt.id === minimalFont)?.description}
+                  </span>
+                </label>
+              )}
+
+              <div className="settings-row">
+                <FontSizeStepper
+                  label="Chat Font Size"
+                  value={fontSizeDelta}
+                  onChange={onChangeFontSizeDelta}
+                />
+                <FontSizeStepper
+                  label="Projects Panel Font Size"
+                  value={sidebarFontSizeDelta}
+                  onChange={onChangeSidebarFontSizeDelta}
+                />
+              </div>
+
               <label className="settings-field">
                 <span className="settings-label">Public Host (QR / Mobile Connect)</span>
                 <input
