@@ -460,6 +460,14 @@ export class LagrangeClient {
     return res.workspace;
   }
 
+  async setWorkspaceArchived(workspaceId: string, archived: boolean): Promise<Workspace> {
+    const res = await this.request<{ workspace: Workspace }>(`/workspaces/${workspaceId}/archive`, {
+      method: "POST",
+      body: JSON.stringify({ archived }),
+    });
+    return res.workspace;
+  }
+
   async setConfigOption(sessionId: string, configId: string, value: string): Promise<ConfigOption[]> {
     const res = await this.request<{ configOptions: ConfigOption[] }>(`/sessions/${sessionId}/config`, {
       method: "POST",

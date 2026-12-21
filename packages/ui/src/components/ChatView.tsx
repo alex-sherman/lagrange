@@ -327,7 +327,7 @@ function ProjectDropdown({
   onSelectWorkspace,
   onPickNewProject,
 }: ProjectPickerProps) {
-  const projectWorkspaces = workspaces.filter((w) => w.name !== "General");
+  const projectWorkspaces = workspaces.filter((w) => w.name !== "General" && !w.archived);
   const current = selectedWorkspaceId
     ? projectWorkspaces.find((w) => w.id === selectedWorkspaceId) ?? null
     : null;

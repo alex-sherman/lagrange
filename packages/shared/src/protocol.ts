@@ -2,6 +2,7 @@ export interface Workspace {
   id: string;
   name: string;
   path: string;
+  archived?: boolean;
   createdAt: number;
   updatedAt: number;
 }

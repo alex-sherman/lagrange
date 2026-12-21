@@ -377,6 +377,7 @@ function AppInner({ platform }: AppProps) {
       onUnbindChat={ws.handleUnbindChat}
       onOpenWorkspaceFolder={platform.openFolder ? ws.handleOpenWorkspaceFolder : undefined}
       onRenameWorkspace={ws.handleRenameWorkspace}
+      onArchiveWorkspace={ws.handleArchiveWorkspace}
       onDeleteWorkspace={ws.handleDeleteWorkspace}
     />
   );

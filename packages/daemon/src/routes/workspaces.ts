@@ -1,5 +1,9 @@
 import type { GitFileSection, Workspace } from "@lagrange/shared";
-import { ensureAntigravityProject, renameAntigravityProject } from "../antigravity-index";
+import {
+  ensureAntigravityProject,
+  renameAntigravityProject,
+  setAntigravityProjectArchived,
+} from "../antigravity-index";
 import { saveConfigPatch } from "../config";
 import {
   getGitFileDiff,
@@ -33,9 +37,13 @@ export async function handleWorkspaceRoutes(
       if (!body.path) {
         return json({ error: "path is required" }, 400);
       }
-      const workspace = store.upsertWorkspace(body.path, body.name);
+      let workspace = store.upsertWorkspace(body.path, body.name);
+      if (workspace.archived) {
+        workspace = store.setWorkspaceArchived(workspace.id, false) ?? workspace;
+      }
       if (!config.mock) {
         ensureAntigravityProject(workspace.path, workspace.name);
+        setAntigravityProjectArchived(workspace.path, false);
       }
       broadcast({ type: "workspace_updated", workspace });
       return json({ workspace }, 201);
@@ -137,6 +145,21 @@ export async function handleWorkspaceRoutes(
     }
     if (!config.mock) {
       renameAntigravityProject(updated.path, updated.name);
+    }
+    broadcast({ type: "workspace_updated", workspace: updated });
+    return json({ workspace: updated });
+  }
+
+  // /workspaces/:id/archive
+  if (parts[2] === "archive" && parts.length === 3 && req.method === "POST") {
+    const body = (await req.json().catch(() => ({}))) as { archived?: boolean };
+    const archived = body.archived ?? true;
+    const updated = store.setWorkspaceArchived(parts[1]!, archived);
+    if (!updated) {
+      return json({ error: "Workspace not found" }, 404);
+    }
+    if (!config.mock) {
+      setAntigravityProjectArchived(updated.path, archived);
     }
     broadcast({ type: "workspace_updated", workspace: updated });
     return json({ workspace: updated });

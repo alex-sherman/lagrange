@@ -1,6 +1,7 @@
 import { isWildcardHost } from "@lagrange/shared";
 import { getDataDir, getLanAddresses, loadConfig } from "./config";
 import { initLogger, logLine } from "./logger";
+import { ensureHiddenWindowsConsole } from "./proc";
 import { startDiscordBridge } from "./discord-bridge";
 import { startDaemonServer } from "./server";
 import { startSlackBridge } from "./slack-bridge";
@@ -9,6 +10,7 @@ import { errorDetail } from "./utils";
 const mock = process.argv.includes("--mock");
 const lan = process.argv.includes("--lan");
 const dataDir = getDataDir();
+ensureHiddenWindowsConsole();
 initLogger(dataDir);
 
 process.on("uncaughtException", (err) => {

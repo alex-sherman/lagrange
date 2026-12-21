@@ -239,6 +239,39 @@ export function renameAntigravityProject(
   }
 }
 
+export function setAntigravityProjectArchived(
+  workspacePath: string,
+  archived: boolean,
+  projDirOverride?: string,
+): boolean {
+  if (isHomeDir(workspacePath)) {
+    return false;
+  }
+  const resolved = path.resolve(workspacePath);
+  const target = pathKey(resolved);
+  const projects = readAntigravityProjects(projDirOverride);
+  let projectId: string | null = null;
+  for (const proj of projects.values()) {
+    if (proj.folderPaths.some((p) => pathKey(p) === target)) {
+      projectId = proj.id;
+      break;
+    }
+  }
+  if (!projectId) {
+    return false;
+  }
+  const projDir = projDirOverride ?? geminiPath("config", "projects");
+  const filePath = path.join(projDir, `${projectId}.json`);
+  try {
+    const parsed = JSON.parse(readFileSync(filePath, "utf8")) as Record<string, unknown>;
+    parsed.archived = archived;
+    writeFileSync(filePath, JSON.stringify(parsed, null, 2), "utf8");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function getAntigravityProjectFoldersForPath(
   workspacePath: string,
   projects = readAntigravityProjects(),
@@ -383,8 +416,7 @@ export function readRecentAntigravityConversations(
     const out: AntigravityConversationMeta[] = [];
     for (const row of rows) {
       const proj = row.project_id ? projects.get(row.project_id) : undefined;
-      // Hide conversations belonging to archived or deleted projects
-      if (proj?.archived) continue;
+      // Hide conversations belonging to deleted projects (keep archived projects so they can be restored)
       if (
         projects.size > 0 &&
         row.project_id &&

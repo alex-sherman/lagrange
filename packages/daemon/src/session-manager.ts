@@ -349,8 +349,10 @@ export class SessionManager {
           const projectId = existingConvProjects.get(acpId) ?? "";
           const proj = projectId ? projects.get(projectId) : undefined;
           if (
-            proj?.archived ||
-            (projects.size > 0 && projectId && projectId !== "outside-of-project" && !proj)
+            projects.size > 0 &&
+            projectId &&
+            projectId !== "outside-of-project" &&
+            !proj
           ) {
             shouldPrune = true;
           }
@@ -362,9 +364,14 @@ export class SessionManager {
     }
 
     const recent = readRecentAntigravityConversations(this.config.appDataDir, limit, projects);
-    const activeProjectPaths = new Set(
+    const knownProjectPaths = new Set(
       [...projects.values()]
-        .filter((p) => !p.archived && p.primaryPath)
+        .filter((p) => p.primaryPath)
+        .map((p) => pathKey(p.primaryPath!)),
+    );
+    const archivedProjectPaths = new Set(
+      [...projects.values()]
+        .filter((p) => p.archived && p.primaryPath)
         .map((p) => pathKey(p.primaryPath!)),
     );
     const synced: SessionSummary[] = [];
@@ -384,12 +391,27 @@ export class SessionManager {
       }
     }
 
-    // Prune empty workspaces whose conversations were archived/deleted and that are not active projects
+    // Keep Antigravity's archived flag synced into SQLite workspaces (without deleting them)
+    for (const proj of projects.values()) {
+      if (!proj.archived || !proj.primaryPath) {
+        continue;
+      }
+      const ws = this.store.upsertWorkspace(proj.primaryPath, proj.name || undefined);
+      if (!ws.archived) {
+        const updated = this.store.setWorkspaceArchived(ws.id, true);
+        if (updated) {
+          this.broadcast({ type: "workspace_updated", workspace: updated });
+        }
+      }
+    }
+
+    // Prune empty non-archived workspaces whose conversations were deleted and that are not known projects
     const remainingSessions = this.store.listSessions();
     const wsWithSessions = new Set(remainingSessions.map((s) => s.workspaceId));
     for (const ws of this.store.listWorkspaces()) {
+      if (ws.archived || archivedProjectPaths.has(pathKey(ws.path))) continue;
       if (wsWithSessions.has(ws.id)) continue;
-      if (activeProjectPaths.has(pathKey(ws.path))) continue;
+      if (knownProjectPaths.has(pathKey(ws.path))) continue;
       if (this.store.deleteWorkspace(ws.id)) {
         this.broadcast({ type: "workspace_deleted", workspaceId: ws.id });
       }

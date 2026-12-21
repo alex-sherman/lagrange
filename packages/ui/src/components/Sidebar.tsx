@@ -27,6 +27,7 @@ interface SidebarProps {
   onUnbindChat?: (session: SessionSummary, platform: ChatPlatform) => Promise<void>;
   onOpenWorkspaceFolder?: (workspace: Workspace) => void;
   onRenameWorkspace: (workspace: Workspace, name: string) => Promise<void>;
+  onArchiveWorkspace: (workspace: Workspace, archived?: boolean) => Promise<void>;
   onDeleteWorkspace: (workspace: Workspace) => Promise<void>;
 }
 
@@ -65,11 +66,13 @@ export const Sidebar = memo(function Sidebar({
   onUnbindChat,
   onOpenWorkspaceFolder,
   onRenameWorkspace,
+  onArchiveWorkspace,
   onDeleteWorkspace,
 }: SidebarProps) {
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [dragOverId, setDragOverId] = useState<string | null>(null);
   const [dropAfter, setDropAfter] = useState(false);
+  const [showArchivedProjects, setShowArchivedProjects] = useState(false);
   const [menu, setMenu] = useState<ContextMenuState | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameText, setRenameText] = useState("");
@@ -144,8 +147,9 @@ export const Sidebar = memo(function Sidebar({
   }, [sessions]);
 
   const visibleWorkspaces = workspaces.filter(
-    (ws) => sessionsByWs.has(ws.id) || ws.id === activeWorkspaceId,
+    (ws) => !ws.archived && (sessionsByWs.has(ws.id) || ws.id === activeWorkspaceId),
   );
+  const archivedWorkspaces = workspaces.filter((ws) => ws.archived);
 
   const commitDrop = (targetId: string, after: boolean) => {
     if (!draggingId || draggingId === targetId) return;
@@ -174,7 +178,7 @@ export const Sidebar = memo(function Sidebar({
 
   const openWorkspaceMenu = (workspace: Workspace, anchorX: number, anchorY: number) => {
     const menuWidth = 196;
-    const menuHeight = 140;
+    const menuHeight = 176;
     const x = Math.max(8, Math.min(anchorX, window.innerWidth - menuWidth - 8));
     const y = Math.max(8, Math.min(anchorY, window.innerHeight - menuHeight - 8));
     setMenu((prev) =>
@@ -330,6 +334,45 @@ export const Sidebar = memo(function Sidebar({
             </div>
           );
         })}
+
+        {archivedWorkspaces.length > 0 && (
+          <div className="archived-projects-section">
+            <button
+              type="button"
+              className="archived-projects-toggle"
+              aria-expanded={showArchivedProjects}
+              onClick={() => setShowArchivedProjects((v) => !v)}
+            >
+              <span>Archived Projects ({archivedWorkspaces.length})</span>
+            </button>
+            {showArchivedProjects && (
+              <div className="archived-projects-list">
+                {archivedWorkspaces.map((ws) => (
+                  <div
+                    key={ws.id}
+                    className="archived-project-row"
+                    title={ws.path}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      openWorkspaceMenu(ws, e.clientX, e.clientY);
+                    }}
+                  >
+                    <span className="archived-project-name">{ws.name}</span>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      title="Unarchive project"
+                      onClick={() => void onArchiveWorkspace(ws, false)}
+                    >
+                      Restore
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {menu && (
@@ -469,6 +512,17 @@ export const Sidebar = memo(function Sidebar({
                   Open in File Explorer
                 </button>
               )}
+              <button
+                type="button"
+                className="context-menu-item"
+                onClick={() => {
+                  const ws = menu.workspace;
+                  setMenu(null);
+                  void onArchiveWorkspace(ws, !ws.archived);
+                }}
+              >
+                {menu.workspace.archived ? "Unarchive Project" : "Archive Project"}
+              </button>
               <div className="context-menu-sep" />
               <button
                 type="button"

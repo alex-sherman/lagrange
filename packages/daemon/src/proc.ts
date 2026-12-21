@@ -3,6 +3,48 @@ import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+let hiddenConsoleActive = false;
+
+/**
+ * When the headless daemon owns a hidden Win32 console, child processes should inherit it
+ * (windowsHide: false) so grandchildren spawned by git/jj/agy also inherit the hidden console
+ * instead of allocating visible conhost.exe windows.
+ */
+export function shouldHideChildWindow(): boolean {
+  return !hiddenConsoleActive;
+}
+
+export function ensureHiddenWindowsConsole(): boolean {
+  if (process.platform !== "win32" || hiddenConsoleActive) {
+    return hiddenConsoleActive;
+  }
+  try {
+    const { dlopen, FFIType } = require("bun:ffi") as typeof import("bun:ffi");
+    const kernel32 = dlopen("kernel32.dll", {
+      GetConsoleWindow: { args: [], returns: FFIType.ptr },
+      AllocConsole: { args: [], returns: FFIType.bool },
+    });
+    const user32 = dlopen("user32.dll", {
+      ShowWindow: { args: [FFIType.ptr, FFIType.i32], returns: FFIType.bool },
+    });
+    try {
+      if (!kernel32.symbols.GetConsoleWindow() && kernel32.symbols.AllocConsole()) {
+        const hwnd = kernel32.symbols.GetConsoleWindow();
+        if (hwnd) {
+          user32.symbols.ShowWindow(hwnd, 0); // SW_HIDE
+          hiddenConsoleActive = true;
+        }
+      }
+    } finally {
+      kernel32.close();
+      user32.close();
+    }
+  } catch {
+    // Best-effort only
+  }
+  return hiddenConsoleActive;
+}
+
 export interface ProcessResult {
   code: number;
   stdout: string;
@@ -30,7 +72,7 @@ export function runProcess(
       cwd: options.cwd,
       env: options.env,
       stdio: [options.stdin !== undefined ? "pipe" : "ignore", "pipe", "pipe"],
-      windowsHide: true,
+      windowsHide: shouldHideChildWindow(),
     });
     const outChunks: Buffer[] = [];
     const errChunks: Buffer[] = [];
@@ -183,7 +225,7 @@ export function cleanAgyConversation(agyPath: string, conversationId: string): v
     const proc = spawn(agyPath, ["conversations", "clean", "--yes", conversationId], {
       cwd: os.homedir(),
       stdio: "ignore",
-      windowsHide: true,
+      windowsHide: shouldHideChildWindow(),
     });
     proc.unref();
   } catch {

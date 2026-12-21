@@ -17,6 +17,7 @@ interface WorkspaceRow {
   id: string;
   name: string;
   path: string;
+  archived: number;
   created_at: number;
   updated_at: number;
 }
@@ -62,6 +63,7 @@ export class Store {
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
         path TEXT NOT NULL UNIQUE,
+        archived INTEGER NOT NULL DEFAULT 0,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
       );
@@ -99,6 +101,17 @@ export class Store {
       CREATE INDEX IF NOT EXISTS idx_events_session_seq ON events(session_id, seq);
     `);
 
+    // Migrate existing databases to add per-workspace columns.
+    const wsCols = new Set(
+      this.db
+        .query<{ name: string }, []>("PRAGMA table_info(workspaces)")
+        .all()
+        .map((c) => c.name),
+    );
+    if (!wsCols.has("archived")) {
+      this.db.run("ALTER TABLE workspaces ADD COLUMN archived INTEGER NOT NULL DEFAULT 0");
+    }
+
     // Migrate existing databases to add per-session columns.
     const cols = new Set(
       this.db
@@ -131,6 +144,7 @@ export class Store {
       id: row.id,
       name: row.name,
       path: row.path,
+      archived: row.archived === 1,
       createdAt: row.created_at,
       updatedAt: row.updated_at,
     };
@@ -219,6 +233,20 @@ export class Store {
       id,
     ]);
     return { ...existing, name: trimmed, updatedAt: now };
+  }
+
+  setWorkspaceArchived(id: string, archived: boolean): Workspace | null {
+    const existing = this.getWorkspace(id);
+    if (!existing) {
+      return null;
+    }
+    const now = Date.now();
+    this.db.run("UPDATE workspaces SET archived = ?, updated_at = ? WHERE id = ?", [
+      archived ? 1 : 0,
+      now,
+      id,
+    ]);
+    return { ...existing, archived, updatedAt: now };
   }
 
   deleteWorkspace(id: string): boolean {

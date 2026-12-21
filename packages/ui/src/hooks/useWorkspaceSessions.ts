@@ -523,6 +523,32 @@ export function useWorkspaceSessions({
     [client],
   );
 
+  const handleArchiveWorkspace = useCallback(
+    async (workspace: Workspace, archived?: boolean) => {
+      if (!client) {
+        return;
+      }
+      const nextArchived = archived ?? !workspace.archived;
+      const updated = await client.setWorkspaceArchived(workspace.id, nextArchived);
+      setWorkspaces((prev) => prev.map((w) => (w.id === updated.id ? updated : w)));
+      if (nextArchived) {
+        if (activeSession?.workspaceId === workspace.id) {
+          const archivedWsIds = new Set(
+            workspaces.filter((w) => w.archived || w.id === workspace.id).map((w) => w.id),
+          );
+          const next =
+            sessions.find((s) => !archivedWsIds.has(s.workspaceId) && !s.archived) ?? null;
+          setActiveSessionId(next?.id ?? null);
+          onResetToChat(false);
+        }
+        if (draftWorkspaceId === workspace.id) {
+          setDraftWorkspaceId(null);
+        }
+      }
+    },
+    [client, activeSession, workspaces, sessions, draftWorkspaceId, onResetToChat],
+  );
+
   const handleDeleteWorkspace = useCallback(
     async (workspace: Workspace) => {
       if (!client) {
@@ -666,6 +692,7 @@ export function useWorkspaceSessions({
     handleUnbindChat,
     handleOpenWorkspaceFolder,
     handleRenameWorkspace,
+    handleArchiveWorkspace,
     handleDeleteWorkspace,
     handleReorderWorkspaces,
     handleOpenImport,

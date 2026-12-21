@@ -11,7 +11,7 @@ import {
   type ToolCallLocation,
 } from "@lagrange/shared";
 import { logLine } from "./logger";
-import { attachLineReader } from "./proc";
+import { attachLineReader, shouldHideChildWindow } from "./proc";
 
 interface JsonRpcRequest {
   jsonrpc: "2.0";
@@ -168,7 +168,7 @@ export class AcpClient implements AcpSessionHandle {
     const proc = spawn(options.agyPath, args, {
       cwd: options.cwd,
       stdio: ["pipe", "pipe", "pipe"],
-      windowsHide: true,
+      windowsHide: shouldHideChildWindow(),
     });
 
     const client = new AcpClient(proc, options.callbacks, options.autoApprove);
@@ -548,7 +548,7 @@ export class AcpClient implements AcpSessionHandle {
         try {
           const killer = spawn("taskkill", ["/PID", String(pid), "/T", "/F"], {
             stdio: "ignore",
-            windowsHide: true,
+            windowsHide: shouldHideChildWindow(),
           });
           killer.on("error", () => {});
           killer.unref();

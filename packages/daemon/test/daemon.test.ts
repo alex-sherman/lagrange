@@ -772,6 +772,36 @@ describe("full-text message search & /config endpoints", () => {
       };
       expect(usageData.groups.length).toBeGreaterThan(0);
       expect(usageData.groups[0]?.buckets.length).toBeGreaterThan(0);
+
+      // Verify POST /workspaces/:id/archive archives and unarchives a project
+      const wsListRes = await fetch(`${base}/workspaces`, { headers });
+      const { workspaces: wsList } = (await wsListRes.json()) as {
+        workspaces: Array<{ id: string; name: string; archived?: boolean }>;
+      };
+      const targetWs = wsList.find((w) => w.name === "SampleProject")!;
+      expect(targetWs.archived).toBe(false);
+
+      const archRes = await fetch(`${base}/workspaces/${targetWs.id}/archive`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ archived: true }),
+      });
+      expect(archRes.status).toBe(200);
+      const { workspace: archivedWs } = (await archRes.json()) as {
+        workspace: { archived?: boolean };
+      };
+      expect(archivedWs.archived).toBe(true);
+
+      const unarchRes = await fetch(`${base}/workspaces/${targetWs.id}/archive`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ archived: false }),
+      });
+      expect(unarchRes.status).toBe(200);
+      const { workspace: restoredWs } = (await unarchRes.json()) as {
+        workspace: { archived?: boolean };
+      };
+      expect(restoredWs.archived).toBe(false);
     } finally {
       srv.stop();
       rmSync(dir, { recursive: true, force: true });
