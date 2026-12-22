@@ -1,5 +1,4 @@
 import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
-import { usePlatform } from "../platform";
 
 const HEIGHT_MSG_TYPE = "lagrange-html-preview-height";
 const MIN_INLINE_HEIGHT = 80;
@@ -52,10 +51,8 @@ export const HtmlPreviewBlock = memo(function HtmlPreviewBlock({
   label = "html-preview",
   fullHeight = false,
 }: HtmlPreviewBlockProps) {
-  const platform = usePlatform();
   const instanceId = useId();
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
-  const [showCode, setShowCode] = useState(false);
   const [height, setHeight] = useState(DEFAULT_INLINE_HEIGHT);
 
   const srcDoc = useMemo(
@@ -64,7 +61,7 @@ export const HtmlPreviewBlock = memo(function HtmlPreviewBlock({
   );
 
   useEffect(() => {
-    if (fullHeight || showCode) {
+    if (fullHeight) {
       return;
     }
     const onMessage = (e: MessageEvent) => {
@@ -88,43 +85,18 @@ export const HtmlPreviewBlock = memo(function HtmlPreviewBlock({
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [fullHeight, showCode, instanceId]);
+  }, [fullHeight, instanceId]);
 
   return (
     <div className={`md-code-block html-preview-block${fullHeight ? " full-height" : ""}`}>
-      <div className="md-code-head">
-        <span>{label}</span>
-        <div style={{ display: "flex", gap: 6 }}>
-          <button
-            type="button"
-            className="icon-btn"
-            onClick={() => setShowCode((v) => !v)}
-          >
-            {showCode ? "Preview" : "Code"}
-          </button>
-          <button
-            type="button"
-            className="icon-btn"
-            onClick={() => void platform.copyText(html)}
-          >
-            Copy
-          </button>
-        </div>
-      </div>
-      {showCode ? (
-        <pre>
-          <code>{html}</code>
-        </pre>
-      ) : (
-        <iframe
-          ref={iframeRef}
-          className="html-preview-frame"
-          title={label}
-          sandbox="allow-scripts"
-          srcDoc={srcDoc}
-          style={fullHeight ? undefined : { height }}
-        />
-      )}
+      <iframe
+        ref={iframeRef}
+        className="html-preview-frame"
+        title={label}
+        sandbox="allow-scripts"
+        srcDoc={srcDoc}
+        style={fullHeight ? undefined : { height }}
+      />
     </div>
   );
 });

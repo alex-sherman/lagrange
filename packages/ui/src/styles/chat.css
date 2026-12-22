@@ -718,11 +718,6 @@
   min-height: 440px;
 }
 
-.html-preview-block.full-height pre {
-  flex: 1;
-  overflow: auto;
-}
-
 /* Model Quota Hover Popover */
 .model-quota-wrap {
   position: relative;

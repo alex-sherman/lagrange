@@ -9,13 +9,6 @@ interface StlViewerProps {
   label?: string;
 }
 
-interface ModelStats {
-  triangles: number;
-  sizeX: number;
-  sizeY: number;
-  sizeZ: number;
-}
-
 function displayLabel(label: string | undefined, src: string): string {
   const raw = (label || src).trim().replace(/^file:\/\//i, "").replace(/\\/g, "/");
   const withoutQuery = raw.split(/[?#]/)[0] ?? raw;
@@ -25,21 +18,9 @@ function displayLabel(label: string | undefined, src: string): string {
 
 export function StlViewer({ src, label }: StlViewerProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
-  const resetViewRef = useRef<(() => void) | null>(null);
-  const materialRef = useRef<THREE.MeshStandardMaterial | null>(null);
-  const renderOnceRef = useRef<(() => void) | null>(null);
 
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [stats, setStats] = useState<ModelStats | null>(null);
-  const [wireframe, setWireframe] = useState(false);
-
-  useEffect(() => {
-    if (materialRef.current) {
-      materialRef.current.wireframe = wireframe;
-      renderOnceRef.current?.();
-    }
-  }, [wireframe]);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -51,7 +32,6 @@ export function StlViewer({ src, label }: StlViewerProps) {
     const abort = new AbortController();
     setLoading(true);
     setErrorMsg(null);
-    setStats(null);
 
     const width = Math.max(host.clientWidth, 320);
     const height = Math.max(host.clientHeight, 260);
@@ -79,14 +59,14 @@ export function StlViewer({ src, label }: StlViewerProps) {
     controls.enableDamping = true;
     controls.dampingFactor = 0.08;
 
-    const hemi = new THREE.HemisphereLight(0xf1f3f5, 0x1b241f, 0.9);
+    const hemi = new THREE.HemisphereLight(0xfaf6f0, 0x2a2724, 0.95);
     scene.add(hemi);
 
-    const keyLight = new THREE.DirectionalLight(0xffffff, 1.15);
+    const keyLight = new THREE.DirectionalLight(0xfff8ee, 1.1);
     keyLight.position.set(1.2, 1.8, 1.4);
     scene.add(keyLight);
 
-    const rimLight = new THREE.DirectionalLight(0x45d483, 0.45);
+    const rimLight = new THREE.DirectionalLight(0xefe6d8, 0.4);
     rimLight.position.set(-1.4, 0.8, -1.2);
     scene.add(rimLight);
 
@@ -112,8 +92,6 @@ export function StlViewer({ src, label }: StlViewerProps) {
         }
       });
     };
-
-    renderOnceRef.current = scheduleRender;
 
     const onControlStart = () => {
       interacting = true;
@@ -158,11 +136,6 @@ export function StlViewer({ src, label }: StlViewerProps) {
         const loader = new STLLoader();
         geometry = loader.parse(buffer);
         geometry.computeVertexNormals();
-        geometry.computeBoundingBox();
-
-        const rawBox = geometry.boundingBox ?? new THREE.Box3();
-        const rawSize = new THREE.Vector3();
-        rawBox.getSize(rawSize);
 
         // Rotate CAD Z-up models onto Three.js Y-up floor, centered on X/Z with bottom at Y=0.
         geometry.rotateX(-Math.PI / 2);
@@ -177,43 +150,29 @@ export function StlViewer({ src, label }: StlViewerProps) {
 
         const radius = Math.max(geometry.boundingSphere?.radius ?? 1, 0.001);
         const gridSize = Math.max(size.x, size.z) * 1.8 || radius * 3;
-        grid = new THREE.GridHelper(gridSize, 16, 0x3f8946, 0x262a2d);
+        grid = new THREE.GridHelper(gridSize, 16, 0x3f4347, 0x26292c);
         scene.add(grid);
 
         material = new THREE.MeshStandardMaterial({
-          color: 0xc2d1c8,
-          roughness: 0.42,
-          metalness: 0.12,
-          wireframe,
+          color: 0xd4d2ce,
+          roughness: 0.68,
+          metalness: 0.04,
         });
-        materialRef.current = material;
 
         const mesh = new THREE.Mesh(geometry, material);
         scene.add(mesh);
 
-        const fitCamera = () => {
-          const targetY = size.y * 0.45;
-          const fovRad = (camera.fov * Math.PI) / 180;
-          const dist = (radius / Math.sin(fovRad / 2)) * 1.25;
-          camera.near = Math.max(dist / 500, 0.01);
-          camera.far = Math.max(dist * 20, 1000);
-          camera.position.set(dist * 0.72, targetY + dist * 0.55, dist * 0.78);
-          controls.target.set(0, targetY, 0);
-          camera.updateProjectionMatrix();
-          controls.update();
-          scheduleRender();
-        };
+        const targetY = size.y * 0.45;
+        const fovRad = (camera.fov * Math.PI) / 180;
+        const dist = (radius / Math.sin(fovRad / 2)) * 1.25;
+        camera.near = Math.max(dist / 500, 0.01);
+        camera.far = Math.max(dist * 20, 1000);
+        camera.position.set(dist * 0.72, targetY + dist * 0.55, dist * 0.78);
+        controls.target.set(0, targetY, 0);
+        camera.updateProjectionMatrix();
+        controls.update();
+        scheduleRender();
 
-        resetViewRef.current = fitCamera;
-        fitCamera();
-
-        const posAttr = geometry.getAttribute("position");
-        setStats({
-          triangles: posAttr ? Math.round(posAttr.count / 3) : 0,
-          sizeX: rawSize.x,
-          sizeY: rawSize.y,
-          sizeZ: rawSize.z,
-        });
         setLoading(false);
       } catch (err) {
         if (!disposed && !abort.signal.aborted) {
@@ -229,9 +188,6 @@ export function StlViewer({ src, label }: StlViewerProps) {
       if (rafId !== null) {
         cancelAnimationFrame(rafId);
       }
-      resetViewRef.current = null;
-      materialRef.current = null;
-      renderOnceRef.current = null;
       resizeObserver.disconnect();
       controls.removeEventListener("start", onControlStart);
       controls.removeEventListener("end", onControlEnd);
@@ -255,35 +211,11 @@ export function StlViewer({ src, label }: StlViewerProps) {
 
   return (
     <div className="stl-viewer">
-      <div className="stl-viewer-head">
-        <span className="stl-viewer-title" title={label || src}>
-          {title}
-        </span>
-        <div className="stl-viewer-meta">
-          {stats && (
-            <span className="stl-viewer-stats">
-              {stats.sizeX.toFixed(1)} × {stats.sizeY.toFixed(1)} × {stats.sizeZ.toFixed(1)} mm ·{" "}
-              {stats.triangles.toLocaleString()} tris
-            </span>
-          )}
-          <button
-            type="button"
-            className={`icon-btn${wireframe ? " active" : ""}`}
-            onClick={() => setWireframe((v) => !v)}
-          >
-            Wireframe
-          </button>
-          <button
-            type="button"
-            className="icon-btn"
-            onClick={() => resetViewRef.current?.()}
-          >
-            Reset
-          </button>
-        </div>
-      </div>
       <div className="stl-viewer-stage">
         <div ref={hostRef} className="stl-viewer-host" />
+        <div className="stl-viewer-label" title={label || src}>
+          {title}
+        </div>
         {loading && <div className="stl-viewer-overlay">Loading 3D model...</div>}
         {errorMsg && <div className="stl-viewer-overlay error">Failed to load STL: {errorMsg}</div>}
       </div>
