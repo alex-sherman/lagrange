@@ -38,7 +38,7 @@ function CommentEditor({
     <div className="diff-comment-editor">
       <textarea
         autoFocus
-        rows={2}
+        rows={1}
         className="diff-comment-input"
         placeholder={placeholder}
         value={value}

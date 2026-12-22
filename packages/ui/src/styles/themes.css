@@ -237,7 +237,8 @@
   font-style: italic;
 }
 
-:root[data-theme^="minimal-"] .composer-inner:focus-within {
+:root[data-theme^="minimal-"] .composer-inner:focus-within,
+:root[data-theme^="minimal-"] .diff-comment-card:focus-within {
   border-color: var(--text-heading);
 }
 
