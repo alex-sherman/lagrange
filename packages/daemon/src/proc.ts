@@ -25,10 +25,16 @@ export function ensureHiddenWindowsConsole(): boolean {
       AllocConsole: { args: [], returns: FFIType.bool },
     });
     const user32 = dlopen("user32.dll", {
+      IsWindowVisible: { args: [FFIType.ptr], returns: FFIType.bool },
       ShowWindow: { args: [FFIType.ptr, FFIType.i32], returns: FFIType.bool },
     });
     try {
-      if (!kernel32.symbols.GetConsoleWindow() && kernel32.symbols.AllocConsole()) {
+      const existing = kernel32.symbols.GetConsoleWindow();
+      if (existing) {
+        if (!user32.symbols.IsWindowVisible(existing)) {
+          hiddenConsoleActive = true;
+        }
+      } else if (kernel32.symbols.AllocConsole()) {
         const hwnd = kernel32.symbols.GetConsoleWindow();
         if (hwnd) {
           user32.symbols.ShowWindow(hwnd, 0); // SW_HIDE
