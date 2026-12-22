@@ -945,6 +945,97 @@ describe("SessionManager auto-compaction", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test("resets context usage to 0 on auto and manual /compact", async () => {
+    const dir = path.join(tmpRoot, `compact-usage-${crypto.randomUUID().slice(0, 8)}`);
+    mkdirSync(dir, { recursive: true });
+    const store = new Store(path.join(dir, "lagrange.sqlite"));
+    const cfg = loadConfig(dir, {
+      mock: true,
+      autoCompact: { enabled: true, tokenThreshold: 160_000, postPushTokenThreshold: 80_000 },
+    });
+
+    let nextUsage = 175_000;
+    let compactStopReason = "end_turn";
+    const turnEnds: Array<{ sessionId: string; stopReason?: string }> = [];
+
+    const manager = new SessionManager(
+      store,
+      cfg,
+      (msg) => {
+        if (msg.type === "session_event" && msg.event.type === "turn_end") {
+          turnEnds.push({ sessionId: msg.event.sessionId, stopReason: msg.event.stopReason });
+        }
+      },
+      undefined,
+      {
+        reapIntervalMs: 0,
+        createHandle: ({ sessionId, callbacks }) => ({
+          acpSessionId: `acp-${sessionId}`,
+          configOptions: [],
+          async prompt(payload) {
+            if (payload.text === "/compact") {
+              callbacks.onUsageUpdate?.({ used: nextUsage + 3_500, size: 1_048_576 });
+              return { stopReason: compactStopReason };
+            }
+            callbacks.onUsageUpdate?.({ used: nextUsage, size: 1_048_576 });
+            callbacks.onEvent({ type: "agent_message_chunk", text: "Done." });
+            return { stopReason: "end_turn" };
+          },
+          async cancel() {},
+          async setConfigOption() {
+            return [];
+          },
+          close() {},
+        }),
+      },
+    );
+
+    const waitUntilIdle = async (sessionId: string, minTurnEnds: number) => {
+      for (let i = 0; i < 60; i++) {
+        const s = manager.getSession(sessionId);
+        if (s?.status === "idle" && turnEnds.length >= minTurnEnds) {
+          return;
+        }
+        await new Promise((r) => setTimeout(r, 10));
+      }
+    };
+
+    try {
+      const ws = store.upsertWorkspace(dir, "compact-usage-ws");
+      const sess = manager.createSession(ws.id, "Compact usage");
+
+      // 1. Auto-compact resets used to 0 (preserving size)
+      nextUsage = 175_000;
+      await manager.sendPrompt(sess.id, { text: "Heavy turn" });
+      await waitUntilIdle(sess.id, 2);
+      expect(turnEnds[turnEnds.length - 1]?.stopReason).toBe("auto_compact");
+      expect(manager.getSession(sess.id)?.contextUsage).toEqual({ used: 0, size: 1_048_576 });
+
+      // 2. Manual /compact resets used to 0
+      nextUsage = 120_000;
+      await manager.sendPrompt(sess.id, { text: "Medium turn" });
+      await waitUntilIdle(sess.id, 3);
+      expect(manager.getSession(sess.id)?.contextUsage).toEqual({ used: 120_000, size: 1_048_576 });
+
+      await manager.sendPrompt(sess.id, { text: "/compact" });
+      await waitUntilIdle(sess.id, 4);
+      expect(manager.getSession(sess.id)?.contextUsage).toEqual({ used: 0, size: 1_048_576 });
+
+      // 3. Cancelled /compact preserves prior usage
+      nextUsage = 110_000;
+      await manager.sendPrompt(sess.id, { text: "Another turn" });
+      await waitUntilIdle(sess.id, 5);
+      compactStopReason = "cancelled";
+      await manager.sendPrompt(sess.id, { text: "/compact" });
+      await waitUntilIdle(sess.id, 6);
+      expect(manager.getSession(sess.id)?.contextUsage).toEqual({ used: 110_000, size: 1_048_576 });
+    } finally {
+      manager.shutdown();
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("deferred daemon restart (POST /daemon/restart)", () => {

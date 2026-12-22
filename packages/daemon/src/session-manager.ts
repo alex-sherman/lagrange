@@ -47,6 +47,7 @@ interface LiveSession {
   spawning: Promise<AcpSessionHandle> | null;
   running: boolean;
   autoCompacting: boolean;
+  compacting: boolean;
   turnRanPush: boolean;
   turnAskedQuestion: boolean;
   queue: PromptPayload[];
@@ -141,6 +142,7 @@ export class SessionManager {
         spawning: null,
         running: false,
         autoCompacting: false,
+        compacting: false,
         turnRanPush: false,
         turnAskedQuestion: false,
         queue: [],
@@ -707,6 +709,9 @@ export class SessionManager {
         this.updateAndBroadcast(sessionId, { configOptions: options });
       },
       onUsageUpdate: (usage) => {
+        if (live.compacting) {
+          return;
+        }
         const current = this.store.getSession(sessionId);
         if (
           current?.contextUsage?.used === usage.used &&
@@ -889,6 +894,8 @@ export class SessionManager {
     live.lastLocalUserText = payload.text.trim();
 
     const existing = this.store.getSession(sessionId);
+    const isCompact = isCompactPrompt(payload.text);
+    live.compacting = isCompact;
     const shouldAutoName = Boolean(
       existing && existing.title === "New session" && payload.text.trim(),
     );
@@ -920,7 +927,12 @@ export class SessionManager {
       }
 
       this.emitEvent(sessionId, { type: "turn_end", stopReason });
+      const clearedUsage =
+        isCompact && stopReason === "end_turn"
+          ? { contextUsage: existing?.contextUsage ? { used: 0, size: existing.contextUsage.size } : null }
+          : {};
       const finished = this.updateAndBroadcast(sessionId, {
+        ...clearedUsage,
         status: "idle",
         unread: true,
         touchUpdatedAt: true,
@@ -942,6 +954,7 @@ export class SessionManager {
       this.emitEvent(sessionId, { type: "turn_end", stopReason: "error" });
       this.updateAndBroadcast(sessionId, { status: "error" });
     } finally {
+      live.compacting = false;
       live.lastLocalTurnAt = Date.now();
       this.touchLive(live);
       const latest = this.store.getSession(sessionId);
@@ -1007,6 +1020,7 @@ export class SessionManager {
     }
     live.running = true;
     live.autoCompacting = true;
+    live.compacting = true;
     this.updateAndBroadcast(sessionId, { status: "running" });
     logLine(
       "INFO",
@@ -1019,7 +1033,12 @@ export class SessionManager {
       if (stopReason === "end_turn") {
         this.emitEvent(sessionId, { type: "turn_end", stopReason: "auto_compact" });
       }
-      this.updateAndBroadcast(sessionId, { status: "idle" });
+      const current = this.store.getSession(sessionId);
+      const clearedUsage =
+        stopReason === "end_turn"
+          ? { contextUsage: current?.contextUsage ? { used: 0, size: current.contextUsage.size } : null }
+          : {};
+      this.updateAndBroadcast(sessionId, { ...clearedUsage, status: "idle" });
     } catch (err) {
       logLine(
         "WARN",
@@ -1028,6 +1047,7 @@ export class SessionManager {
       this.updateAndBroadcast(sessionId, { status: "idle" });
     } finally {
       live.autoCompacting = false;
+      live.compacting = false;
       live.lastLocalTurnAt = Date.now();
       this.touchLive(live);
       const latest = this.store.getSession(sessionId);
