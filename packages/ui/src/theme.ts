@@ -30,6 +30,8 @@ export interface MinimalFontOption {
   description: string;
 }
 
+export const DEFAULT_ACCENT_COLOR = "#34d399";
+
 export const MINIMAL_FONT_OPTIONS: readonly MinimalFontOption[] = [
   {
     id: "literata",
@@ -77,7 +79,7 @@ export const THEME_OPTIONS: readonly ThemeOption[] = [
   {
     id: "default",
     label: "Lagrange (Default)",
-    description: "Dark charcoal with forest & neon green accents",
+    description: "Warm dark charcoal with configurable highlight color",
   },
   {
     id: "minimal-dark",
@@ -102,6 +104,7 @@ export const THEME_OPTIONS: readonly ThemeOption[] = [
 ];
 
 const THEME_STORAGE_KEY = "lagrange:theme";
+const ACCENT_STORAGE_KEY = "lagrange:accent";
 const FONT_STORAGE_KEY = "lagrange:minimalFont";
 const FONT_SIZE_DELTA_KEY = "lagrange:fontSizeDelta";
 const SIDEBAR_FONT_SIZE_DELTA_KEY = "lagrange:sidebarFontSizeDelta";
@@ -126,6 +129,10 @@ export function isThemeId(value: string | null): value is ThemeId {
   );
 }
 
+export function isHexColor(value: string | null): value is string {
+  return typeof value === "string" && /^#[0-9a-fA-F]{6}$/.test(value);
+}
+
 export function isMinimalFontId(value: string | null): value is MinimalFontId {
   return MINIMAL_FONT_OPTIONS.some((opt) => opt.id === value);
 }
@@ -133,6 +140,21 @@ export function isMinimalFontId(value: string | null): value is MinimalFontId {
 export function getStoredTheme(): ThemeId {
   const raw = readStorage(localStorage, THEME_STORAGE_KEY);
   return isThemeId(raw) ? raw : "default";
+}
+
+export function getStoredAccent(): string {
+  const raw = readStorage(localStorage, ACCENT_STORAGE_KEY);
+  return isHexColor(raw) ? raw.toLowerCase() : DEFAULT_ACCENT_COLOR;
+}
+
+export function applyAccent(hex: string): void {
+  const root = document.documentElement;
+  const normalized = isHexColor(hex) ? hex.toLowerCase() : DEFAULT_ACCENT_COLOR;
+  if (normalized === DEFAULT_ACCENT_COLOR) {
+    root.style.removeProperty("--accent");
+  } else {
+    root.style.setProperty("--accent", normalized);
+  }
 }
 
 export function getStoredMinimalFont(): MinimalFontId {
@@ -199,6 +221,8 @@ export function useTheme(): {
   resolvedTheme: ResolvedTheme;
   setTheme: (next: ThemeId) => void;
   cycleTheme: () => void;
+  accent: string;
+  setAccent: (next: string) => void;
   minimalFont: MinimalFontId;
   setMinimalFont: (next: MinimalFontId) => void;
   cycleMinimalFont: () => void;
@@ -213,6 +237,7 @@ export function useTheme(): {
   const [resolvedTheme, setResolvedTheme] = useState<ResolvedTheme>(() =>
     resolveTheme(getStoredTheme()),
   );
+  const [accent, setAccentState] = useState<string>(getStoredAccent);
   const [minimalFont, setMinimalFontState] = useState<MinimalFontId>(getStoredMinimalFont);
   const [fontSizeDelta, setFontSizeDeltaState] = useState<number>(() =>
     getStoredFontSizeDelta(FONT_SIZE_DELTA_KEY),
@@ -233,6 +258,10 @@ export function useTheme(): {
     mql.addEventListener("change", onChange);
     return () => mql.removeEventListener("change", onChange);
   }, [theme]);
+
+  useEffect(() => {
+    applyAccent(accent);
+  }, [accent]);
 
   useEffect(() => {
     applyMinimalFont(minimalFont);
@@ -258,6 +287,12 @@ export function useTheme(): {
       writeStorage(localStorage, THEME_STORAGE_KEY, next);
       return next;
     });
+  }, []);
+
+  const setAccent = useCallback((next: string) => {
+    const normalized = isHexColor(next) ? next.toLowerCase() : DEFAULT_ACCENT_COLOR;
+    writeStorage(localStorage, ACCENT_STORAGE_KEY, normalized);
+    setAccentState(normalized);
   }, []);
 
   const setMinimalFont = useCallback((next: MinimalFontId) => {
@@ -307,6 +342,8 @@ export function useTheme(): {
     resolvedTheme,
     setTheme,
     cycleTheme,
+    accent,
+    setAccent,
     minimalFont,
     setMinimalFont,
     cycleMinimalFont,

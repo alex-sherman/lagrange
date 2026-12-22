@@ -3,7 +3,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync } from "node:f
 import os from "node:os";
 import path from "node:path";
 import { DAEMON_RESTART_EXIT_CODE, toLoopbackHost, type DaemonInfo } from "@lagrange/shared";
-import { app, BrowserWindow, clipboard, dialog, ipcMain, shell } from "electron";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, shell } from "electron";
 
 function getDataDir(): string {
   return process.env.LAGRANGE_DATA_DIR || path.join(os.homedir(), ".lagrange");
@@ -219,19 +219,18 @@ async function createWindow() {
     });
   }
 
-  // Prevent Chromium Ctrl+R reload from intercepting Review view's refresh hotkey,
-  // and bind Ctrl+Shift+R to hard-reload the renderer UI without restarting the daemon.
+  // Bind Ctrl+Shift+R to hard-reload the renderer UI without restarting the daemon,
+  // leaving Ctrl+R free for the renderer's Rename Conversation shortcut.
   mainWindow.webContents.on("before-input-event", (event, input) => {
     if (
       input.type === "keyDown" &&
       (input.control || input.meta) &&
       !input.alt &&
+      input.shift &&
       input.key.toLowerCase() === "r"
     ) {
       event.preventDefault();
-      if (input.shift) {
-        mainWindow?.webContents.reloadIgnoringCache();
-      }
+      mainWindow?.webContents.reloadIgnoringCache();
     }
   });
 
@@ -420,6 +419,26 @@ if (process.platform === "win32") {
 }
 
 app.whenReady().then(() => {
+  // Strip default Reload / Force Reload menu accelerators so Ctrl+R reaches the renderer.
+  Menu.setApplicationMenu(
+    Menu.buildFromTemplate([
+      ...(process.platform === "darwin" ? [{ role: "appMenu" as const }] : []),
+      { role: "editMenu" },
+      {
+        label: "View",
+        submenu: [
+          { role: "toggleDevTools" },
+          { type: "separator" },
+          { role: "resetZoom" },
+          { role: "zoomIn" },
+          { role: "zoomOut" },
+          { type: "separator" },
+          { role: "togglefullscreen" },
+        ],
+      },
+      { role: "windowMenu" },
+    ]),
+  );
   void createWindow();
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) void createWindow();

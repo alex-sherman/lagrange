@@ -20,6 +20,8 @@ interface SidebarProps {
   onNewSession: (workspaceId: string) => void;
   onReorderWorkspaces: (orderedIds: string[]) => void;
   onRenameSession: (session: SessionSummary, title: string) => Promise<void>;
+  renameRequest?: { sessionId: string; seq: number } | null;
+  onConsumeRenameRequest?: () => void;
   onArchiveSession: (session: SessionSummary) => Promise<void>;
   onOpenSessionFolder: (session: SessionSummary, workspace: Workspace) => void;
   onDeleteSession: (session: SessionSummary) => Promise<void>;
@@ -59,6 +61,8 @@ export const Sidebar = memo(function Sidebar({
   onNewSession,
   onReorderWorkspaces,
   onRenameSession,
+  renameRequest,
+  onConsumeRenameRequest,
   onArchiveSession,
   onOpenSessionFolder,
   onDeleteSession,
@@ -103,7 +107,22 @@ export const Sidebar = memo(function Sidebar({
   }, [menu, closeMenu]);
 
   useEffect(() => {
+    if (!renameRequest) {
+      return;
+    }
+    const target = sessions.find((s) => s.id === renameRequest.sessionId && !s.archived);
+    onConsumeRenameRequest?.();
+    if (!target) {
+      return;
+    }
+    setMenu(null);
+    setRenameText(target.title);
+    setRenamingId(target.id);
+  }, [renameRequest, sessions, onConsumeRenameRequest]);
+
+  useEffect(() => {
     if (renamingId) {
+      renameInputRef.current?.scrollIntoView({ block: "nearest" });
       renameInputRef.current?.focus();
       renameInputRef.current?.select();
     }
@@ -394,7 +413,8 @@ export const Sidebar = memo(function Sidebar({
                   setRenamingId(target.id);
                 }}
               >
-                Rename
+                <span>Rename</span>
+                {menu.session.id === activeSessionId && <span className="kbd">Ctrl+R</span>}
               </button>
               <button
                 type="button"
@@ -405,7 +425,8 @@ export const Sidebar = memo(function Sidebar({
                   void onArchiveSession(target);
                 }}
               >
-                {menu.session.archived ? "Unarchive" : "Archive"}
+                <span>{menu.session.archived ? "Unarchive" : "Archive"}</span>
+                {menu.session.id === activeSessionId && <span className="kbd">Ctrl+Alt+A</span>}
               </button>
               <button
                 type="button"

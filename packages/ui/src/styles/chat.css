@@ -56,11 +56,12 @@
   align-self: flex-end;
   max-width: 78%;
   width: fit-content;
-  background: var(--user-msg-bg);
+  background: var(--bg-card-surface);
   border: 1px solid var(--user-msg-border);
   border-radius: 12px;
   padding: 10px 14px;
   color: var(--text-heading);
+  box-shadow: var(--specular-top);
 }
 
 .msg-card.error {
@@ -129,7 +130,6 @@
 
 .tool-activity-dot.running {
   background: var(--green-neon);
-  box-shadow: 0 0 6px rgba(12, 206, 97, 0.7);
 }
 
 .tool-activity-dot.completed {
@@ -197,6 +197,7 @@
 .tool-activity-count {
   flex-shrink: 0;
   font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
   padding: 0 5px;
   border-radius: 999px;
   background: var(--surface-subtle);
@@ -212,13 +213,14 @@
 }
 
 .question-card {
-  background: var(--bg-card);
-  border: 1px solid var(--green-border);
-  border-radius: 10px;
-  padding: 12px 14px;
+  background: var(--bg-card-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  padding: 14px 16px;
   display: flex;
   flex-direction: column;
   gap: 12px;
+  box-shadow: var(--specular-top), var(--shadow-card);
 }
 
 .question-block {
@@ -244,6 +246,7 @@
 .question-page-count {
   font-family: var(--font-mono);
   font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
   color: var(--text-muted);
   min-width: 34px;
   text-align: center;
@@ -275,11 +278,12 @@
   width: 100%;
   padding: 8px 10px;
   border-radius: 8px;
-  background: var(--bg-canvas);
-  border: 1px solid var(--border-strong);
+  background: transparent;
+  border: 1px solid var(--border-hairline);
   color: var(--text-body);
   font-size: 14px;
   line-height: 1.4;
+  transition: background 80ms ease-out, border-color 80ms ease-out, color 80ms ease-out;
 }
 
 .question-option:hover:not(:disabled) {
@@ -433,7 +437,7 @@
   max-width: 100%;
   background: var(--bg-code);
   border: 1px solid var(--border-hairline);
-  border-radius: 8px;
+  border-radius: 10px;
   margin: 8px 0;
   overflow: hidden;
 }
@@ -478,14 +482,16 @@
 .composer-inner {
   max-width: 980px;
   margin: 0 auto;
-  background: var(--bg-card);
+  background: var(--bg-card-surface);
   border: 1px solid var(--border-strong);
   border-left: var(--composer-accent);
-  border-radius: 12px;
-  padding: 8px 12px;
+  border-radius: 14px;
+  padding: 10px 14px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
+  box-shadow: var(--specular-top), var(--shadow-card);
+  transition: border-color 80ms ease-out;
 }
 
 .composer-inner:focus-within {
@@ -585,7 +591,7 @@
 .config-trigger {
   background: transparent;
   border: 1px solid transparent;
-  border-radius: 7px;
+  border-radius: 8px;
   padding: 4px 8px;
   font-size: 12.5px;
   color: var(--text-muted);
@@ -593,9 +599,9 @@
   align-items: center;
   gap: 6px;
   transition:
-    background 0.12s,
-    color 0.12s,
-    border-color 0.12s;
+    background 80ms ease-out,
+    color 80ms ease-out,
+    border-color 80ms ease-out;
 }
 
 .config-trigger:hover,
@@ -610,7 +616,7 @@
   bottom: calc(100% + 6px);
   left: 0;
   min-width: 200px;
-  box-shadow: var(--shadow-popover);
+  box-shadow: var(--specular-top), var(--shadow-popover);
   z-index: 40;
 }
 
@@ -742,11 +748,11 @@
   left: 0;
   z-index: 40;
   min-width: 196px;
-  padding: 10px 12px;
-  border-radius: 8px;
-  background: var(--bg-card);
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--bg-card-surface);
   border: 1px solid var(--border-strong);
-  box-shadow: var(--shadow-popover);
+  box-shadow: var(--specular-top), var(--shadow-popover);
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -795,6 +801,7 @@
 .model-quota-pct {
   width: 34px;
   text-align: right;
+  font-variant-numeric: tabular-nums;
   color: var(--text-heading);
   flex-shrink: 0;
 }
@@ -802,6 +809,7 @@
 .model-quota-reset {
   width: 48px;
   text-align: right;
+  font-variant-numeric: tabular-nums;
   color: var(--text-muted);
   flex-shrink: 0;
 }

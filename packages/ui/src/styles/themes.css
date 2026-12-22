@@ -5,6 +5,9 @@
    ========================================================================== */
 
 :root[data-theme^="minimal-"] {
+  --bg-card-surface: var(--bg-card);
+  --specular-top: none;
+  --shadow-card: none;
   --font-sans: "Bookerly", "Literata", "Charter", "Iowan Old Style", "Sitka Text", Georgia, serif;
   --font-mono: "IBM Plex Mono", "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
   --font-size-base: 16px;
@@ -219,7 +222,7 @@
   line-height: 1.66;
 }
 
-:root[data-theme^="minimal-"] .md-body p {
+:root[data-theme^="minimal-"] .md-body p:not(:last-child) {
   margin: 0 0 10px;
 }
 

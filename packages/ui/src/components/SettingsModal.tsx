@@ -10,10 +10,12 @@ import {
 import type { LagrangeClient } from "../api";
 import { usePlatform } from "../platform";
 import {
+  DEFAULT_ACCENT_COLOR,
   FONT_SIZE_DELTA_MAX,
   FONT_SIZE_DELTA_MIN,
   MINIMAL_FONT_OPTIONS,
   THEME_OPTIONS,
+  isHexColor,
   type MinimalFontId,
   type ThemeId,
 } from "../theme";
@@ -23,6 +25,8 @@ interface SettingsModalProps {
   activeWorkspaceId?: string | null;
   theme: ThemeId;
   onChangeTheme: (theme: ThemeId) => void;
+  accent: string;
+  onChangeAccent: (accent: string) => void;
   minimalFont: MinimalFontId;
   onChangeMinimalFont: (font: MinimalFontId) => void;
   fontSizeDelta: number;
@@ -164,6 +168,8 @@ export function SettingsModal({
   activeWorkspaceId = null,
   theme,
   onChangeTheme,
+  accent,
+  onChangeAccent,
   minimalFont,
   onChangeMinimalFont,
   fontSizeDelta,
@@ -182,7 +188,12 @@ export function SettingsModal({
   const [error, setError] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [showSecrets, setShowSecrets] = useState(false);
+  const [accentDraft, setAccentDraft] = useState(accent);
   const [projectData, setProjectData] = useState<ProjectsSettingsResponse | null>(null);
+
+  useEffect(() => {
+    setAccentDraft(accent);
+  }, [accent]);
   const [selectedProjectId, setSelectedProjectId] = useState<string>(
     activeWorkspaceId ?? "__global__",
   );
@@ -375,7 +386,43 @@ export function SettingsModal({
                 </span>
               </label>
 
-              {theme !== "default" && (
+              {theme === "default" ? (
+                <div className="settings-field">
+                  <span className="settings-label">Highlight Color</span>
+                  <div className="accent-picker-row">
+                    <input
+                      type="color"
+                      className="accent-color-input"
+                      aria-label="Highlight Color"
+                      value={accent}
+                      onChange={(e) => onChangeAccent(e.target.value)}
+                    />
+                    <input
+                      type="text"
+                      className="settings-input accent-hex-input"
+                      value={accentDraft}
+                      spellCheck={false}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        setAccentDraft(raw);
+                        if (isHexColor(raw.trim())) {
+                          onChangeAccent(raw.trim());
+                        }
+                      }}
+                      onBlur={() => setAccentDraft(accent)}
+                    />
+                    {accent !== DEFAULT_ACCENT_COLOR && (
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        onClick={() => onChangeAccent(DEFAULT_ACCENT_COLOR)}
+                      >
+                        Reset
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ) : (
                 <label className="settings-field">
                   <span className="settings-label">Minimal Font</span>
                   <select

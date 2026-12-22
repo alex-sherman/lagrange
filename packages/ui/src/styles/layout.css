@@ -53,7 +53,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  transition: background 0.1s;
+  transition: background 80ms ease-out;
 }
 
 .win-btn svg {
@@ -110,9 +110,10 @@
 
 .workspace-card {
   flex-shrink: 0;
-  background: var(--bg-card);
+  background: var(--bg-card-surface);
   border: 1px solid var(--border-hairline);
-  border-radius: 12px;
+  border-radius: 14px;
+  box-shadow: var(--specular-top), var(--shadow-card);
   overflow: hidden;
 }
 
@@ -129,12 +130,11 @@
 }
 
 .workspace-card-head {
-  padding: 6px 10px;
+  padding: 8px 12px 6px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  border-bottom: 1px solid var(--border-hairline);
 }
 
 .workspace-head-actions {
@@ -192,9 +192,10 @@
   background: transparent;
   border: 1px solid transparent;
   color: var(--text-muted);
-  border-radius: 6px;
-  padding: 2px 6px;
+  border-radius: 8px;
+  padding: 3px 7px;
   font-size: 12px;
+  transition: background 80ms ease-out, color 80ms ease-out, border-color 80ms ease-out;
 }
 
 .icon-btn:hover {
@@ -206,8 +207,8 @@
 .session-list {
   display: flex;
   flex-direction: column;
-  padding: 3px;
-  gap: 1px;
+  padding: 0 6px 6px;
+  gap: 2px;
 }
 
 .session-item {
@@ -215,12 +216,13 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 4px 8px;
+  padding: 6px 8px;
   border-radius: 8px;
   background: transparent;
   border: 1px solid transparent;
   text-align: left;
   width: 100%;
+  transition: background 80ms ease-out, border-color 80ms ease-out, color 80ms ease-out;
 }
 
 .session-item:hover {
@@ -312,7 +314,7 @@
 
 .context-menu,
 .config-menu {
-  background: var(--bg-card);
+  background: var(--bg-card-surface);
   border: 1px solid var(--border-strong);
   border-top: var(--menu-top-accent);
   border-radius: 10px;
@@ -326,7 +328,7 @@
   position: fixed;
   z-index: 120;
   min-width: 184px;
-  box-shadow: var(--shadow-popover);
+  box-shadow: var(--specular-top), var(--shadow-popover);
 }
 
 .context-menu-item,
@@ -334,11 +336,12 @@
   width: 100%;
   background: transparent;
   border: 1px solid transparent;
-  border-radius: 7px;
+  border-radius: 8px;
   color: var(--text-body);
   text-align: left;
   display: flex;
   align-items: center;
+  transition: background 80ms ease-out, color 80ms ease-out, border-color 80ms ease-out;
 }
 
 .context-menu-item {
@@ -418,7 +421,6 @@
 .status-dot.needs_approval {
   background: var(--warn);
   opacity: 1;
-  box-shadow: 0 0 8px var(--warn);
 }
 
 .status-dot.error {
@@ -468,6 +470,8 @@
   padding: 7px 14px;
   font-weight: 600;
   font-size: 13px;
+  box-shadow: var(--specular-top);
+  transition: background 80ms ease-out, border-color 80ms ease-out;
 }
 
 .primary-btn:hover {
@@ -513,12 +517,13 @@
   height: 30px;
   padding: 0 11px;
   border: 1px solid var(--border-hairline);
-  border-radius: 7px;
+  border-radius: 8px;
   background: var(--topbar-toggle-bg);
   color: var(--topbar-toggle-fg);
   font-size: 12px;
   font-weight: 600;
   -webkit-app-region: no-drag;
+  transition: background 80ms ease-out, border-color 80ms ease-out, color 80ms ease-out;
 }
 
 .topbar-diff-toggle.active {

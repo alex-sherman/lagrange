@@ -43,6 +43,8 @@ function AppInner({ platform }: AppProps) {
     theme,
     setTheme,
     cycleTheme,
+    accent,
+    setAccent,
     minimalFont,
     setMinimalFont,
     cycleMinimalFont,
@@ -64,6 +66,11 @@ function AppInner({ platform }: AppProps) {
   );
   const [reviewMounted, setReviewMounted] = useState(mainMode === "review");
   const [modalMode, setModalMode] = useState<ModalMode>(null);
+  const [renameRequest, setRenameRequest] = useState<{ sessionId: string; seq: number } | null>(
+    null,
+  );
+  const renameRequestRef = useRef(renameRequest);
+  renameRequestRef.current = renameRequest;
 
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -223,7 +230,7 @@ function AppInner({ platform }: AppProps) {
 
   // Focus the chat composer whenever returning to chat mode on desktop or tablet
   useEffect(() => {
-    if (shouldAutoFocusComposer && mainMode === "chat" && !modalMode) {
+    if (shouldAutoFocusComposer && mainMode === "chat" && !modalMode && !renameRequestRef.current) {
       composerRef.current?.focus();
     }
   }, [shouldAutoFocusComposer, mainMode, ws.activeSessionId, modalMode]);
@@ -245,6 +252,19 @@ function AppInner({ platform }: AppProps) {
       setMainMode("review");
     }
   }, [mainMode, runWithComposerFocus]);
+
+  const handleStartRenameActive = useCallback(() => {
+    if (!ws.activeSession || ws.activeSession.archived) {
+      return;
+    }
+    setSidebarOpen(true);
+    const sessionId = ws.activeSession.id;
+    setRenameRequest((prev) => ({ sessionId, seq: (prev?.seq ?? 0) + 1 }));
+  }, [ws.activeSession]);
+
+  const clearRenameRequest = useCallback(() => {
+    setRenameRequest(null);
+  }, []);
 
   const commands = useAppShortcuts({
     modalMode,
@@ -280,6 +300,7 @@ function AppInner({ platform }: AppProps) {
       () => focusComposer(() => setMainMode("chat")),
       [focusComposer],
     ),
+    onRenameActive: handleStartRenameActive,
     onToggleArchiveActive: useCallback(
       () => void ws.handleToggleArchiveActive(),
       [ws.handleToggleArchiveActive],
@@ -427,6 +448,8 @@ function AppInner({ platform }: AppProps) {
       onNewSession={handleSidebarNewSession}
       onReorderWorkspaces={handleSidebarReorderWorkspaces}
       onRenameSession={ws.handleRenameSession}
+      renameRequest={renameRequest}
+      onConsumeRenameRequest={clearRenameRequest}
       onArchiveSession={ws.handleArchiveSession}
       onOpenSessionFolder={ws.handleOpenSessionFolder}
       onDeleteSession={ws.handleDeleteSession}
@@ -618,6 +641,8 @@ function AppInner({ platform }: AppProps) {
           activeWorkspaceId={ws.activeWorkspace?.id ?? null}
           theme={theme}
           onChangeTheme={setTheme}
+          accent={accent}
+          onChangeAccent={setAccent}
           minimalFont={minimalFont}
           onChangeMinimalFont={setMinimalFont}
           fontSizeDelta={fontSizeDelta}

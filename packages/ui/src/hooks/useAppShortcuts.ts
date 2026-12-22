@@ -34,6 +34,7 @@ interface UseAppShortcutsOptions {
   onEditConnection: () => void;
   onRestartDaemon?: () => void;
   onFocusComposer: () => void;
+  onRenameActive: () => void;
   onToggleArchiveActive: () => void;
   onCancelActiveSession: () => void;
   onSetTheme: (theme: ThemeId) => void;
@@ -66,6 +67,7 @@ export function useAppShortcuts({
   onEditConnection,
   onRestartDaemon,
   onFocusComposer,
+  onRenameActive,
   onToggleArchiveActive,
   onCancelActiveSession,
   onSetTheme,
@@ -199,6 +201,20 @@ export function useAppShortcuts({
         run: onFocusComposer,
       },
       {
+        id: "reload-ui",
+        label: "Reload UI",
+        shortcut: "Ctrl+Shift+R",
+        hotkey: { key: "r", shift: true },
+        run: () => window.location.reload(),
+      },
+      {
+        id: "rename-session",
+        label: "Rename Active Conversation",
+        shortcut: "Ctrl+R",
+        hotkey: { key: "r" },
+        run: onRenameActive,
+      },
+      {
         id: "archive-session",
         label: activeSessionArchived
           ? "Unarchive Active Conversation"
@@ -286,6 +302,7 @@ export function useAppShortcuts({
     onEditConnection,
     onRestartDaemon,
     onFocusComposer,
+    onRenameActive,
     onToggleArchiveActive,
     onCancelActiveSession,
     onSetTheme,
