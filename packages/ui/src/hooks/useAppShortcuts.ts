@@ -19,6 +19,8 @@ interface UseAppShortcutsOptions {
   setModalMode: Dispatch<SetStateAction<ModalMode>>;
   activeSessionId: string | null;
   activeSessionArchived: boolean;
+  activeSessionResolved: boolean;
+  sidebarMode: "projects" | "inbox";
   artifactsOpen: boolean;
   isMobile: boolean;
   isCompact: boolean;
@@ -30,12 +32,14 @@ interface UseAppShortcutsOptions {
   onOpenArtifacts: () => void;
   onCloseArtifacts: () => void;
   onToggleSidebar: () => void;
+  onToggleSidebarMode: () => void;
   onCloseSidebar: () => void;
   onEditConnection: () => void;
   onRestartDaemon?: () => void;
   onFocusComposer: () => void;
   onRenameActive: () => void;
   onToggleArchiveActive: () => void;
+  onToggleResolveActive: () => void;
   onCancelActiveSession: () => void;
   onSetTheme: (theme: ThemeId) => void;
   onCycleTheme: () => void;
@@ -52,6 +56,8 @@ export function useAppShortcuts({
   setModalMode,
   activeSessionId,
   activeSessionArchived,
+  activeSessionResolved,
+  sidebarMode,
   artifactsOpen,
   isMobile,
   isCompact,
@@ -63,12 +69,14 @@ export function useAppShortcuts({
   onOpenArtifacts,
   onCloseArtifacts,
   onToggleSidebar,
+  onToggleSidebarMode,
   onCloseSidebar,
   onEditConnection,
   onRestartDaemon,
   onFocusComposer,
   onRenameActive,
   onToggleArchiveActive,
+  onToggleResolveActive,
   onCancelActiveSession,
   onSetTheme,
   onCycleTheme,
@@ -143,6 +151,14 @@ export function useAppShortcuts({
         shortcut: "Ctrl+B",
         hotkey: { key: "b" },
         run: onToggleSidebar,
+      },
+      {
+        id: "toggle-sidebar-mode",
+        label:
+          sidebarMode === "inbox"
+            ? "Sidebar: Switch to Projects View"
+            : "Sidebar: Switch to Inbox Mode",
+        run: onToggleSidebarMode,
       },
       {
         id: "new-session",
@@ -222,6 +238,15 @@ export function useAppShortcuts({
         shortcut: "Ctrl+Alt+A",
         hotkey: { key: "a", alt: true },
         run: onToggleArchiveActive,
+      },
+      {
+        id: "resolve-session",
+        label: activeSessionResolved
+          ? "Unresolve Active Conversation"
+          : "Resolve Active Conversation",
+        shortcut: "Ctrl+Alt+R",
+        hotkey: { key: "r", alt: true },
+        run: onToggleResolveActive,
       },
       {
         id: "cancel-turn",

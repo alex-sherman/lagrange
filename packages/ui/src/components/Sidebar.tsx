@@ -9,7 +9,10 @@ import { useClickOutside } from "../utils";
 import { isSessionInWorktree, SessionRow, type SessionRowMeta } from "./SessionRow";
 import { VcsIndicators } from "./VcsIndicators";
 
+export type SidebarMode = "projects" | "inbox";
+
 interface SidebarProps {
+  sidebarMode: SidebarMode;
   workspaces: Workspace[];
   vcsStatusByWs?: Record<string, WorkspaceVcsStatus>;
   sessionMeta?: SessionRowMeta;
@@ -19,6 +22,9 @@ interface SidebarProps {
   onSelectSession: (session: SessionSummary) => void;
   onNewSession: (workspaceId: string) => void;
   onReorderWorkspaces: (orderedIds: string[]) => void;
+  onTogglePinSession: (session: SessionSummary) => Promise<void>;
+  onReorderPinnedSessions: (orderedIds: string[]) => void;
+  onToggleResolveSession: (session: SessionSummary) => Promise<void>;
   onRenameSession: (session: SessionSummary, title: string) => Promise<void>;
   renameRequest?: { sessionId: string; seq: number } | null;
   onConsumeRenameRequest?: () => void;
@@ -51,6 +57,7 @@ type ContextMenuState =
     };
 
 export const Sidebar = memo(function Sidebar({
+  sidebarMode,
   workspaces,
   vcsStatusByWs = {},
   sessionMeta,
@@ -60,6 +67,9 @@ export const Sidebar = memo(function Sidebar({
   onSelectSession,
   onNewSession,
   onReorderWorkspaces,
+  onTogglePinSession,
+  onReorderPinnedSessions,
+  onToggleResolveSession,
   onRenameSession,
   renameRequest,
   onConsumeRenameRequest,
@@ -76,6 +86,9 @@ export const Sidebar = memo(function Sidebar({
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [dragOverId, setDragOverId] = useState<string | null>(null);
   const [dropAfter, setDropAfter] = useState(false);
+  const [draggingPinnedId, setDraggingPinnedId] = useState<string | null>(null);
+  const [dragOverPinnedId, setDragOverPinnedId] = useState<string | null>(null);
+  const [pinnedDropAfter, setPinnedDropAfter] = useState(false);
   const [showArchivedProjects, setShowArchivedProjects] = useState(false);
   const [menu, setMenu] = useState<ContextMenuState | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -151,6 +164,11 @@ export const Sidebar = memo(function Sidebar({
     }
   };
 
+  const workspaceById = useMemo(
+    () => new Map(workspaces.map((ws) => [ws.id, ws])),
+    [workspaces],
+  );
+
   const sessionsByWs = useMemo(() => {
     const map = new Map<string, SessionSummary[]>();
     for (const s of sessions) {
@@ -164,6 +182,43 @@ export const Sidebar = memo(function Sidebar({
     }
     return map;
   }, [sessions]);
+
+  const inboxGroups = useMemo(() => {
+    const pinned: SessionSummary[] = [];
+    const unread: SessionSummary[] = [];
+    const active: SessionSummary[] = [];
+    const resolved: SessionSummary[] = [];
+
+    for (const s of sessions) {
+      if (s.archived) {
+        continue;
+      }
+      const ws = workspaceById.get(s.workspaceId);
+      if (ws?.archived) {
+        continue;
+      }
+      if (s.pinned) {
+        pinned.push(s);
+      } else if (s.unread || s.status === "needs_approval") {
+        unread.push(s);
+      } else if (s.resolved) {
+        resolved.push(s);
+      } else {
+        active.push(s);
+      }
+    }
+
+    pinned.sort(
+      (a, b) =>
+        (a.pinnedOrder ?? Number.MAX_SAFE_INTEGER) - (b.pinnedOrder ?? Number.MAX_SAFE_INTEGER) ||
+        a.createdAt - b.createdAt,
+    );
+    unread.sort((a, b) => a.updatedAt - b.updatedAt);
+    active.sort((a, b) => b.updatedAt - a.updatedAt);
+    resolved.sort((a, b) => b.updatedAt - a.updatedAt);
+
+    return { pinned, unread, active, resolved };
+  }, [sessions, workspaceById]);
 
   const visibleWorkspaces = workspaces.filter(
     (ws) => !ws.archived && (sessionsByWs.has(ws.id) || ws.id === activeWorkspaceId),
@@ -183,13 +238,34 @@ export const Sidebar = memo(function Sidebar({
     onReorderWorkspaces(ids);
   };
 
+  const commitPinnedDrop = (targetId: string, after: boolean) => {
+    if (!draggingPinnedId || draggingPinnedId === targetId) {
+      return;
+    }
+    const ids = inboxGroups.pinned.map((s) => s.id);
+    const fromIdx = ids.indexOf(draggingPinnedId);
+    if (fromIdx === -1) {
+      return;
+    }
+    ids.splice(fromIdx, 1);
+    let toIdx = ids.indexOf(targetId);
+    if (toIdx === -1) {
+      return;
+    }
+    if (after) {
+      toIdx += 1;
+    }
+    ids.splice(toIdx, 0, draggingPinnedId);
+    onReorderPinnedSessions(ids);
+  };
+
   const openSessionMenu = (e: React.MouseEvent, session: SessionSummary, workspace: Workspace) => {
     e.preventDefault();
     e.stopPropagation();
     const sessionBindings = sessionMeta?.chatBindingsBySession?.[session.id] ?? [];
     const platformCount = new Set(sessionBindings.map((b) => b.platform)).size;
     const menuWidth = 212;
-    const menuHeight = 168 + platformCount * 72;
+    const menuHeight = 224 + platformCount * 72;
     const x = Math.min(e.clientX, Math.max(8, window.innerWidth - menuWidth - 8));
     const y = Math.min(e.clientY, Math.max(8, window.innerHeight - menuHeight - 8));
     setMenu({ kind: "session", session, workspace, x, y, confirmDelete: false });
@@ -207,15 +283,146 @@ export const Sidebar = memo(function Sidebar({
     );
   };
 
+  const renderInboxSession = (s: SessionSummary, draggablePinned = false) => {
+    const ws = workspaceById.get(s.workspaceId);
+    if (renamingId === s.id) {
+      return (
+        <div key={s.id} className="session-rename-wrap">
+          <input
+            ref={renameInputRef}
+            className="session-rename-input"
+            value={renameText}
+            onChange={(e) => setRenameText(e.target.value)}
+            onBlur={() => void commitRename(s)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                void commitRename(s);
+              } else if (e.key === "Escape") {
+                e.preventDefault();
+                setRenamingId(null);
+              }
+            }}
+          />
+        </div>
+      );
+    }
+
+    const row = (
+      <SessionRow
+        key={draggablePinned ? undefined : s.id}
+        session={s}
+        workspace={ws}
+        active={s.id === activeSessionId}
+        meta={sessionMeta}
+        onClick={() => onSelectSession(s)}
+        onContextMenu={(e) => {
+          if (ws) {
+            openSessionMenu(e, s, ws);
+          }
+        }}
+      />
+    );
+
+    if (!draggablePinned) {
+      return row;
+    }
+
+    const isDragging = draggingPinnedId === s.id;
+    const isDropTarget = dragOverPinnedId === s.id && draggingPinnedId !== s.id;
+    const dropClass = isDropTarget ? (pinnedDropAfter ? " drop-after" : " drop-before") : "";
+
+    return (
+      <div
+        key={s.id}
+        className={`pinned-row-wrap${isDragging ? " dragging" : ""}${dropClass}`}
+        draggable
+        onDragStart={(e) => {
+          setDraggingPinnedId(s.id);
+          e.dataTransfer.effectAllowed = "move";
+          e.dataTransfer.setData("text/plain", s.id);
+        }}
+        onDragOver={(e) => {
+          if (!draggingPinnedId || draggingPinnedId === s.id) {
+            return;
+          }
+          e.preventDefault();
+          e.dataTransfer.dropEffect = "move";
+          const rect = e.currentTarget.getBoundingClientRect();
+          const after = e.clientY > rect.top + rect.height / 2;
+          setDragOverPinnedId(s.id);
+          setPinnedDropAfter(after);
+        }}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+            if (dragOverPinnedId === s.id) {
+              setDragOverPinnedId(null);
+            }
+          }
+        }}
+        onDrop={(e) => {
+          e.preventDefault();
+          commitPinnedDrop(s.id, pinnedDropAfter);
+          setDraggingPinnedId(null);
+          setDragOverPinnedId(null);
+        }}
+        onDragEnd={() => {
+          setDraggingPinnedId(null);
+          setDragOverPinnedId(null);
+        }}
+      >
+        {row}
+      </div>
+    );
+  };
+
+  const inboxSections: Array<{
+    key: "pinned" | "unread" | "active" | "resolved";
+    label: string;
+    items: SessionSummary[];
+  }> = [
+    { key: "pinned", label: "Pinned", items: inboxGroups.pinned },
+    { key: "unread", label: "Unread", items: inboxGroups.unread },
+    { key: "active", label: "Active", items: inboxGroups.active },
+    { key: "resolved", label: "Resolved", items: inboxGroups.resolved },
+  ];
+  const hasInboxSessions = inboxSections.some((sec) => sec.items.length > 0);
+
   return (
     <aside className="sidebar">
       <div className="sidebar-list" onScroll={() => setMenu(null)}>
-        {visibleWorkspaces.length === 0 && (
-          <div style={{ padding: "14px 8px", color: "var(--text-muted)", fontSize: 12 }}>
-            Press <span className="kbd">Ctrl+Shift+N</span> to add a workspace folder.
-          </div>
-        )}
-        {visibleWorkspaces.map((ws) => {
+        {sidebarMode === "inbox" ? (
+          <>
+            {!hasInboxSessions && (
+              <div style={{ padding: "14px 8px", color: "var(--text-muted)", fontSize: 12 }}>
+                No active sessions yet. Press <span className="kbd">Ctrl+N</span> to start one.
+              </div>
+            )}
+            {inboxSections.map((section) => {
+              if (section.items.length === 0) {
+                return null;
+              }
+              return (
+                <div key={section.key} className={`workspace-card inbox-group ${section.key}`}>
+                  <div className="inbox-group-head">
+                    <span className="inbox-group-title">{section.label}</span>
+                    <span className="inbox-group-count">{section.items.length}</span>
+                  </div>
+                  <div className="session-list">
+                    {section.items.map((s) => renderInboxSession(s, section.key === "pinned"))}
+                  </div>
+                </div>
+              );
+            })}
+          </>
+        ) : (
+          <>
+            {visibleWorkspaces.length === 0 && (
+              <div style={{ padding: "14px 8px", color: "var(--text-muted)", fontSize: 12 }}>
+                Press <span className="kbd">Ctrl+Shift+N</span> to add a workspace folder.
+              </div>
+            )}
+            {visibleWorkspaces.map((ws) => {
           const wsSessions = sessionsByWs.get(ws.id) ?? [];
           const isDragging = draggingId === ws.id;
           const isDropTarget = dragOverId === ws.id && draggingId !== ws.id;
@@ -392,6 +599,8 @@ export const Sidebar = memo(function Sidebar({
             )}
           </div>
         )}
+          </>
+        )}
       </div>
 
       {menu && (
@@ -403,6 +612,29 @@ export const Sidebar = memo(function Sidebar({
         >
           {menu.kind === "session" ? (
             <>
+              <button
+                type="button"
+                className="context-menu-item"
+                onClick={() => {
+                  const target = menu.session;
+                  setMenu(null);
+                  void onTogglePinSession(target);
+                }}
+              >
+                <span>{menu.session.pinned ? "Unpin" : "Pin"}</span>
+              </button>
+              <button
+                type="button"
+                className="context-menu-item"
+                onClick={() => {
+                  const target = menu.session;
+                  setMenu(null);
+                  void onToggleResolveSession(target);
+                }}
+              >
+                <span>{menu.session.resolved ? "Unresolve" : "Resolve"}</span>
+                {menu.session.id === activeSessionId && <span className="kbd">Ctrl+Alt+R</span>}
+              </button>
               <button
                 type="button"
                 className="context-menu-item"

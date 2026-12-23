@@ -593,6 +593,20 @@ export class SessionManager {
     });
   }
 
+  setResolved(sessionId: string, resolved: boolean): SessionSummary | null {
+    return this.updateAndBroadcast(sessionId, { resolved });
+  }
+
+  setPinned(sessionId: string, pinned: boolean): SessionSummary | null {
+    const updated = this.store.setSessionPinned(sessionId, pinned);
+    return updated ? this.broadcastSession(updated) : null;
+  }
+
+  reorderPinnedSessions(sessionIds: string[]): SessionSummary[] {
+    const updated = this.store.reorderPinnedSessions(sessionIds);
+    return updated.map((s) => this.broadcastSession(s));
+  }
+
   renameSession(sessionId: string, title: string): SessionSummary | null {
     const trimmed = title.trim();
     if (!trimmed) {
@@ -724,7 +738,7 @@ export class SessionManager {
       onPermissionRequest: async (approval: PendingApproval): Promise<string> => {
         live.pendingApproval = approval;
         this.emitEvent(sessionId, { type: "permission_request", approval });
-        this.updateAndBroadcast(sessionId, { status: "needs_approval" });
+        this.updateAndBroadcast(sessionId, { status: "needs_approval", resolved: false });
         return new Promise<string>((resolve) => {
           live.approvalResolver = (optionId: string) => {
             live.pendingApproval = null;
@@ -906,6 +920,7 @@ export class SessionManager {
       status: "running",
       unread: false,
       archived: false,
+      resolved: false,
       touchUpdatedAt: true,
     });
 
@@ -935,6 +950,7 @@ export class SessionManager {
         ...clearedUsage,
         status: "idle",
         unread: true,
+        resolved: false,
         touchUpdatedAt: true,
       });
       if (finished) {

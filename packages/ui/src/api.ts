@@ -406,6 +406,30 @@ export class LagrangeClient {
     return res.session;
   }
 
+  async setSessionResolved(sessionId: string, resolved = true): Promise<SessionSummary> {
+    const res = await this.request<{ session: SessionSummary }>(`/sessions/${sessionId}/resolved`, {
+      method: "POST",
+      body: JSON.stringify({ resolved }),
+    });
+    return res.session;
+  }
+
+  async setSessionPinned(sessionId: string, pinned = true): Promise<SessionSummary> {
+    const res = await this.request<{ session: SessionSummary }>(`/sessions/${sessionId}/pin`, {
+      method: "POST",
+      body: JSON.stringify({ pinned }),
+    });
+    return res.session;
+  }
+
+  async reorderPinnedSessions(sessionIds: string[]): Promise<SessionSummary[]> {
+    const res = await this.request<{ sessions: SessionSummary[] }>("/sessions/pinned-order", {
+      method: "POST",
+      body: JSON.stringify({ sessionIds }),
+    });
+    return res.sessions;
+  }
+
   async renameSession(sessionId: string, title: string): Promise<SessionSummary> {
     const res = await this.request<{ session: SessionSummary }>(`/sessions/${sessionId}/rename`, {
       method: "POST",

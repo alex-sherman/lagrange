@@ -587,7 +587,7 @@ describe("publicHost QR / lan-info config", () => {
       expect(info.urls[0]).toBe(`http://lagrange.mybox.ts.net:${srv.info.port}`);
     } finally {
       srv.stop();
-      rmSync(dir, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   });
 });
@@ -804,7 +804,7 @@ describe("full-text message search & /config endpoints", () => {
       expect(restoredWs.archived).toBe(false);
     } finally {
       srv.stop();
-      rmSync(dir, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   });
 });
@@ -1114,6 +1114,128 @@ describe("deferred daemon restart (POST /daemon/restart)", () => {
     } finally {
       srv.stop();
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("pin, reorder pinned sessions, resolve, and clear resolved on activity", async () => {
+    const dir = path.join(tmpRoot, `inbox-${crypto.randomUUID().slice(0, 8)}`);
+    mkdirSync(dir, { recursive: true });
+    const cfg = loadConfig(dir, { host: "127.0.0.1", port: 0, mock: true });
+    const srv = startDaemonServer({ dataDir: dir, config: cfg, token: "inbox-tok" });
+    const headers = {
+      Authorization: "Bearer inbox-tok",
+      "Content-Type": "application/json",
+    };
+    const base = `http://127.0.0.1:${srv.info.port}`;
+    try {
+      const wsRes = await fetch(`${base}/workspaces`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ path: dir, name: "InboxWS" }),
+      });
+      const { workspace } = (await wsRes.json()) as { workspace: { id: string } };
+
+      const createSess = async (title: string) => {
+        const res = await fetch(`${base}/sessions`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ workspaceId: workspace.id, title }),
+        });
+        const data = (await res.json()) as {
+          session: {
+            id: string;
+            pinned: boolean;
+            pinnedOrder: number | null;
+            resolved: boolean;
+            updatedAt: number;
+          };
+        };
+        return data.session;
+      };
+
+      const s1 = await createSess("One");
+      const s2 = await createSess("Two");
+      expect(s1.pinned).toBe(false);
+      expect(s1.pinnedOrder).toBeNull();
+      expect(s1.resolved).toBe(false);
+
+      // Pin both and verify ascending stable order
+      const pin1 = (await (
+        await fetch(`${base}/sessions/${s1.id}/pin`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ pinned: true }),
+        })
+      ).json()) as { session: { pinned: boolean; pinnedOrder: number | null } };
+      const pin2 = (await (
+        await fetch(`${base}/sessions/${s2.id}/pin`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ pinned: true }),
+        })
+      ).json()) as { session: { pinned: boolean; pinnedOrder: number | null } };
+      expect(pin1.session.pinned).toBe(true);
+      expect(pin1.session.pinnedOrder).toBe(0);
+      expect(pin2.session.pinned).toBe(true);
+      expect(pin2.session.pinnedOrder).toBe(1);
+
+      // Reorder pinned: [s2, s1]
+      const reordered = (await (
+        await fetch(`${base}/sessions/pinned-order`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ sessionIds: [s2.id, s1.id] }),
+        })
+      ).json()) as { sessions: Array<{ id: string; pinnedOrder: number | null }> };
+      expect(reordered.sessions.map((s) => [s.id, s.pinnedOrder])).toEqual([
+        [s2.id, 0],
+        [s1.id, 1],
+      ]);
+
+      // Unpin s1 clears pinnedOrder
+      const unpin1 = (await (
+        await fetch(`${base}/sessions/${s1.id}/pin`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ pinned: false }),
+        })
+      ).json()) as { session: { pinned: boolean; pinnedOrder: number | null } };
+      expect(unpin1.session.pinned).toBe(false);
+      expect(unpin1.session.pinnedOrder).toBeNull();
+
+      // Resolve s1 without changing updatedAt
+      const resolved1 = (await (
+        await fetch(`${base}/sessions/${s1.id}/resolved`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ resolved: true }),
+        })
+      ).json()) as { session: { resolved: boolean; updatedAt: number } };
+      expect(resolved1.session.resolved).toBe(true);
+      expect(resolved1.session.updatedAt).toBe(s1.updatedAt);
+
+      // Sending a prompt pulls s1 out of resolved
+      await fetch(`${base}/sessions/${s1.id}/prompt`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ text: "Wake up" }),
+      });
+      // Wait for mock turn to finish before closing the DB
+      let afterPrompt: { resolved: boolean; status: string } = { resolved: true, status: "running" };
+      for (let i = 0; i < 40; i++) {
+        const res = (await (
+          await fetch(`${base}/sessions/${s1.id}`, { headers })
+        ).json()) as { session: { resolved: boolean; status: string } };
+        afterPrompt = res.session;
+        if (afterPrompt.status === "idle") {
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      expect(afterPrompt.resolved).toBe(false);
+    } finally {
+      srv.stop();
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   });
 });

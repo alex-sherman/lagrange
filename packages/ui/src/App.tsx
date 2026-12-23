@@ -7,7 +7,7 @@ import { MobileConnectModal } from "./components/MobileConnectModal";
 import { QuickSwitcher } from "./components/QuickSwitcher";
 import { ReviewView } from "./components/ReviewView";
 import { SettingsModal } from "./components/SettingsModal";
-import { Sidebar } from "./components/Sidebar";
+import { Sidebar, type SidebarMode } from "./components/Sidebar";
 import { Topbar } from "./components/Topbar";
 import { useAppShortcuts, type ModalMode } from "./hooks/useAppShortcuts";
 import { useArtifactsPanel } from "./hooks/useArtifactsPanel";
@@ -48,10 +48,8 @@ function AppInner({ platform }: AppProps) {
     minimalFont,
     setMinimalFont,
     cycleMinimalFont,
-    fontSizeDelta,
     setFontSizeDelta,
     stepFontSizeDelta,
-    sidebarFontSizeDelta,
     setSidebarFontSizeDelta,
     stepSidebarFontSizeDelta,
   } = useTheme();
@@ -62,6 +60,9 @@ function AppInner({ platform }: AppProps) {
   const shouldAutoFocusComposer = !isMobile || isTabletOrWider;
 
   const [sidebarOpen, setSidebarOpen] = useState(!isCompact);
+  const [sidebarMode, setSidebarMode] = useState<SidebarMode>(() =>
+    readStorage(localStorage, "lagrange.sidebarMode.v1") === "inbox" ? "inbox" : "projects",
+  );
   const [mainMode, setMainMode] = useState<MainMode>(() =>
     readStorage(sessionStorage, "lagrange:mainMode") === "review" ? "review" : "chat",
   );
@@ -117,6 +118,18 @@ function AppInner({ platform }: AppProps) {
 
   const closeSidebar = useCallback(() => setSidebarOpen(false), []);
   const toggleSidebar = useCallback(() => setSidebarOpen((o) => !o), []);
+  const handleChangeInboxMode = useCallback((enabled: boolean) => {
+    const next: SidebarMode = enabled ? "inbox" : "projects";
+    setSidebarMode(next);
+    writeStorage(localStorage, "lagrange.sidebarMode.v1", next);
+  }, []);
+  const toggleSidebarMode = useCallback(() => {
+    setSidebarMode((prev) => {
+      const next: SidebarMode = prev === "inbox" ? "projects" : "inbox";
+      writeStorage(localStorage, "lagrange.sidebarMode.v1", next);
+      return next;
+    });
+  }, []);
 
   const daemon = useDaemonConnection(platform);
   const artifacts = useArtifactsPanel({
@@ -272,6 +285,8 @@ function AppInner({ platform }: AppProps) {
     setModalMode,
     activeSessionId: ws.activeSessionId,
     activeSessionArchived: Boolean(ws.activeSession?.archived),
+    activeSessionResolved: Boolean(ws.activeSession?.resolved),
+    sidebarMode,
     artifactsOpen: artifacts.artifactsOpen,
     isMobile,
     isCompact,
@@ -286,6 +301,7 @@ function AppInner({ platform }: AppProps) {
     ),
     onCloseArtifacts: artifacts.closeArtifacts,
     onToggleSidebar: toggleSidebar,
+    onToggleSidebarMode: toggleSidebarMode,
     onCloseSidebar: closeSidebar,
     onEditConnection: openConnectionEditor,
     onRestartDaemon: platform.restartDaemon
@@ -305,6 +321,10 @@ function AppInner({ platform }: AppProps) {
     onToggleArchiveActive: useCallback(
       () => void ws.handleToggleArchiveActive(),
       [ws.handleToggleArchiveActive],
+    ),
+    onToggleResolveActive: useCallback(
+      () => void ws.handleToggleResolveActive(),
+      [ws.handleToggleResolveActive],
     ),
     onCancelActiveSession: useCallback(
       () => void ws.handleCancelActive(),
@@ -346,6 +366,12 @@ function AppInner({ platform }: AppProps) {
       void ws.handleReorderWorkspaces(ids);
     },
     [ws.handleReorderWorkspaces],
+  );
+  const handleSidebarReorderPinned = useCallback(
+    (ids: string[]) => {
+      void ws.handleReorderPinnedSessions(ids);
+    },
+    [ws.handleReorderPinnedSessions],
   );
   const handleLoadOlderActive = useCallback(
     () => (ws.activeSessionId ? stream.handleLoadOlder(ws.activeSessionId) : Promise.resolve()),
@@ -439,6 +465,7 @@ function AppInner({ platform }: AppProps) {
     (ws.activeWorkspace ? ws.vcsStatusByWs[ws.activeWorkspace.id] : undefined);
   const sidebarNode = (
     <Sidebar
+      sidebarMode={sidebarMode}
       workspaces={ws.workspaces}
       vcsStatusByWs={ws.vcsStatusByWs}
       sessionMeta={sessionMeta}
@@ -448,6 +475,9 @@ function AppInner({ platform }: AppProps) {
       onSelectSession={ws.handleSelectSession}
       onNewSession={handleSidebarNewSession}
       onReorderWorkspaces={handleSidebarReorderWorkspaces}
+      onTogglePinSession={ws.handleTogglePinSession}
+      onReorderPinnedSessions={handleSidebarReorderPinned}
+      onToggleResolveSession={ws.handleToggleResolveSession}
       onRenameSession={ws.handleRenameSession}
       renameRequest={renameRequest}
       onConsumeRenameRequest={clearRenameRequest}
@@ -646,10 +676,8 @@ function AppInner({ platform }: AppProps) {
           onChangeAccent={setAccent}
           minimalFont={minimalFont}
           onChangeMinimalFont={setMinimalFont}
-          fontSizeDelta={fontSizeDelta}
-          onChangeFontSizeDelta={setFontSizeDelta}
-          sidebarFontSizeDelta={sidebarFontSizeDelta}
-          onChangeSidebarFontSizeDelta={setSidebarFontSizeDelta}
+          inboxMode={sidebarMode === "inbox"}
+          onChangeInboxMode={handleChangeInboxMode}
           onEditConnection={canEditConnection ? openConnectionEditor : undefined}
           onConfigSaved={applyDaemonConfig}
           onClose={() => setModalMode(null)}

@@ -59,6 +59,9 @@ export interface SessionSummary {
   status: SessionStatus;
   unread: boolean;
   archived: boolean;
+  pinned: boolean;
+  pinnedOrder: number | null;
+  resolved: boolean;
   queuedCount: number;
   configOptions: ConfigOption[];
   touchedFiles: string[];

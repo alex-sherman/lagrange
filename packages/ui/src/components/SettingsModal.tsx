@@ -11,8 +11,6 @@ import type { LagrangeClient } from "../api";
 import { usePlatform } from "../platform";
 import {
   DEFAULT_ACCENT_COLOR,
-  FONT_SIZE_DELTA_MAX,
-  FONT_SIZE_DELTA_MIN,
   MINIMAL_FONT_OPTIONS,
   THEME_OPTIONS,
   isHexColor,
@@ -29,64 +27,11 @@ interface SettingsModalProps {
   onChangeAccent: (accent: string) => void;
   minimalFont: MinimalFontId;
   onChangeMinimalFont: (font: MinimalFontId) => void;
-  fontSizeDelta: number;
-  onChangeFontSizeDelta: (delta: number) => void;
-  sidebarFontSizeDelta: number;
-  onChangeSidebarFontSizeDelta: (delta: number) => void;
+  inboxMode: boolean;
+  onChangeInboxMode: (enabled: boolean) => void;
   onEditConnection?: () => void;
   onConfigSaved?: (config: EditableDaemonConfig) => void;
   onClose: () => void;
-}
-
-function FontSizeStepper({
-  label,
-  value,
-  onChange,
-}: {
-  label: string;
-  value: number;
-  onChange: (next: number) => void;
-}) {
-  return (
-    <div className="settings-field">
-      <span className="settings-label">{label}</span>
-      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-        <button
-          type="button"
-          className="secondary-btn"
-          disabled={value <= FONT_SIZE_DELTA_MIN}
-          onClick={() => onChange(value - 1)}
-          aria-label={`Decrease ${label.toLowerCase()}`}
-        >
-          −
-        </button>
-        <span
-          style={{
-            fontFamily: "var(--font-mono)",
-            fontSize: 12.5,
-            minWidth: 64,
-            textAlign: "center",
-          }}
-        >
-          {value === 0 ? "Default" : `${value > 0 ? "+" : ""}${value} px`}
-        </span>
-        <button
-          type="button"
-          className="secondary-btn"
-          disabled={value >= FONT_SIZE_DELTA_MAX}
-          onClick={() => onChange(value + 1)}
-          aria-label={`Increase ${label.toLowerCase()}`}
-        >
-          +
-        </button>
-        {value !== 0 && (
-          <button type="button" className="icon-btn" onClick={() => onChange(0)}>
-            Reset
-          </button>
-        )}
-      </div>
-    </div>
-  );
 }
 
 type SettingsTab = "general" | "projects" | "discord" | "slack";
@@ -172,10 +117,8 @@ export function SettingsModal({
   onChangeAccent,
   minimalFont,
   onChangeMinimalFont,
-  fontSizeDelta,
-  onChangeFontSizeDelta,
-  sidebarFontSizeDelta,
-  onChangeSidebarFontSizeDelta,
+  inboxMode,
+  onChangeInboxMode,
   onEditConnection,
   onConfigSaved,
   onClose,
@@ -442,18 +385,14 @@ export function SettingsModal({
                 </label>
               )}
 
-              <div className="settings-row">
-                <FontSizeStepper
-                  label="Chat Font Size"
-                  value={fontSizeDelta}
-                  onChange={onChangeFontSizeDelta}
+              <label className="settings-checkbox">
+                <input
+                  type="checkbox"
+                  checked={inboxMode}
+                  onChange={(e) => onChangeInboxMode(e.target.checked)}
                 />
-                <FontSizeStepper
-                  label="Projects Panel Font Size"
-                  value={sidebarFontSizeDelta}
-                  onChange={onChangeSidebarFontSizeDelta}
-                />
-              </div>
+                <span>Inbox mode</span>
+              </label>
 
               <label className="settings-field">
                 <span className="settings-label">Public Host (QR / Mobile Connect)</span>

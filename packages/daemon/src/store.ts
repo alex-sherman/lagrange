@@ -32,6 +32,9 @@ interface SessionRow {
   status: string;
   unread: number;
   archived: number;
+  pinned: number;
+  pinned_order: number | null;
+  resolved: number;
   config_options: string;
   touched_files: string;
   context_usage: string | null;
@@ -78,6 +81,9 @@ export class Store {
         status TEXT NOT NULL DEFAULT 'idle',
         unread INTEGER NOT NULL DEFAULT 0,
         archived INTEGER NOT NULL DEFAULT 0,
+        pinned INTEGER NOT NULL DEFAULT 0,
+        pinned_order INTEGER,
+        resolved INTEGER NOT NULL DEFAULT 0,
         config_options TEXT NOT NULL DEFAULT '[]',
         touched_files TEXT NOT NULL DEFAULT '[]',
         context_usage TEXT,
@@ -124,6 +130,9 @@ export class Store {
       ["archived", "INTEGER NOT NULL DEFAULT 0"],
       ["title_locked", "INTEGER NOT NULL DEFAULT 0"],
       ["context_usage", "TEXT"],
+      ["pinned", "INTEGER NOT NULL DEFAULT 0"],
+      ["pinned_order", "INTEGER"],
+      ["resolved", "INTEGER NOT NULL DEFAULT 0"],
     ];
     for (const [col, def] of migrations) {
       if (!cols.has(col)) {
@@ -160,6 +169,9 @@ export class Store {
       status: row.status as SessionStatus,
       unread: row.unread === 1,
       archived: row.archived === 1,
+      pinned: row.pinned === 1,
+      pinnedOrder: row.pinned === 1 ? (row.pinned_order ?? 0) : null,
+      resolved: row.resolved === 1,
       queuedCount: 0,
       configOptions: JSON.parse(row.config_options) as ConfigOption[],
       touchedFiles: JSON.parse(row.touched_files) as string[],
@@ -325,16 +337,26 @@ export class Store {
       // workspace_uris never clobbers a worktree session back to the primary repo root.
       const resolvedCwd = existing.cwd ?? nextCwd;
       const nextArchived = existing.archived || archived;
+      const nextResolved = nextUpdatedAt > existing.updatedAt ? false : existing.resolved;
       if (
         existing.workspaceId !== nextWorkspaceId ||
         existing.title !== nextTitle ||
         existing.updatedAt !== nextUpdatedAt ||
         existing.cwd !== resolvedCwd ||
-        existing.archived !== nextArchived
+        existing.archived !== nextArchived ||
+        existing.resolved !== nextResolved
       ) {
         this.db.run(
-          "UPDATE sessions SET workspace_id = ?, cwd = ?, title = ?, archived = ?, updated_at = ? WHERE id = ?",
-          [nextWorkspaceId, resolvedCwd, nextTitle, nextArchived ? 1 : 0, nextUpdatedAt, existing.id],
+          "UPDATE sessions SET workspace_id = ?, cwd = ?, title = ?, archived = ?, resolved = ?, updated_at = ? WHERE id = ?",
+          [
+            nextWorkspaceId,
+            resolvedCwd,
+            nextTitle,
+            nextArchived ? 1 : 0,
+            nextResolved ? 1 : 0,
+            nextUpdatedAt,
+            existing.id,
+          ],
         );
       }
       return this.getSession(existing.id)!;
@@ -375,6 +397,9 @@ export class Store {
       status: SessionStatus;
       unread: boolean;
       archived: boolean;
+      pinned: boolean;
+      pinnedOrder: number | null;
+      resolved: boolean;
       configOptions: ConfigOption[];
       touchedFiles: string[];
       contextUsage: ContextUsage | null;
@@ -384,6 +409,13 @@ export class Store {
     const current = this.getSession(id);
     if (!current) return null;
     const nextUpdatedAt = patch.touchUpdatedAt ? Date.now() : current.updatedAt;
+    const nextPinned = patch.pinned ?? current.pinned;
+    const nextPinnedOrder =
+      patch.pinnedOrder !== undefined
+        ? patch.pinnedOrder
+        : nextPinned
+          ? current.pinnedOrder
+          : null;
     const next: SessionSummary = {
       ...current,
       acpSessionId: patch.acpSessionId !== undefined ? patch.acpSessionId : current.acpSessionId,
@@ -391,6 +423,9 @@ export class Store {
       status: patch.status ?? current.status,
       unread: patch.unread ?? current.unread,
       archived: patch.archived ?? current.archived,
+      pinned: nextPinned,
+      pinnedOrder: nextPinnedOrder,
+      resolved: patch.resolved ?? current.resolved,
       configOptions: patch.configOptions ?? current.configOptions,
       touchedFiles: patch.touchedFiles ?? current.touchedFiles,
       contextUsage: patch.contextUsage !== undefined ? patch.contextUsage : current.contextUsage,
@@ -398,7 +433,7 @@ export class Store {
     };
     this.db.run(
       `UPDATE sessions
-       SET acp_session_id = ?, title = ?, title_locked = CASE WHEN ? = 1 THEN 1 ELSE title_locked END, status = ?, unread = ?, archived = ?, config_options = ?, touched_files = ?, context_usage = ?, updated_at = ?
+       SET acp_session_id = ?, title = ?, title_locked = CASE WHEN ? = 1 THEN 1 ELSE title_locked END, status = ?, unread = ?, archived = ?, pinned = ?, pinned_order = ?, resolved = ?, config_options = ?, touched_files = ?, context_usage = ?, updated_at = ?
        WHERE id = ?`,
       [
         next.acpSessionId,
@@ -407,6 +442,9 @@ export class Store {
         next.status,
         next.unread ? 1 : 0,
         next.archived ? 1 : 0,
+        next.pinned ? 1 : 0,
+        next.pinnedOrder,
+        next.resolved ? 1 : 0,
         JSON.stringify(next.configOptions),
         JSON.stringify(next.touchedFiles),
         next.contextUsage ? JSON.stringify(next.contextUsage) : null,
@@ -415,6 +453,63 @@ export class Store {
       ],
     );
     return next;
+  }
+
+  setSessionPinned(id: string, pinned: boolean): SessionSummary | null {
+    const current = this.getSession(id);
+    if (!current) {
+      return null;
+    }
+    if (pinned) {
+      if (current.pinned) {
+        return current;
+      }
+      const row = this.db
+        .query<{ next_order: number }, []>(
+          "SELECT COALESCE(MAX(pinned_order), -1) + 1 AS next_order FROM sessions WHERE pinned = 1",
+        )
+        .get();
+      const nextOrder = row?.next_order ?? 0;
+      return this.updateSession(id, { pinned: true, pinnedOrder: nextOrder });
+    }
+    return this.updateSession(id, { pinned: false, pinnedOrder: null });
+  }
+
+  reorderPinnedSessions(sessionIds: string[]): SessionSummary[] {
+    const pinnedRows = this.db
+      .query<SessionRow, []>(
+        "SELECT * FROM sessions WHERE pinned = 1 ORDER BY COALESCE(pinned_order, 0) ASC, created_at ASC",
+      )
+      .all();
+    const pinnedById = new Map(pinnedRows.map((r) => [r.id, r]));
+    const orderedIds: string[] = [];
+    const seen = new Set<string>();
+    for (const id of sessionIds) {
+      if (pinnedById.has(id) && !seen.has(id)) {
+        seen.add(id);
+        orderedIds.push(id);
+      }
+    }
+    for (const row of pinnedRows) {
+      if (!seen.has(row.id)) {
+        seen.add(row.id);
+        orderedIds.push(row.id);
+      }
+    }
+    const stmt = this.db.prepare("UPDATE sessions SET pinned_order = ? WHERE id = ?");
+    const tx = this.db.transaction((ids: string[]) => {
+      ids.forEach((id, idx) => {
+        stmt.run(idx, id);
+      });
+    });
+    try {
+      tx(orderedIds);
+    } finally {
+      stmt.finalize();
+    }
+    return orderedIds
+      .map((id) => this.getSession(id))
+      .filter((s): s is SessionSummary => s !== null);
   }
 
   deleteSession(id: string, rememberDeletedAcp = true): boolean {
@@ -440,7 +535,7 @@ export class Store {
       payload.type === "agent_question" ||
       payload.type === "turn_end"
     ) {
-      this.db.run("UPDATE sessions SET updated_at = ? WHERE id = ?", [ts, sessionId]);
+      this.db.run("UPDATE sessions SET updated_at = ?, resolved = 0 WHERE id = ?", [ts, sessionId]);
     }
     return {
       ...payload,

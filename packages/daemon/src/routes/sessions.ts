@@ -149,6 +149,16 @@ export async function handleSessionRoutes(
     return json({ matches: store.searchSessionMessages(q, limit) });
   }
 
+  // /sessions/pinned-order
+  if (parts.length === 2 && parts[1] === "pinned-order" && req.method === "POST") {
+    const body = (await req.json().catch(() => ({}))) as { sessionIds?: unknown };
+    if (!Array.isArray(body.sessionIds)) {
+      return json({ error: "sessionIds array is required" }, 400);
+    }
+    const ids = body.sessionIds.filter((id): id is string => typeof id === "string");
+    return json({ sessions: sessions.reorderPinnedSessions(ids) });
+  }
+
   const sessionId = parts[1]!;
 
   // /sessions/:id
@@ -290,6 +300,18 @@ export async function handleSessionRoutes(
   if (parts[2] === "archive" && req.method === "POST") {
     const body = (await req.json().catch(() => ({}))) as { archived?: boolean };
     return sessionOrNotFound(sessions.setArchived(sessionId, body.archived ?? true));
+  }
+
+  // /sessions/:id/resolved
+  if (parts[2] === "resolved" && req.method === "POST") {
+    const body = (await req.json().catch(() => ({}))) as { resolved?: boolean };
+    return sessionOrNotFound(sessions.setResolved(sessionId, body.resolved ?? true));
+  }
+
+  // /sessions/:id/pin
+  if (parts[2] === "pin" && req.method === "POST") {
+    const body = (await req.json().catch(() => ({}))) as { pinned?: boolean };
+    return sessionOrNotFound(sessions.setPinned(sessionId, body.pinned ?? true));
   }
 
   // /sessions/:id/rename

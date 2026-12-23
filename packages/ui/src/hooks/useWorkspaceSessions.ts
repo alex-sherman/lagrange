@@ -146,6 +146,9 @@ export function useWorkspaceSessions({
       status: "idle",
       unread: false,
       archived: false,
+      pinned: false,
+      pinnedOrder: null,
+      resolved: false,
       queuedCount: 0,
       configOptions: draftConfigOptions,
       touchedFiles: [],
@@ -452,6 +455,64 @@ export function useWorkspaceSessions({
     await handleArchiveSession(activeSession);
   }, [activeSession, handleArchiveSession]);
 
+  const handleToggleResolveSession = useCallback(
+    async (session: SessionSummary) => {
+      if (!client) {
+        return;
+      }
+      const nextResolved = !session.resolved;
+      setSessions((prev) =>
+        prev.map((s) => (s.id === session.id ? { ...s, resolved: nextResolved } : s)),
+      );
+      await client.setSessionResolved(session.id, nextResolved);
+    },
+    [client],
+  );
+
+  const handleToggleResolveActive = useCallback(async () => {
+    if (!activeSession || activeSession.archived) {
+      return;
+    }
+    await handleToggleResolveSession(activeSession);
+  }, [activeSession, handleToggleResolveSession]);
+
+  const handleTogglePinSession = useCallback(
+    async (session: SessionSummary) => {
+      if (!client) {
+        return;
+      }
+      const nextPinned = !session.pinned;
+      setSessions((prev) => {
+        const maxOrder = prev.reduce(
+          (max, s) => (s.pinned && s.pinnedOrder !== null ? Math.max(max, s.pinnedOrder) : max),
+          -1,
+        );
+        return prev.map((s) =>
+          s.id === session.id
+            ? { ...s, pinned: nextPinned, pinnedOrder: nextPinned ? maxOrder + 1 : null }
+            : s,
+        );
+      });
+      await client.setSessionPinned(session.id, nextPinned);
+    },
+    [client],
+  );
+
+  const handleReorderPinnedSessions = useCallback(
+    async (orderedIds: string[]) => {
+      const rank = new Map(orderedIds.map((id, idx) => [id, idx]));
+      setSessions((prev) =>
+        prev.map((s) =>
+          s.pinned && rank.has(s.id) ? { ...s, pinnedOrder: rank.get(s.id)! } : s,
+        ),
+      );
+      if (client) {
+        await client.reorderPinnedSessions(orderedIds);
+      }
+    },
+    [client],
+  );
+
   const handleRenameSession = useCallback(
     async (session: SessionSummary, title: string) => {
       if (!client) {
@@ -685,6 +746,10 @@ export function useWorkspaceSessions({
     handleSelectSession,
     handleArchiveSession,
     handleToggleArchiveActive,
+    handleToggleResolveSession,
+    handleToggleResolveActive,
+    handleTogglePinSession,
+    handleReorderPinnedSessions,
     handleRenameSession,
     handleOpenSessionFolder,
     handleDeleteSession,
