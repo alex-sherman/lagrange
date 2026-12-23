@@ -1,5 +1,8 @@
 import { copyFileSync, mkdirSync } from "node:fs";
 import path from "node:path";
+import { ensureIcons } from "./generate-icons";
+
+ensureIcons();
 
 const desktopDir = path.resolve(import.meta.dir, "..");
 const uiDir = path.resolve(desktopDir, "../ui");
@@ -45,5 +48,5 @@ for (const res of builds) {
 }
 
 copyFileSync(path.join(desktopDir, "src/index.html"), path.join(distRenderer, "index.html"));
-copyFileSync(path.resolve(desktopDir, "../../assets/lagrange-logo.svg"), path.join(distRenderer, "favicon.svg"));
+copyFileSync(path.resolve(desktopDir, "../../assets/lagrange-favicon.svg"), path.join(distRenderer, "favicon.svg"));
 console.log("Built @lagrange/desktop cleanly.");

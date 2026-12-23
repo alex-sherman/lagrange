@@ -5,6 +5,7 @@ import { antigravityDataPath, readJsonFile } from "./utils";
 
 const WEB_DIST_DIR = path.resolve(import.meta.dir, "../../web/dist");
 const MOBILE_DIST_DIR = path.resolve(import.meta.dir, "../../mobile/dist");
+const FAVICON_ICO_PATH = path.resolve(import.meta.dir, "../../../assets/lagrange-icon.ico");
 
 function resolveWebDistDir(): string {
   return existsSync(path.join(WEB_DIST_DIR, "index.html")) ? WEB_DIST_DIR : MOBILE_DIST_DIR;
@@ -174,6 +175,9 @@ export async function tryServeWebApp(
 ): Promise<Response | null> {
   if (req.method !== "GET" && req.method !== "HEAD") {
     return null;
+  }
+  if (url.pathname === "/favicon.ico" && existsSync(FAVICON_ICO_PATH)) {
+    return staticResponse(Bun.file(FAVICON_ICO_PATH), STATIC_CONTENT_TYPES[".ico"]!);
   }
   if (url.pathname === "/" || url.pathname === "/app") {
     return Response.redirect(`${url.origin}/app/${url.search}`, 302);

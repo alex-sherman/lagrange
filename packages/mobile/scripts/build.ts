@@ -1,5 +1,8 @@
 import { copyFileSync, mkdirSync } from "node:fs";
 import path from "node:path";
+import { ensureIcons } from "../../desktop/scripts/generate-icons";
+
+ensureIcons();
 
 const mobileDir = path.resolve(import.meta.dir, "..");
 const uiDir = path.resolve(mobileDir, "../ui");
@@ -31,6 +34,14 @@ for (const res of builds) {
 }
 
 copyFileSync(path.join(mobileDir, "src/index.html"), path.join(distDir, "index.html"));
+copyFileSync(
+  path.resolve(mobileDir, "../../assets/lagrange-favicon.svg"),
+  path.join(distDir, "favicon.svg"),
+);
+copyFileSync(
+  path.resolve(mobileDir, "../../assets/lagrange-icon.ico"),
+  path.join(distDir, "favicon.ico"),
+);
 copyFileSync(
   path.join(mobileDir, "src/manifest.webmanifest"),
   path.join(distDir, "manifest.webmanifest"),

@@ -21,3 +21,11 @@ packages/mobile/ios/App/App/public/
 *.cer
 *.csr
 *.mobileprovision
+
+# Generated brand assets (rebuilt automatically from packages/desktop/scripts/generate-icons.ts)
+assets/lagrange-logo.svg
+assets/lagrange-favicon.svg
+assets/lagrange-icon.png
+assets/lagrange-icon.ico
+packages/mobile/android/app/src/main/res/mipmap-*/ic_launcher*.png
+packages/mobile/ios/App/App/Assets.xcassets/AppIcon.appiconset/AppIcon-512@2x.png
