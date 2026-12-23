@@ -4,10 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { loadWorkspaceMcpServers } from "../src/workspace-mcp";
 import {
-  ensureAntigravityProject,
   findAntigravityProjectIdForPath,
-  readAntigravityProjects,
-  renameAntigravityProject,
   type AntigravityProjectMeta,
 } from "../src/antigravity-index";
 import { extractUserRequestText, parseAntigravityTranscript } from "../src/antigravity-transcript";
@@ -185,35 +182,6 @@ describe("title & worktree slug generator", () => {
       expect(loaded[0]?.env).toEqual([{ name: "FOO", value: "bar" }]);
       expect(loaded[1]?.args).toEqual(["server.ts", "--project", "Xurb"]);
       expect(loaded[1]?.env).toEqual([{ name: "PLUGIN_ROOT", value: activePlugin }]);
-    } finally {
-      rmSync(tmpDir, { recursive: true, force: true });
-    }
-  });
-
-  test("creates an Antigravity project JSON for new workspaces and reuses it idempotently", () => {
-    const tmpDir = path.join(os.tmpdir(), `lagrange-proj-test-${Date.now()}`);
-    const projDir = path.join(tmpDir, "projects");
-    const wsPath = path.join(tmpDir, "my-new-app");
-    mkdirSync(wsPath, { recursive: true });
-    try {
-      const id1 = ensureAntigravityProject(wsPath, "my-new-app", projDir);
-      expect(id1).toBeTruthy();
-      expect(id1).not.toBe("outside-of-project");
-
-      const loaded = readAntigravityProjects(projDir);
-      expect(loaded.size).toBe(1);
-      const meta = loaded.get(id1!);
-      expect(meta?.name).toBe("my-new-app");
-      expect(meta?.primaryPath?.toLowerCase()).toBe(path.resolve(wsPath).toLowerCase());
-
-      // Second call for same folder reuses the existing project ID without creating duplicates
-      const id2 = ensureAntigravityProject(wsPath, "my-new-app", projDir);
-      expect(id2).toBe(id1);
-      expect(readAntigravityProjects(projDir).size).toBe(1);
-
-      // Renaming updates the Antigravity project JSON name in place
-      expect(renameAntigravityProject(wsPath, "Renamed App", projDir)).toBe(true);
-      expect(readAntigravityProjects(projDir).get(id1!)?.name).toBe("Renamed App");
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }

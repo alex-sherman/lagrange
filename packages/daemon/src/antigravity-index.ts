@@ -1,9 +1,8 @@
 import { Database } from "bun:sqlite";
-import crypto from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { getAntigravityTranscriptMtime } from "./antigravity-transcript";
 import {
   antigravityDataPath,
@@ -163,113 +162,6 @@ export function findAntigravityProjectIdForPath(
     }
   }
   return null;
-}
-
-function toAntigravityFolderUri(dirPath: string): string {
-  const href = pathToFileURL(path.resolve(dirPath)).href;
-  return href.replace(/^file:\/\/\/([A-Za-z]):/, (_, drive: string) => `file:///${drive.toLowerCase()}%3A`);
-}
-
-export function ensureAntigravityProject(
-  workspacePath: string,
-  name?: string,
-  projDirOverride?: string,
-): string | null {
-  if (isHomeDir(workspacePath)) {
-    return "outside-of-project";
-  }
-  const resolved = path.resolve(workspacePath);
-  const existing = findAntigravityProjectIdForPath(
-    resolved,
-    readAntigravityProjects(projDirOverride),
-  );
-  if (existing) {
-    return existing;
-  }
-
-  const projDir = projDirOverride ?? geminiPath("config", "projects");
-  try {
-    mkdirSync(projDir, { recursive: true });
-    const id = crypto.randomUUID();
-    const projectFile = {
-      id,
-      name: name?.trim() || path.basename(resolved) || resolved,
-      projectResources: {
-        resources: [{ folderUri: toAntigravityFolderUri(resolved) }],
-      },
-      permissionGrants: {
-        v2Migrated: true,
-      },
-      settings: {},
-      isWorkspaceOnly: false,
-    };
-    writeFileSync(path.join(projDir, `${id}.json`), JSON.stringify(projectFile, null, 2), "utf8");
-    return id;
-  } catch {
-    return null;
-  }
-}
-
-export function renameAntigravityProject(
-  workspacePath: string,
-  name: string,
-  projDirOverride?: string,
-): boolean {
-  const trimmed = name.trim();
-  if (!trimmed || isHomeDir(workspacePath)) {
-    return false;
-  }
-  const resolved = path.resolve(workspacePath);
-  const projectId = findAntigravityProjectIdForPath(
-    resolved,
-    readAntigravityProjects(projDirOverride),
-  );
-  if (!projectId) {
-    return false;
-  }
-  const projDir = projDirOverride ?? geminiPath("config", "projects");
-  const filePath = path.join(projDir, `${projectId}.json`);
-  try {
-    const parsed = JSON.parse(readFileSync(filePath, "utf8")) as Record<string, unknown>;
-    parsed.name = trimmed;
-    writeFileSync(filePath, JSON.stringify(parsed, null, 2), "utf8");
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-export function setAntigravityProjectArchived(
-  workspacePath: string,
-  archived: boolean,
-  projDirOverride?: string,
-): boolean {
-  if (isHomeDir(workspacePath)) {
-    return false;
-  }
-  const resolved = path.resolve(workspacePath);
-  const target = pathKey(resolved);
-  const projects = readAntigravityProjects(projDirOverride);
-  let projectId: string | null = null;
-  for (const proj of projects.values()) {
-    if (proj.folderPaths.some((p) => pathKey(p) === target)) {
-      projectId = proj.id;
-      break;
-    }
-  }
-  if (!projectId) {
-    return false;
-  }
-  const projDir = projDirOverride ?? geminiPath("config", "projects");
-  const filePath = path.join(projDir, `${projectId}.json`);
-  try {
-    const parsed = JSON.parse(readFileSync(filePath, "utf8")) as Record<string, unknown>;
-    parsed.archived = archived;
-    writeFileSync(filePath, JSON.stringify(parsed, null, 2), "utf8");
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 export function getAntigravityProjectFoldersForPath(

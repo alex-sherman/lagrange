@@ -165,7 +165,7 @@ export function loadConfig(
       undefined,
     agyPath: resolveAgyPath(overrides?.agyPath ?? process.env.LAGRANGE_AGY_PATH ?? fileCfg.agyPath),
     appDataDir: overrides?.appDataDir ?? process.env.LAGRANGE_APP_DATA_DIR ?? fileCfg.appDataDir ?? "antigravity",
-    autoApprove: overrides?.autoApprove ?? fileCfg.autoApprove ?? true,
+    autoApprove: overrides?.autoApprove ?? fileCfg.autoApprove ?? false,
     scanDepth: overrides?.scanDepth ?? fileCfg.scanDepth ?? 3,
     autoCompact,
     mock: overrides?.mock ?? process.env.LAGRANGE_MOCK === "1",
@@ -183,7 +183,7 @@ export function saveConfigPatch(dataDir: string, patch: Partial<DaemonConfig>): 
   const cfgPath = path.join(dataDir, "config.json");
   const existing = readJsonFile<Record<string, unknown>>(cfgPath) ?? {};
   const merged = { ...existing, ...patch };
-  writeFileSync(cfgPath, JSON.stringify(merged, null, 2), "utf8");
+  writeFileSync(cfgPath, JSON.stringify(merged, null, 2), { encoding: "utf8", mode: 0o600 });
 }
 
 function daemonInfoPath(dataDir: string): string {
@@ -195,7 +195,7 @@ export function readDaemonInfo(dataDir: string): DaemonInfo | null {
 }
 
 export function writeDaemonInfo(dataDir: string, info: DaemonInfo): void {
-  writeFileSync(daemonInfoPath(dataDir), JSON.stringify(info, null, 2), "utf8");
+  writeFileSync(daemonInfoPath(dataDir), JSON.stringify(info, null, 2), { encoding: "utf8", mode: 0o600 });
 }
 
 export function clearDaemonInfo(dataDir: string): void {

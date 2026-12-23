@@ -1,9 +1,4 @@
 import type { GitFileSection, Workspace } from "@lagrange/shared";
-import {
-  ensureAntigravityProject,
-  renameAntigravityProject,
-  setAntigravityProjectArchived,
-} from "../antigravity-index";
 import { saveConfigPatch } from "../config";
 import {
   getGitFileDiff,
@@ -40,10 +35,6 @@ export async function handleWorkspaceRoutes(
       let workspace = store.upsertWorkspace(body.path, body.name);
       if (workspace.archived) {
         workspace = store.setWorkspaceArchived(workspace.id, false) ?? workspace;
-      }
-      if (!config.mock) {
-        ensureAntigravityProject(workspace.path, workspace.name);
-        setAntigravityProjectArchived(workspace.path, false);
       }
       broadcast({ type: "workspace_updated", workspace });
       return json({ workspace }, 201);
@@ -143,9 +134,6 @@ export async function handleWorkspaceRoutes(
     if (!updated) {
       return json({ error: "Workspace not found" }, 404);
     }
-    if (!config.mock) {
-      renameAntigravityProject(updated.path, updated.name);
-    }
     broadcast({ type: "workspace_updated", workspace: updated });
     return json({ workspace: updated });
   }
@@ -157,9 +145,6 @@ export async function handleWorkspaceRoutes(
     const updated = store.setWorkspaceArchived(parts[1]!, archived);
     if (!updated) {
       return json({ error: "Workspace not found" }, 404);
-    }
-    if (!config.mock) {
-      setAntigravityProjectArchived(updated.path, archived);
     }
     broadcast({ type: "workspace_updated", workspace: updated });
     return json({ workspace: updated });

@@ -287,7 +287,7 @@ export class AcpClient implements AcpSessionHandle {
     };
     const client = await AcpClient.launchAndInitialize({
       ...options,
-      autoApprove: true,
+      autoApprove: false,
       callbacks: noopCallbacks,
     });
     try {

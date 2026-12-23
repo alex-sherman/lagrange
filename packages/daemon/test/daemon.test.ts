@@ -679,7 +679,7 @@ describe("full-text message search & /config endpoints", () => {
       const initial = (await getRes.json()) as {
         config: { autoApprove: boolean; scanDepth: number; publicHost?: string };
       };
-      expect(initial.config.autoApprove).toBe(true);
+      expect(initial.config.autoApprove).toBe(false);
       expect(initial.config.scanDepth).toBe(3);
 
       const postRes = await fetch(`${base}/config`, {
@@ -688,7 +688,7 @@ describe("full-text message search & /config endpoints", () => {
         body: JSON.stringify({
           publicHost: "https://lagrange.example.com",
           scanDepth: 5,
-          autoApprove: false,
+          autoApprove: true,
         }),
       });
       expect(postRes.status).toBe(200);
@@ -699,7 +699,7 @@ describe("full-text message search & /config endpoints", () => {
       expect(updated.restartRequired).toBe(false);
       expect(updated.config.publicHost).toBe("https://lagrange.example.com");
       expect(updated.config.scanDepth).toBe(5);
-      expect(updated.config.autoApprove).toBe(false);
+      expect(updated.config.autoApprove).toBe(true);
 
       // Verify /lan-info immediately reflects the updated publicHost
       const lanRes = await fetch(`${base}/lan-info`, { headers });
