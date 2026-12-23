@@ -260,6 +260,9 @@ export async function handleSessionRoutes(
   if (parts[2] === "events" && req.method === "GET") {
     const beforeParam = url.searchParams.get("before");
     const limitParam = url.searchParams.get("limit");
+    if (beforeParam === null) {
+      sessions.ensureHydrated(sessionId);
+    }
     if (beforeParam !== null || limitParam !== null) {
       const parsedBefore = beforeParam !== null ? Number(beforeParam) : undefined;
       const beforeSeq =

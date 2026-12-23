@@ -149,6 +149,7 @@ export function useSessionEvents({
     if (!client || !activeSessionId) {
       return;
     }
+    client.ensureConnected();
     subscribeWithLastSeq(client, activeSessionId);
     void client.markRead(activeSessionId);
     return () => {
@@ -165,9 +166,23 @@ export function useSessionEvents({
 
     const replayMissed = async () => {
       const activeId = activeSessionIdRef.current;
-      const existing = activeId ? (eventsRef.current[activeId] ?? []) : [];
+      if (!activeId) {
+        return;
+      }
+      const existing = eventsRef.current[activeId] ?? [];
       const lastSeq = existing[existing.length - 1]?.seq ?? 0;
-      if (!activeId || lastSeq <= 0) {
+      if (lastSeq <= 0) {
+        const page = await client
+          .listEventsPage(activeId, { limit: INITIAL_MESSAGE_LIMIT })
+          .catch(() => null);
+        if (page && page.events.length > 0) {
+          setEventsBySession((prev) =>
+            (prev[activeId]?.length ?? 0) > 0
+              ? appendMissedEvents(prev, activeId, page.events)
+              : { ...prev, [activeId]: page.events },
+          );
+          setHasMoreBySession((prev) => ({ ...prev, [activeId]: page.hasMore }));
+        }
         return;
       }
       const missedPage = await client.listEventsPage(activeId, { since: lastSeq }).catch(() => null);

@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   errorMessage,
   type AccountQuota,
@@ -211,11 +211,18 @@ function ConfigDropdown({
     </span>
   );
 
+  const handleOpenChange = useCallback((open: boolean) => {
+    setMenuOpen(open);
+    if (!open) {
+      setHovered(false);
+    }
+  }, []);
+
   const dropdown = (
     <Dropdown
       label={label}
       title={isModel ? undefined : option.name}
-      onOpenChange={isModel ? setMenuOpen : undefined}
+      onOpenChange={isModel ? handleOpenChange : undefined}
     >
       {(close) =>
         option.options.map((choice) => {
