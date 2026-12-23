@@ -242,10 +242,13 @@
   border-color: var(--text-heading);
 }
 
-:root[data-theme^="minimal-"] .status-dot.running,
 :root[data-theme^="minimal-"] .status-dot.needs_approval,
 :root[data-theme^="minimal-"] .tool-activity-dot.running {
   box-shadow: none;
+}
+
+:root[data-theme^="minimal-"] .orbit-indicator-glow {
+  display: none;
 }
 
 :root[data-theme^="minimal-"] .chat-indicator.discord,

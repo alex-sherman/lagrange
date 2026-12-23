@@ -6,6 +6,7 @@ import type {
   SessionVcsStatus,
   Workspace,
 } from "@lagrange/shared";
+import { OrbitIndicator } from "./OrbitIndicator";
 import { VcsIndicators } from "./VcsIndicators";
 
 function normalizeFsPath(p: string): string {
@@ -23,21 +24,23 @@ export interface SessionRowMeta {
   vcsStatusBySession?: Record<string, SessionVcsStatus>;
 }
 
-export function sessionDotClass(s: SessionSummary): string | null {
+type SessionStatusKind = "needs_approval" | "running" | "error" | "unread";
+
+function sessionStatusKind(s: SessionSummary): SessionStatusKind | null {
   if (s.archived) {
     return null;
   }
   if (s.status === "needs_approval") {
-    return "status-dot needs_approval";
+    return "needs_approval";
   }
   if (s.status === "running") {
-    return "status-dot running";
+    return "running";
   }
   if (s.status === "error") {
-    return "status-dot error";
+    return "error";
   }
   if (s.unread) {
-    return "status-dot unread";
+    return "unread";
   }
   return null;
 }
@@ -89,7 +92,7 @@ export const SessionRow = forwardRef<HTMLButtonElement, SessionRowProps>(functio
   const isWorktree = isSessionInWorktree(session, workspace);
   const chatBindings = meta?.chatBindingsBySession?.[session.id];
   const vcsStatus = meta?.vcsStatusBySession?.[session.id];
-  const dot = sessionDotClass(session);
+  const statusKind = sessionStatusKind(session);
   const platformGroups: Array<{ platform: ChatPlatform; items: ChatBinding[] }> = [];
   if (chatBindings && chatBindings.length > 0) {
     for (const platform of ["discord", "slack"] as const) {
@@ -141,7 +144,7 @@ export const SessionRow = forwardRef<HTMLButtonElement, SessionRowProps>(functio
         </span>
         {subtitle && <span className="modal-row-sub">· {subtitle}</span>}
       </div>
-      {(hasVcs || hasChat || badge || dot) && (
+      {(hasVcs || hasChat || badge || statusKind) && (
         <div className="session-item-meta">
           {hasVcs && <VcsIndicators status={vcsStatus} />}
           {platformGroups.map(({ platform, items }) => {
@@ -159,7 +162,11 @@ export const SessionRow = forwardRef<HTMLButtonElement, SessionRowProps>(functio
             );
           })}
           {badge && <span className="kbd">{badge}</span>}
-          {dot && <span className={dot} />}
+          {statusKind === "running" || statusKind === "unread" ? (
+            <OrbitIndicator working={statusKind === "running"} />
+          ) : statusKind ? (
+            <span className={`status-dot ${statusKind}`} />
+          ) : null}
         </div>
       )}
     </button>
