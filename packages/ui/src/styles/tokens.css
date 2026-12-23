@@ -5,7 +5,7 @@
   --bg-card: #1b1a18;
   --bg-card-surface: linear-gradient(180deg, #1d1c1a 0%, #171615 100%);
   --bg-hover: rgba(255, 250, 242, 0.055);
-  --accent: #34d399;
+  --accent: #56d760;
   --green-forest: color-mix(in srgb, var(--accent) 62%, #000000);
   --green-neon: var(--accent);
   --green-text: color-mix(in srgb, var(--accent) 88%, #ffffff);

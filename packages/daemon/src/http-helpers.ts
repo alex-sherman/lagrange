@@ -3,7 +3,12 @@ import path from "node:path";
 import type { SessionArtifact } from "@lagrange/shared";
 import { antigravityDataPath, readJsonFile } from "./utils";
 
+const WEB_DIST_DIR = path.resolve(import.meta.dir, "../../web/dist");
 const MOBILE_DIST_DIR = path.resolve(import.meta.dir, "../../mobile/dist");
+
+function resolveWebDistDir(): string {
+  return existsSync(path.join(WEB_DIST_DIR, "index.html")) ? WEB_DIST_DIR : MOBILE_DIST_DIR;
+}
 
 export const STATIC_CONTENT_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -162,7 +167,7 @@ export function listSessionArtifactsOnDisk(
   return artifacts;
 }
 
-export async function tryServeMobileWebApp(
+export async function tryServeWebApp(
   req: Request,
   url: URL,
   daemonToken: string,
@@ -177,15 +182,16 @@ export async function tryServeMobileWebApp(
     return null;
   }
 
+  const distDir = resolveWebDistDir();
   const relPath = url.pathname.slice("/app/".length) || "index.html";
-  const resolved = path.resolve(MOBILE_DIST_DIR, relPath);
-  if (!isWithinDir(MOBILE_DIST_DIR, resolved)) {
+  const resolved = path.resolve(distDir, relPath);
+  if (!isWithinDir(distDir, resolved)) {
     return new Response("Forbidden", { status: 403 });
   }
   if (!existsSync(resolved)) {
     if (relPath === "index.html") {
       return new Response(
-        "Lagrange mobile web bundle not built yet. Run `bun run build:mobile` on your desktop.",
+        "Lagrange web bundle not built yet. Run `bun run build:web` (or `bun run build:mobile`).",
         { status: 503, headers: { "Content-Type": "text/plain; charset=utf-8" } },
       );
     }

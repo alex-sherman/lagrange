@@ -29,7 +29,7 @@ import {
   writeDaemonInfo,
 } from "./config";
 import { getWorkspaceVcsStatus } from "./git";
-import { json, tryServeMobileWebApp } from "./http-helpers";
+import { json, tryServeWebApp } from "./http-helpers";
 import { logLine } from "./logger";
 import { spawnDetachedProcess } from "./proc";
 import { handleChatRoutes } from "./routes/chat";
@@ -365,9 +365,9 @@ export function startDaemonServer(options: {
         return json({ ok: true, pid: process.pid, mock: options.config.mock });
       }
 
-      const mobileRes = await tryServeMobileWebApp(req, url, token);
-      if (mobileRes) {
-        return mobileRes;
+      const webRes = await tryServeWebApp(req, url, token);
+      if (webRes) {
+        return webRes;
       }
 
       if (!isAuthorized(req, url)) {

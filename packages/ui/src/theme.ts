@@ -30,7 +30,7 @@ export interface MinimalFontOption {
   description: string;
 }
 
-export const DEFAULT_ACCENT_COLOR = "#34d399";
+export const DEFAULT_ACCENT_COLOR = "#56d760";
 
 export const MINIMAL_FONT_OPTIONS: readonly MinimalFontOption[] = [
   {

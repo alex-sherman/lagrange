@@ -11,6 +11,7 @@
     "daemon:mock": "bun run packages/daemon/src/index.ts --mock",
     "build:desktop": "bun run packages/desktop/scripts/build.ts",
     "build:mobile": "bun run packages/mobile/scripts/build.ts",
+    "build:web": "bun run packages/web/scripts/build.ts",
     "mobile:sync": "bun run --cwd packages/mobile cap:sync",
     "desktop": "bun run build:desktop && bun run --cwd packages/desktop start",
     "desktop:icons": "bun run packages/desktop/scripts/generate-icons.ts",

@@ -56,6 +56,7 @@ function AppInner({ platform }: AppProps) {
     stepSidebarFontSizeDelta,
   } = useTheme();
   const isMobile = platform.kind === "mobile";
+  const canEditConnection = isMobile || Boolean(platform.saveConnection);
   const isCompact = useIsCompactViewport(isMobile);
   const isTabletOrWider = useMediaQuery("(min-width: 700px)");
   const shouldAutoFocusComposer = !isMobile || isTabletOrWider;
@@ -410,7 +411,7 @@ function AppInner({ platform }: AppProps) {
     );
   }
 
-  if (isMobile && (!daemon.connection || daemon.editingConnection || daemon.bootError)) {
+  if (canEditConnection && (!daemon.connection || daemon.editingConnection || daemon.bootError)) {
     return (
       <ConnectionScreen
         initialConnection={daemon.connection}
@@ -649,7 +650,7 @@ function AppInner({ platform }: AppProps) {
           onChangeFontSizeDelta={setFontSizeDelta}
           sidebarFontSizeDelta={sidebarFontSizeDelta}
           onChangeSidebarFontSizeDelta={setSidebarFontSizeDelta}
-          onEditConnection={isMobile ? openConnectionEditor : undefined}
+          onEditConnection={canEditConnection ? openConnectionEditor : undefined}
           onConfigSaved={applyDaemonConfig}
           onClose={() => setModalMode(null)}
         />

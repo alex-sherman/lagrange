@@ -72,6 +72,20 @@
         "@types/three": "^0.187.0",
       },
     },
+    "packages/web": {
+      "name": "@lagrange/web",
+      "version": "0.1.0",
+      "dependencies": {
+        "@lagrange/shared": "workspace:*",
+        "@lagrange/ui": "workspace:*",
+        "react": "^19.1.0",
+        "react-dom": "^19.1.0",
+      },
+      "devDependencies": {
+        "@types/react": "^19.1.0",
+        "@types/react-dom": "^19.1.0",
+      },
+    },
   },
   "trustedDependencies": [
     "electron",
@@ -120,6 +134,8 @@
     "@lagrange/shared": ["@lagrange/shared@workspace:packages/shared"],
 
     "@lagrange/ui": ["@lagrange/ui@workspace:packages/ui"],
+
+    "@lagrange/web": ["@lagrange/web@workspace:packages/web"],
 
     "@sindresorhus/is": ["@sindresorhus/is@4.6.0", "", {}, "sha512-t09vSN3MdfsyCHoFcTRCH/iUtG7OJ0CsjzB8cjAmKc/va/kIgeDI/TxsigdncE/4be734m0cvIYwNaV4i2XqAw=="],
 

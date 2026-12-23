@@ -28,6 +28,9 @@
     "packages/desktop/scripts/**/*.ts",
     "packages/mobile/src/**/*.ts",
     "packages/mobile/src/**/*.tsx",
-    "packages/mobile/scripts/**/*.ts"
+    "packages/mobile/scripts/**/*.ts",
+    "packages/web/src/**/*.ts",
+    "packages/web/src/**/*.tsx",
+    "packages/web/scripts/**/*.ts"
   ]
 }
