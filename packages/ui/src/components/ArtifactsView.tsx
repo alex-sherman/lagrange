@@ -140,6 +140,9 @@ export const ArtifactsView = memo(function ArtifactsView({
       if (isTypingTarget(e.target)) {
         return;
       }
+      if (e.target instanceof HTMLElement && e.target.closest(".config-menu")) {
+        return;
+      }
 
       if (e.key === "Escape") {
         e.preventDefault();
@@ -180,6 +183,7 @@ export const ArtifactsView = memo(function ArtifactsView({
               }
               title={activeArtifact.name}
               triggerClassName="artifact-dropdown-trigger"
+              dropdownId="panel-top"
               menuDown
               resetOn={open}
             >

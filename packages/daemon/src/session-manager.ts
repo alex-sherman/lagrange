@@ -69,7 +69,7 @@ function isCompactPrompt(text: string): boolean {
   return /^\/compact(?:\s|$)/i.test(text.trim());
 }
 
-const DEFAULT_MAX_IDLE_HANDLES = 1;
+const DEFAULT_MAX_IDLE_HANDLES = 2;
 const DEFAULT_IDLE_TIMEOUT_MS = 20 * 60_000;
 const DEFAULT_REAP_INTERVAL_MS = 60_000;
 
@@ -83,6 +83,7 @@ export interface SessionManagerOptions {
     sessionId: string;
     cwd: string;
     resumeAcpSessionId: string | null;
+    forkFromAcpSessionId?: string | null;
     loadHistory: boolean;
     callbacks: AcpClientCallbacks;
   }) => Promise<AcpSessionHandle> | AcpSessionHandle;
@@ -274,6 +275,61 @@ export class SessionManager {
     return created;
   }
 
+  async forkSession(parentSessionId: string, replace = false): Promise<SessionSummary | null> {
+    const parent = this.store.getSession(parentSessionId);
+    if (!parent) {
+      return null;
+    }
+    const existing = this.store.getChildSession(parentSessionId);
+    if (existing) {
+      if (!replace) {
+        return this.hydrateSummary(existing);
+      }
+      if (this.store.listEvents(existing.id, 1).length === 0) {
+        this.deleteSession(existing.id, true);
+      }
+    }
+
+    const initialConfig: Record<string, string> = {};
+    for (const opt of parent.configOptions) {
+      if (opt.id !== "mode") {
+        initialConfig[opt.id] = opt.currentValue;
+      }
+    }
+
+    let created = this.store.createSession(
+      parent.workspaceId,
+      "New session",
+      parent.cwd,
+      false,
+      parent.id,
+    );
+    const initialPatch: Parameters<Store["updateSession"]>[1] = {};
+    if (parent.configOptions.length > 0) {
+      initialPatch.configOptions = parent.configOptions;
+    }
+    if (parent.contextUsage) {
+      initialPatch.contextUsage = parent.contextUsage;
+    }
+    if (Object.keys(initialPatch).length > 0) {
+      created = this.store.updateSession(created.id, initialPatch) ?? created;
+    }
+    if (Object.keys(initialConfig).length > 0) {
+      this.getLive(created.id).pendingConfig = initialConfig;
+    }
+    this.broadcastSession(created);
+
+    if (parent.acpSessionId || this.config.mock) {
+      try {
+        await this.ensureHandle(created.id, false, parent.acpSessionId);
+      } catch (err) {
+        this.deleteSession(created.id, false);
+        throw err;
+      }
+    }
+    return this.getSession(created.id);
+  }
+
   async listAcpSessions(cwd: string): Promise<AcpListedSession[]> {
     if (this.config.mock) return [];
     return AcpClient.listSessions({
@@ -385,7 +441,7 @@ export class SessionManager {
         continue;
       }
       let shouldPrune = hiddenIds.has(acpId);
-      if (!shouldPrune && existingConvProjects !== null) {
+      if (!shouldPrune && !existing.parentSessionId && existingConvProjects !== null) {
         if (!existingConvProjects.has(acpId)) {
           shouldPrune = true;
         } else {
@@ -496,7 +552,7 @@ export class SessionManager {
       return;
     }
     const session = this.store.getSession(sessionId);
-    if (!session?.acpSessionId) {
+    if (!session?.acpSessionId || session.parentSessionId) {
       return;
     }
     const title = readAntigravityTitle(this.config.appDataDir, session.acpSessionId);
@@ -541,7 +597,7 @@ export class SessionManager {
 
   ensureHydrated(sessionId: string): void {
     const session = this.store.getSession(sessionId);
-    if (!session?.acpSessionId || this.config.mock) {
+    if (!session?.acpSessionId || session.parentSessionId || this.config.mock) {
       return;
     }
     this.syncTitleFromAntigravity(sessionId);
@@ -562,11 +618,12 @@ export class SessionManager {
 
     if (transcript) {
       if (transcript.unchanged) {
-        this.syncModelFromTranscript(sessionId);
+        if (session.configOptions.length === 0) {
+          this.syncModelFromTranscript(sessionId);
+        }
         return;
       }
       this.transcriptMtime.set(sessionId, transcript.mtimeMs);
-      this.syncModelFromTranscript(sessionId, transcript.lastModel);
       if (transcript.events.length > 0) {
         if (live?.handle) {
           // Ignore transcript flushes from our own local turn or background tasks/subagents
@@ -594,7 +651,16 @@ export class SessionManager {
             live.handle = null;
           }
         }
+        if (
+          session.configOptions.length === 0 ||
+          prevMtime > 0 ||
+          transcript.mtimeMs > lastEventTs + 1500
+        ) {
+          this.syncModelFromTranscript(sessionId, transcript.lastModel);
+        }
         this.replaceAndBroadcastEvents(sessionId, transcript.events);
+      } else if (session.configOptions.length === 0) {
+        this.syncModelFromTranscript(sessionId, transcript.lastModel);
       }
       return;
     }
@@ -665,6 +731,9 @@ export class SessionManager {
   }
 
   deleteSession(sessionId: string, rememberDeletedAcp = true): boolean {
+    for (const child of this.store.listChildSessions(sessionId)) {
+      this.deleteSession(child.id, rememberDeletedAcp);
+    }
     const existing = this.store.getSession(sessionId);
     const live = this.live.get(sessionId);
     if (live) {
@@ -678,7 +747,7 @@ export class SessionManager {
         if (existing?.acpSessionId) {
           cleanAgyConversation(this.config.agyPath, existing.acpSessionId);
         }
-        if (existing?.cwd) {
+        if (existing?.cwd && !existing.parentSessionId) {
           const workspace = this.store.getWorkspace(existing.workspaceId);
           const cwdKey = pathKey(existing.cwd);
           const sharedByAnother = this.store
@@ -699,7 +768,11 @@ export class SessionManager {
     this.broadcast({ type: "session_event", event }, event.sessionId);
   }
 
-  private async ensureHandle(sessionId: string, loadHistory = false): Promise<AcpSessionHandle> {
+  private async ensureHandle(
+    sessionId: string,
+    loadHistory = false,
+    forkFromAcpSessionId?: string | null,
+  ): Promise<AcpSessionHandle> {
     const live = this.getLive(sessionId);
     if (live.handle) {
       this.touchLive(live);
@@ -852,6 +925,7 @@ export class SessionManager {
             sessionId,
             cwd: sessionCwd,
             resumeAcpSessionId: session.acpSessionId,
+            forkFromAcpSessionId: forkFromAcpSessionId ?? null,
             loadHistory,
             callbacks,
           })
@@ -862,6 +936,7 @@ export class SessionManager {
               appDataDir: this.config.appDataDir,
               cwd: sessionCwd,
               resumeAcpSessionId: session.acpSessionId,
+              forkFromAcpSessionId: forkFromAcpSessionId ?? null,
               loadHistory,
               autoApprove: this.config.autoApprove,
               mcpServers,

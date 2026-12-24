@@ -382,6 +382,14 @@ export class LagrangeClient {
     return this.request<SessionEventsPage>(`/sessions/${sessionId}/events?${q.toString()}`);
   }
 
+  async forkSession(sessionId: string, replace = false): Promise<SessionSummary> {
+    const res = await this.request<{ session: SessionSummary }>(`/sessions/${sessionId}/fork`, {
+      method: "POST",
+      body: JSON.stringify({ replace }),
+    });
+    return res.session;
+  }
+
   async sendPrompt(sessionId: string, payload: PromptPayload): Promise<SessionSummary> {
     const res = await this.request<{ session: SessionSummary }>(`/sessions/${sessionId}/prompt`, {
       method: "POST",

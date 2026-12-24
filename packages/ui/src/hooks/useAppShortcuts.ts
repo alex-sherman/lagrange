@@ -9,6 +9,11 @@ import {
 
 export type ModalMode = null | "sessions" | "commands" | "import" | "mobile-info" | "settings";
 
+function isSideChatFocused(): boolean {
+  const sideEl = document.querySelector<HTMLElement>(".side-chat-view");
+  return Boolean(sideEl && document.activeElement && sideEl.contains(document.activeElement));
+}
+
 interface AppCommand extends PaletteCommand {
   hotkey?: { key: string; shift?: boolean; alt?: boolean };
   onHotkey?: () => void;
@@ -22,6 +27,7 @@ interface UseAppShortcutsOptions {
   activeSessionResolved: boolean;
   sidebarMode: "projects" | "inbox";
   artifactsOpen: boolean;
+  forkOpen: boolean;
   isMobile: boolean;
   isCompact: boolean;
   canPickWorkspaceFolder: boolean;
@@ -31,6 +37,14 @@ interface UseAppShortcutsOptions {
   onToggleReview: () => void;
   onOpenArtifacts: () => void;
   onCloseArtifacts: () => void;
+  onOpenFork: () => void;
+  onRefork: () => void;
+  onCloseFork: () => void;
+  onFocusForkComposer: () => void;
+  onArchiveSideChat: () => void;
+  onSwapPanelFocus: () => void;
+  onOpenPanelDropdown: () => void;
+  onOpenModelPicker: () => void;
   onToggleSidebar: () => void;
   onToggleSidebarMode: () => void;
   onCloseSidebar: () => void;
@@ -59,6 +73,7 @@ export function useAppShortcuts({
   activeSessionResolved,
   sidebarMode,
   artifactsOpen,
+  forkOpen,
   isMobile,
   isCompact,
   canPickWorkspaceFolder,
@@ -68,6 +83,14 @@ export function useAppShortcuts({
   onToggleReview,
   onOpenArtifacts,
   onCloseArtifacts,
+  onOpenFork,
+  onRefork,
+  onCloseFork,
+  onFocusForkComposer,
+  onArchiveSideChat,
+  onSwapPanelFocus,
+  onOpenPanelDropdown,
+  onOpenModelPicker,
   onToggleSidebar,
   onToggleSidebarMode,
   onCloseSidebar,
@@ -146,6 +169,36 @@ export function useAppShortcuts({
         },
       },
       {
+        id: "toggle-fork",
+        label: "Fork Conversation to Side Panel",
+        shortcut: "Ctrl+Shift+T",
+        hotkey: { key: "t", shift: true },
+        run: () => {
+          if (forkOpen) {
+            onCloseFork();
+          } else if (activeSessionId) {
+            onOpenFork();
+            if (isCompact) {
+              onCloseSidebar();
+            }
+          }
+        },
+        onHotkey: () => {
+          if (forkOpen) {
+            if (isSideChatFocused()) {
+              onCloseFork();
+            } else {
+              onFocusForkComposer();
+            }
+          } else if (activeSessionId) {
+            onOpenFork();
+            if (isCompact) {
+              onCloseSidebar();
+            }
+          }
+        },
+      },
+      {
         id: "toggle-sidebar",
         label: "Toggle Sidebar",
         shortcut: "Ctrl+B",
@@ -166,8 +219,34 @@ export function useAppShortcuts({
         shortcut: "Ctrl+N",
         hotkey: { key: "n" },
         run: onNewSession,
+        onHotkey: () => {
+          if (forkOpen && isSideChatFocused()) {
+            onRefork();
+          } else {
+            onNewSession();
+          }
+        },
       },
     ];
+
+    if (artifactsOpen || forkOpen) {
+      list.push(
+        {
+          id: "swap-panel-focus",
+          label: "Swap Focus Between Main & Side Panel",
+          shortcut: "Ctrl+Tab",
+          hotkey: { key: "tab" },
+          run: onSwapPanelFocus,
+        },
+        {
+          id: "open-panel-dropdown",
+          label: forkOpen ? "Switch Side Chat" : "Switch Artifact",
+          shortcut: "Ctrl+Shift+K",
+          hotkey: { key: "k", shift: true },
+          run: onOpenPanelDropdown,
+        },
+      );
+    }
 
     if (canPickWorkspaceFolder) {
       list.push({
@@ -238,6 +317,20 @@ export function useAppShortcuts({
         shortcut: "Ctrl+Alt+A",
         hotkey: { key: "a", alt: true },
         run: onToggleArchiveActive,
+        onHotkey: () => {
+          if (forkOpen && isSideChatFocused()) {
+            onArchiveSideChat();
+          } else {
+            onToggleArchiveActive();
+          }
+        },
+      },
+      {
+        id: "open-model-picker",
+        label: "Open Model Picker",
+        shortcut: "Ctrl+/",
+        hotkey: { key: "/" },
+        run: onOpenModelPicker,
       },
       {
         id: "resolve-session",
@@ -313,6 +406,7 @@ export function useAppShortcuts({
     activeSessionId,
     activeSessionArchived,
     artifactsOpen,
+    forkOpen,
     isMobile,
     isCompact,
     canPickWorkspaceFolder,
@@ -322,6 +416,14 @@ export function useAppShortcuts({
     onToggleReview,
     onOpenArtifacts,
     onCloseArtifacts,
+    onOpenFork,
+    onRefork,
+    onCloseFork,
+    onFocusForkComposer,
+    onArchiveSideChat,
+    onSwapPanelFocus,
+    onOpenPanelDropdown,
+    onOpenModelPicker,
     onToggleSidebar,
     onCloseSidebar,
     onEditConnection,

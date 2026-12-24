@@ -26,6 +26,7 @@ interface SessionRow {
   id: string;
   workspace_id: string;
   acp_session_id: string | null;
+  parent_session_id: string | null;
   cwd: string | null;
   title: string;
   title_locked: number;
@@ -75,6 +76,7 @@ export class Store {
         id TEXT PRIMARY KEY,
         workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
         acp_session_id TEXT,
+        parent_session_id TEXT REFERENCES sessions(id) ON DELETE CASCADE,
         cwd TEXT,
         title TEXT NOT NULL,
         title_locked INTEGER NOT NULL DEFAULT 0,
@@ -133,6 +135,7 @@ export class Store {
       ["pinned", "INTEGER NOT NULL DEFAULT 0"],
       ["pinned_order", "INTEGER"],
       ["resolved", "INTEGER NOT NULL DEFAULT 0"],
+      ["parent_session_id", "TEXT"],
     ];
     for (const [col, def] of migrations) {
       if (!cols.has(col)) {
@@ -164,6 +167,7 @@ export class Store {
       id: row.id,
       workspaceId: row.workspace_id,
       acpSessionId: row.acp_session_id,
+      parentSessionId: row.parent_session_id ?? null,
       cwd: row.cwd ?? null,
       title: row.title,
       status: row.status as SessionStatus,
@@ -293,6 +297,24 @@ export class Store {
     return row ? this.toSession(row) : null;
   }
 
+  getChildSession(parentSessionId: string): SessionSummary | null {
+    const row = this.db
+      .query<SessionRow, [string]>(
+        "SELECT * FROM sessions WHERE parent_session_id = ? AND archived = 0 ORDER BY updated_at DESC, created_at DESC LIMIT 1",
+      )
+      .get(parentSessionId);
+    return row ? this.toSession(row) : null;
+  }
+
+  listChildSessions(parentSessionId: string): SessionSummary[] {
+    const rows = this.db
+      .query<SessionRow, [string]>(
+        "SELECT * FROM sessions WHERE parent_session_id = ? ORDER BY updated_at DESC, created_at DESC",
+      )
+      .all(parentSessionId);
+    return rows.map((r) => this.toSession(r));
+  }
+
   isAcpSessionDeleted(acpSessionId: string): boolean {
     const row = this.db
       .query<{ acp_session_id: string }, [string]>(
@@ -375,16 +397,19 @@ export class Store {
     title = "New session",
     cwd?: string | null,
     lockTitle = false,
+    parentSessionId?: string | null,
   ): SessionSummary {
     const id = crypto.randomUUID();
     const now = Date.now();
     const resolvedCwd = cwd ? path.resolve(cwd) : null;
     this.db.run(
-      `INSERT INTO sessions (id, workspace_id, acp_session_id, cwd, title, title_locked, status, unread, archived, config_options, touched_files, created_at, updated_at)
-       VALUES (?, ?, NULL, ?, ?, ?, 'idle', 0, 0, '[]', '[]', ?, ?)`,
-      [id, workspaceId, resolvedCwd, title, lockTitle ? 1 : 0, now, now],
+      `INSERT INTO sessions (id, workspace_id, acp_session_id, parent_session_id, cwd, title, title_locked, status, unread, archived, config_options, touched_files, created_at, updated_at)
+       VALUES (?, ?, NULL, ?, ?, ?, ?, 'idle', 0, 0, '[]', '[]', ?, ?)`,
+      [id, workspaceId, parentSessionId ?? null, resolvedCwd, title, lockTitle ? 1 : 0, now, now],
     );
-    this.db.run("UPDATE workspaces SET updated_at = ? WHERE id = ?", [now, workspaceId]);
+    if (!parentSessionId) {
+      this.db.run("UPDATE workspaces SET updated_at = ? WHERE id = ?", [now, workspaceId]);
+    }
     return this.getSession(id)!;
   }
 
@@ -666,7 +691,8 @@ export class Store {
                 json_extract(e.payload, '$.text') AS text
          FROM events e
          JOIN sessions s ON s.id = e.session_id
-         WHERE e.type IN ('user_message', 'agent_message_chunk')
+         WHERE s.parent_session_id IS NULL
+           AND e.type IN ('user_message', 'agent_message_chunk')
            AND instr(lower(json_extract(e.payload, '$.text')), ?) > 0
          ORDER BY e.ts DESC, e.seq DESC
          LIMIT ?`,

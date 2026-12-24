@@ -396,8 +396,18 @@
 }
 
 .context-menu-item:hover,
-.config-menu-item:hover {
+.config-menu-item:hover,
+.config-menu-item:focus-visible,
+.config-menu-item:focus {
   background: var(--bg-hover);
+  color: var(--text-heading);
+  outline: none;
+}
+
+.config-menu-item.active:focus-visible,
+.config-menu-item.active:focus {
+  background: var(--green-tile);
+  border-color: var(--green-neon);
   color: var(--text-heading);
 }
 

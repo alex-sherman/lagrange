@@ -190,6 +190,7 @@ export class AcpClient implements AcpSessionHandle {
     appDataDir?: string;
     cwd: string;
     resumeAcpSessionId?: string | null;
+    forkFromAcpSessionId?: string | null;
     loadHistory?: boolean;
     autoApprove: boolean;
     mcpServers?: AcpMcpServerConfig[];
@@ -212,7 +213,14 @@ export class AcpClient implements AcpSessionHandle {
 
     let sessionRes: Record<string, unknown> | undefined;
     try {
-      if (options.resumeAcpSessionId) {
+      if (options.forkFromAcpSessionId) {
+        sessionRes = (await client.request("session/fork", {
+          sessionId: options.forkFromAcpSessionId,
+          cwd: options.cwd,
+          mcpServers,
+          ...meta,
+        })) as Record<string, unknown>;
+      } else if (options.resumeAcpSessionId) {
         const params = {
           sessionId: options.resumeAcpSessionId,
           cwd: options.cwd,

@@ -222,6 +222,7 @@ function ConfigDropdown({
     <Dropdown
       label={label}
       title={isModel ? undefined : option.name}
+      dropdownId={option.id}
       onOpenChange={isModel ? handleOpenChange : undefined}
     >
       {(close) =>

@@ -60,12 +60,14 @@ export function appendMissedEvents(
 interface UseSessionEventsOptions {
   client: LagrangeClient | null;
   activeSessionId: string | null;
+  secondarySessionId?: string | null;
   onRefresh: (client: LagrangeClient) => Promise<unknown>;
 }
 
 export function useSessionEvents({
   client,
   activeSessionId,
+  secondarySessionId = null,
   onRefresh,
 }: UseSessionEventsOptions) {
   const [eventsBySession, setEventsBySession] = useState<Record<string, SessionEvent[]>>({});
@@ -79,6 +81,8 @@ export function useSessionEvents({
   const loadingOlderRef = useRef<Set<string>>(new Set());
   const activeSessionIdRef = useRef<string | null>(null);
   activeSessionIdRef.current = activeSessionId;
+  const secondarySessionIdRef = useRef<string | null>(null);
+  secondarySessionIdRef.current = secondarySessionId;
   const onRefreshRef = useRef(onRefresh);
   onRefreshRef.current = onRefresh;
 
@@ -157,6 +161,19 @@ export function useSessionEvents({
     };
   }, [client, activeSessionId, subscribeWithLastSeq]);
 
+  // Subscribe to optional secondary (side-panel fork) session's event stream
+  useEffect(() => {
+    if (!client || !secondarySessionId || secondarySessionId === activeSessionId) {
+      return;
+    }
+    client.ensureConnected();
+    subscribeWithLastSeq(client, secondarySessionId);
+    void client.markRead(secondarySessionId);
+    return () => {
+      client.unsubscribeSession(secondarySessionId);
+    };
+  }, [client, secondarySessionId, activeSessionId, subscribeWithLastSeq]);
+
   // Refresh daemon state and replay missed events when resuming from background or reconnecting
   useEffect(() => {
     if (!client) {
@@ -164,31 +181,34 @@ export function useSessionEvents({
     }
     let lastRefresh = 0;
 
-    const replayMissed = async () => {
-      const activeId = activeSessionIdRef.current;
-      if (!activeId) {
-        return;
-      }
-      const existing = eventsRef.current[activeId] ?? [];
+    const replayForSession = async (sessionId: string) => {
+      const existing = eventsRef.current[sessionId] ?? [];
       const lastSeq = existing[existing.length - 1]?.seq ?? 0;
       if (lastSeq <= 0) {
         const page = await client
-          .listEventsPage(activeId, { limit: INITIAL_MESSAGE_LIMIT })
+          .listEventsPage(sessionId, { limit: INITIAL_MESSAGE_LIMIT })
           .catch(() => null);
         if (page && page.events.length > 0) {
           setEventsBySession((prev) =>
-            (prev[activeId]?.length ?? 0) > 0
-              ? appendMissedEvents(prev, activeId, page.events)
-              : { ...prev, [activeId]: page.events },
+            (prev[sessionId]?.length ?? 0) > 0
+              ? appendMissedEvents(prev, sessionId, page.events)
+              : { ...prev, [sessionId]: page.events },
           );
-          setHasMoreBySession((prev) => ({ ...prev, [activeId]: page.hasMore }));
+          setHasMoreBySession((prev) => ({ ...prev, [sessionId]: page.hasMore }));
         }
         return;
       }
-      const missedPage = await client.listEventsPage(activeId, { since: lastSeq }).catch(() => null);
+      const missedPage = await client.listEventsPage(sessionId, { since: lastSeq }).catch(() => null);
       if (missedPage && missedPage.events.length > 0) {
-        setEventsBySession((prev) => appendMissedEvents(prev, activeId, missedPage.events));
+        setEventsBySession((prev) => appendMissedEvents(prev, sessionId, missedPage.events));
       }
+    };
+
+    const replayMissed = async () => {
+      const ids = [activeSessionIdRef.current, secondarySessionIdRef.current].filter(
+        (id, idx, arr): id is string => Boolean(id) && arr.indexOf(id) === idx,
+      );
+      await Promise.all(ids.map((id) => replayForSession(id)));
     };
 
     const refreshAll = () => {
@@ -204,6 +224,10 @@ export function useSessionEvents({
       const activeId = activeSessionIdRef.current;
       if (activeId) {
         subscribeWithLastSeq(client, activeId);
+      }
+      const secondaryId = secondarySessionIdRef.current;
+      if (secondaryId && secondaryId !== activeId) {
+        subscribeWithLastSeq(client, secondaryId);
       }
       refreshAll();
     };

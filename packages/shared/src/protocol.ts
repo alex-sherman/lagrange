@@ -54,6 +54,7 @@ export interface SessionSummary {
   id: string;
   workspaceId: string;
   acpSessionId: string | null;
+  parentSessionId?: string | null;
   cwd: string | null;
   title: string;
   status: SessionStatus;

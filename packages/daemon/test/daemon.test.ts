@@ -1199,6 +1199,125 @@ describe("deferred daemon restart (POST /daemon/restart)", () => {
       rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   });
+
+  test("forkSession creates, resumes, replaces, and cascades delete", async () => {
+    const dir = path.join(tmpRoot, `fork-${crypto.randomUUID().slice(0, 8)}`);
+    mkdirSync(dir, { recursive: true });
+    const cfg = loadConfig(dir, { host: "127.0.0.1", port: 0, mock: true });
+    const srv = startDaemonServer({ dataDir: dir, config: cfg, token: "fork-tok" });
+    const headers = {
+      Authorization: "Bearer fork-tok",
+      "Content-Type": "application/json",
+    };
+    const base = `http://127.0.0.1:${srv.info.port}`;
+    try {
+      const { workspace } = (await (
+        await fetch(`${base}/workspaces`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ path: dir, name: "ForkWS" }),
+        })
+      ).json()) as { workspace: { id: string } };
+
+      const { session: parent } = (await (
+        await fetch(`${base}/sessions`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ workspaceId: workspace.id, title: "Main chat" }),
+        })
+      ).json()) as { session: { id: string } };
+
+      // Fork creates a child session linked to parent
+      const forkRes1 = await fetch(`${base}/sessions/${parent.id}/fork`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({}),
+      });
+      expect(forkRes1.status).toBe(201);
+      const { session: side1 } = (await forkRes1.json()) as {
+        session: { id: string; parentSessionId: string | null; acpSessionId: string | null };
+      };
+      expect(side1.parentSessionId).toBe(parent.id);
+      expect(side1.acpSessionId).toBeTruthy();
+
+      // Calling fork again without replace returns the existing child session
+      const { session: side1Again } = (await (
+        await fetch(`${base}/sessions/${parent.id}/fork`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({}),
+        })
+      ).json()) as { session: { id: string } };
+      expect(side1Again.id).toBe(side1.id);
+
+      // Calling fork with replace: true replaces an empty child (no pileup)
+      const { session: side2 } = (await (
+        await fetch(`${base}/sessions/${parent.id}/fork`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ replace: true }),
+        })
+      ).json()) as { session: { id: string; parentSessionId: string | null } };
+      expect(side2.id).not.toBe(side1.id);
+      expect(side2.parentSessionId).toBe(parent.id);
+      expect((await fetch(`${base}/sessions/${side1.id}`, { headers })).status).toBe(404);
+
+      // Once a side chat has messages, replace: true keeps it in history and stacks a fresh fork on top
+      await fetch(`${base}/sessions/${side2.id}/prompt`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ text: "Quick tangent question" }),
+      });
+      for (let i = 0; i < 40; i++) {
+        const res = (await (await fetch(`${base}/sessions/${side2.id}`, { headers })).json()) as {
+          session: { status: string; title: string };
+        };
+        if (res.session.status === "idle") {
+          expect(res.session.title.toLowerCase()).toBe("quick tangent question");
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      const { session: side3 } = (await (
+        await fetch(`${base}/sessions/${parent.id}/fork`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ replace: true }),
+        })
+      ).json()) as { session: { id: string; parentSessionId: string | null } };
+      expect(side3.id).not.toBe(side2.id);
+      expect((await fetch(`${base}/sessions/${side2.id}`, { headers })).status).toBe(200);
+
+      // Archiving a side chat hides it from getChildSession (so fork falls back to remaining unarchived child)
+      expect(
+        (
+          await fetch(`${base}/sessions/${side3.id}/archive`, {
+            method: "POST",
+            headers,
+            body: JSON.stringify({ archived: true }),
+          })
+        ).status,
+      ).toBe(200);
+      const { session: sideFallback } = (await (
+        await fetch(`${base}/sessions/${parent.id}/fork`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({}),
+        })
+      ).json()) as { session: { id: string } };
+      expect(sideFallback.id).toBe(side2.id);
+
+      // Deleting the parent session cascades and deletes all its side-chats (including archived ones)
+      expect(
+        (await fetch(`${base}/sessions/${parent.id}`, { method: "DELETE", headers })).status,
+      ).toBe(200);
+      expect((await fetch(`${base}/sessions/${side2.id}`, { headers })).status).toBe(404);
+      expect((await fetch(`${base}/sessions/${side3.id}`, { headers })).status).toBe(404);
+    } finally {
+      srv.stop();
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
 });
 
 describe("transcript model derivation", () => {

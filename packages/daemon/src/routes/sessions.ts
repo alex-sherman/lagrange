@@ -278,6 +278,13 @@ export async function handleSessionRoutes(
     return json({ events: store.listEvents(sessionId, since), hasMore: false });
   }
 
+  // /sessions/:id/fork
+  if (parts[2] === "fork" && req.method === "POST") {
+    const body = (await req.json().catch(() => ({}))) as { replace?: boolean };
+    const forked = await sessions.forkSession(sessionId, Boolean(body.replace));
+    return forked ? json({ session: forked }, 201) : json({ error: "Session not found" }, 404);
+  }
+
   // /sessions/:id/prompt
   if (parts[2] === "prompt" && req.method === "POST") {
     const body = (await req.json()) as PromptPayload;
