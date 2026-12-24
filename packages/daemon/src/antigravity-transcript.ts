@@ -1,9 +1,15 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import path from "node:path";
-import { extractQuestionsFromInput, type SessionEventPayload } from "@lagrange/shared";
+import {
+  extractQuestionsFromInput,
+  type ConfigOption,
+  type SessionEventPayload,
+} from "@lagrange/shared";
 import { antigravityDataPath } from "./utils";
 
 const USER_REQUEST_RE = /<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/;
+const DEFAULT_THOUGHT_LEVELS = ["medium", "xhigh", "high", "low"];
+const MODEL_TAIL_BYTES = 128 * 1024;
 
 function getAntigravityTranscriptPath(
   appDataDir: string,
@@ -164,11 +170,149 @@ export function getAntigravityTranscriptMtime(
   }
 }
 
+function getAntigravityCompactTranscriptPath(
+  appDataDir: string,
+  conversationId: string,
+): string | null {
+  if (!conversationId) {
+    return null;
+  }
+  const logsDir = antigravityDataPath(
+    appDataDir,
+    "brain",
+    conversationId,
+    ".system_generated",
+    "logs",
+  );
+  const compactPath = path.join(logsDir, "transcript.jsonl");
+  if (existsSync(compactPath)) {
+    return compactPath;
+  }
+  const fullPath = path.join(logsDir, "transcript_full.jsonl");
+  if (existsSync(fullPath)) {
+    return fullPath;
+  }
+  return null;
+}
+
+export function extractLastModelFromTranscript(raw: string): string | null {
+  const lines = raw.split(/\r?\n/);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i]?.trim();
+    if (!line || !line.includes('"PLANNER_RESPONSE"') || !line.includes('"model"')) {
+      continue;
+    }
+    try {
+      const entry = JSON.parse(line) as { type?: unknown; model?: unknown };
+      if (entry.type === "PLANNER_RESPONSE" && typeof entry.model === "string" && entry.model) {
+        return entry.model;
+      }
+    } catch {
+      // Partial line at chunk boundary or malformed JSON
+    }
+  }
+  return null;
+}
+
+export function readAntigravityTranscriptModel(
+  appDataDir: string,
+  conversationId: string,
+): string | null {
+  const transcriptPath = getAntigravityCompactTranscriptPath(appDataDir, conversationId);
+  if (!transcriptPath) {
+    return null;
+  }
+  try {
+    const size = statSync(transcriptPath).size;
+    if (size === 0) {
+      return null;
+    }
+    if (size <= MODEL_TAIL_BYTES) {
+      return extractLastModelFromTranscript(readFileSync(transcriptPath, "utf8"));
+    }
+    const fd = openSync(transcriptPath, "r");
+    try {
+      const buf = Buffer.allocUnsafe(MODEL_TAIL_BYTES);
+      const bytesRead = readSync(fd, buf, 0, MODEL_TAIL_BYTES, size - MODEL_TAIL_BYTES);
+      const tailModel = extractLastModelFromTranscript(buf.subarray(0, bytesRead).toString("utf8"));
+      if (tailModel) {
+        return tailModel;
+      }
+    } finally {
+      closeSync(fd);
+    }
+    return extractLastModelFromTranscript(readFileSync(transcriptPath, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+export function parseTranscriptModel(
+  rawModel: string,
+  options: ConfigOption[],
+): { model?: string; thoughtLevel?: string } {
+  const modelOpt = options.find((o) => o.id === "model");
+  if (!modelOpt) {
+    return {};
+  }
+  if (modelOpt.options.some((c) => c.value === rawModel)) {
+    return { model: rawModel };
+  }
+  const thoughtOpt = options.find((o) => o.id === "thought_level");
+  const levels = [
+    ...(thoughtOpt ? thoughtOpt.options.map((c) => c.value) : DEFAULT_THOUGHT_LEVELS),
+  ].sort((a, b) => b.length - a.length);
+  for (const level of levels) {
+    const suffix = `-${level}`;
+    if (!rawModel.endsWith(suffix)) {
+      continue;
+    }
+    const base = rawModel.slice(0, -suffix.length);
+    if (modelOpt.options.some((c) => c.value === base)) {
+      const matchedLevel = thoughtOpt?.options.some((c) => c.value === level) ? level : undefined;
+      return { model: base, thoughtLevel: matchedLevel };
+    }
+  }
+  return {};
+}
+
+export function applyTranscriptModelToConfigOptions(
+  options: ConfigOption[],
+  rawModel: string,
+): { options: ConfigOption[]; changed: boolean } {
+  const parsed = parseTranscriptModel(rawModel, options);
+  if (!parsed.model && !parsed.thoughtLevel) {
+    return { options, changed: false };
+  }
+  let changed = false;
+  const next = options.map((opt) => {
+    if (opt.id === "model" && parsed.model && opt.currentValue !== parsed.model) {
+      changed = true;
+      return { ...opt, currentValue: parsed.model };
+    }
+    if (
+      opt.id === "thought_level" &&
+      parsed.thoughtLevel &&
+      opt.currentValue !== parsed.thoughtLevel
+    ) {
+      changed = true;
+      return { ...opt, currentValue: parsed.thoughtLevel };
+    }
+    return opt;
+  });
+  return { options: next, changed };
+}
+
 export function readAntigravityTranscript(
   appDataDir: string,
   conversationId: string,
   sinceMtimeMs = 0,
-): { events: SessionEventPayload[]; mtimeMs: number; unchanged: boolean } | null {
+): {
+  events: SessionEventPayload[];
+  lastModel: string | null;
+  mtimeMs: number;
+  unchanged: boolean;
+} | null {
   const transcriptPath = getAntigravityTranscriptPath(appDataDir, conversationId);
   if (!transcriptPath) {
     return null;
@@ -176,11 +320,12 @@ export function readAntigravityTranscript(
   try {
     const mtimeMs = statSync(transcriptPath).mtimeMs;
     if (sinceMtimeMs > 0 && mtimeMs <= sinceMtimeMs) {
-      return { events: [], mtimeMs, unchanged: true };
+      return { events: [], lastModel: null, mtimeMs, unchanged: true };
     }
     const raw = readFileSync(transcriptPath, "utf8");
     return {
       events: parseAntigravityTranscript(raw),
+      lastModel: extractLastModelFromTranscript(raw),
       mtimeMs,
       unchanged: false,
     };

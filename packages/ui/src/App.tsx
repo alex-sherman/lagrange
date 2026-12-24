@@ -649,6 +649,7 @@ function AppInner({ platform }: AppProps) {
         <QuickSwitcher
           mode={modalMode}
           workspaces={ws.workspaces}
+          vcsStatusByWs={ws.vcsStatusByWs}
           sessions={ws.sessions}
           activeSessionId={ws.activeSessionId}
           sessionMeta={sessionMeta}

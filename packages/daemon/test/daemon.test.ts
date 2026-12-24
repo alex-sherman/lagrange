@@ -1,8 +1,13 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import type { SessionEvent, WsServerMessage } from "@lagrange/shared";
+import type { ConfigOption, SessionEvent, WsServerMessage } from "@lagrange/shared";
 import type { AcpClientCallbacks, AcpSessionHandle } from "../src/acp-client";
+import {
+  applyTranscriptModelToConfigOptions,
+  extractLastModelFromTranscript,
+  parseTranscriptModel,
+} from "../src/antigravity-transcript";
 import { loadConfig } from "../src/config";
 import { startDaemonServer, type RunningDaemon } from "../src/server";
 import { SessionManager } from "../src/session-manager";
@@ -1193,5 +1198,60 @@ describe("deferred daemon restart (POST /daemon/restart)", () => {
       srv.stop();
       rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
+  });
+});
+
+describe("transcript model derivation", () => {
+  const sampleOptions: ConfigOption[] = [
+    {
+      id: "model",
+      name: "Model",
+      category: "model",
+      currentValue: "gemini-4-neon",
+      options: [
+        { value: "gemini-4-neon", name: "Gemini Neon" },
+        { value: "gemini-helium", name: "Gemini Helium" },
+        { value: "claude-opus-5-5", name: "Claude Opus 5.5" },
+      ],
+    },
+    {
+      id: "thought_level",
+      name: "Thinking Level",
+      category: "thought_level",
+      currentValue: "medium",
+      options: [
+        { value: "low", name: "Low" },
+        { value: "medium", name: "Medium" },
+        { value: "high", name: "High" },
+        { value: "xhigh", name: "Extra" },
+      ],
+    },
+  ];
+
+  test("extracts latest PLANNER_RESPONSE model and maps model + thought_level", () => {
+    const raw = [
+      JSON.stringify({ type: "USER_INPUT", content: "<USER_REQUEST>hi</USER_REQUEST>" }),
+      JSON.stringify({ type: "PLANNER_RESPONSE", model: "gemini-4-neon-medium", content: "a" }),
+      JSON.stringify({ type: "GENERIC", content: "tool output" }),
+      JSON.stringify({ type: "PLANNER_RESPONSE", model: "gemini-helium-xhigh", content: "b" }),
+    ].join("\n");
+
+    const lastModel = extractLastModelFromTranscript(raw);
+    expect(lastModel).toBe("gemini-helium-xhigh");
+    expect(parseTranscriptModel("gemini-helium-xhigh", sampleOptions)).toEqual({
+      model: "gemini-helium",
+      thoughtLevel: "xhigh",
+    });
+    expect(parseTranscriptModel("claude-opus-5-5", sampleOptions)).toEqual({
+      model: "claude-opus-5-5",
+    });
+
+    const applied = applyTranscriptModelToConfigOptions(sampleOptions, "gemini-helium-xhigh");
+    expect(applied.changed).toBe(true);
+    expect(applied.options.find((o) => o.id === "model")?.currentValue).toBe("gemini-helium");
+    expect(applied.options.find((o) => o.id === "thought_level")?.currentValue).toBe("xhigh");
+
+    const unchanged = applyTranscriptModelToConfigOptions(applied.options, "gemini-helium-xhigh");
+    expect(unchanged.changed).toBe(false);
   });
 });

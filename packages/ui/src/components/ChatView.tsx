@@ -796,7 +796,14 @@ export function ChatView({
 
           if (item.kind === "tools") {
             const isLive = session.status === "running" && idx === timeline.length - 1;
-            return <ToolActivityBar key={item.key} calls={item.calls} active={isLive} />;
+            return (
+              <ToolActivityBar
+                key={item.key}
+                calls={item.calls}
+                active={isLive}
+                onStop={isLive ? onCancel : undefined}
+              />
+            );
           }
 
           if (item.kind === "question") {
@@ -832,7 +839,7 @@ export function ChatView({
 
         {session.status === "running" &&
           (timeline.length === 0 || timeline[timeline.length - 1]!.kind !== "tools") && (
-            <ToolActivityBar calls={[]} active={true} />
+            <ToolActivityBar calls={[]} active={true} onStop={onCancel} />
           )}
         </div>
       </div>
@@ -902,6 +909,7 @@ export function ChatView({
               ref={composerRef}
               rows={1}
               className="composer-textarea"
+              enterKeyHint="send"
               value={text}
               onChange={(e) => updateText(e.target.value)}
               onPaste={handlePaste}
@@ -932,36 +940,14 @@ export function ChatView({
                 )}
               </div>
 
-              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                {session.contextUsage && session.contextUsage.size > 0 && (
+              {session.contextUsage && session.contextUsage.size > 0 && (
+                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                   <ContextUsageRing
                     usage={session.contextUsage}
                     softLimit={contextSoftLimit}
                   />
-                )}
-                {session.status === "running" && (
-                  <button
-                    type="button"
-                    className="secondary-btn"
-                    title="Stop (Ctrl+.)"
-                    onClick={() => void onCancel()}
-                  >
-                    Stop
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="primary-btn"
-                  disabled={sending}
-                  onClick={() => void submit()}
-                >
-                  {sending && worktreePicker?.selection.mode === "new"
-                    ? "Creating..."
-                    : session.status === "running"
-                      ? "Queue"
-                      : "Send"}
-                </button>
-              </div>
+                </div>
+              )}
             </div>
           </div>
         )}

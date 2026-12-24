@@ -98,6 +98,60 @@ export const Sidebar = memo(function Sidebar({
   const menuRef = useRef<HTMLDivElement | null>(null);
   const renameInputRef = useRef<HTMLInputElement | null>(null);
   const renameWorkspaceInputRef = useRef<HTMLInputElement | null>(null);
+  const longPressRef = useRef<{ timer: number | null; x: number; y: number; firedAt: number }>({
+    timer: null,
+    x: 0,
+    y: 0,
+    firedAt: 0,
+  });
+
+  const cancelLongPress = useCallback(() => {
+    if (longPressRef.current.timer !== null) {
+      window.clearTimeout(longPressRef.current.timer);
+      longPressRef.current.timer = null;
+    }
+  }, []);
+
+  useEffect(() => cancelLongPress, [cancelLongPress]);
+
+  const makeLongPressHandlers = (onTrigger: (x: number, y: number) => void) => ({
+    onTouchStart: (e: React.TouchEvent) => {
+      if (e.touches.length !== 1) {
+        cancelLongPress();
+        return;
+      }
+      const target = e.target as HTMLElement | null;
+      if (target?.closest("input, textarea, button.icon-btn")) {
+        return;
+      }
+      const touch = e.touches[0]!;
+      cancelLongPress();
+      longPressRef.current.x = touch.clientX;
+      longPressRef.current.y = touch.clientY;
+      longPressRef.current.timer = window.setTimeout(() => {
+        longPressRef.current.timer = null;
+        longPressRef.current.firedAt = Date.now();
+        onTrigger(longPressRef.current.x, longPressRef.current.y);
+      }, 480);
+    },
+    onTouchMove: (e: React.TouchEvent) => {
+      if (longPressRef.current.timer === null) {
+        return;
+      }
+      const touch = e.touches[0];
+      if (
+        !touch ||
+        Math.hypot(touch.clientX - longPressRef.current.x, touch.clientY - longPressRef.current.y) >
+          10
+      ) {
+        cancelLongPress();
+      }
+    },
+    onTouchEnd: cancelLongPress,
+    onTouchCancel: cancelLongPress,
+  });
+
+  const wasRecentLongPress = () => Date.now() - longPressRef.current.firedAt < 800;
 
   const closeMenu = useCallback(() => setMenu(null), []);
   useClickOutside(menuRef, Boolean(menu), closeMenu);
@@ -259,16 +313,24 @@ export const Sidebar = memo(function Sidebar({
     onReorderPinnedSessions(ids);
   };
 
-  const openSessionMenu = (e: React.MouseEvent, session: SessionSummary, workspace: Workspace) => {
-    e.preventDefault();
-    e.stopPropagation();
+  const openSessionMenuAt = (session: SessionSummary, workspace: Workspace, anchorX: number, anchorY: number) => {
     const sessionBindings = sessionMeta?.chatBindingsBySession?.[session.id] ?? [];
     const platformCount = new Set(sessionBindings.map((b) => b.platform)).size;
     const menuWidth = 212;
     const menuHeight = 224 + platformCount * 72;
-    const x = Math.min(e.clientX, Math.max(8, window.innerWidth - menuWidth - 8));
-    const y = Math.min(e.clientY, Math.max(8, window.innerHeight - menuHeight - 8));
+    const x = Math.min(anchorX, Math.max(8, window.innerWidth - menuWidth - 8));
+    const y = Math.min(anchorY, Math.max(8, window.innerHeight - menuHeight - 8));
     setMenu({ kind: "session", session, workspace, x, y, confirmDelete: false });
+  };
+
+  const openSessionMenu = (e: React.MouseEvent, session: SessionSummary, workspace: Workspace) => {
+    e.preventDefault();
+    e.stopPropagation();
+    cancelLongPress();
+    if (wasRecentLongPress()) {
+      return;
+    }
+    openSessionMenuAt(session, workspace, e.clientX, e.clientY);
   };
 
   const openWorkspaceMenu = (workspace: Workspace, anchorX: number, anchorY: number) => {
@@ -315,12 +377,19 @@ export const Sidebar = memo(function Sidebar({
         workspace={ws}
         active={s.id === activeSessionId}
         meta={sessionMeta}
-        onClick={() => onSelectSession(s)}
+        vcsStatus={sessionMeta?.vcsStatusBySession?.[s.id] ?? vcsStatusByWs[s.workspaceId]}
+        onClick={() => {
+          if (wasRecentLongPress()) {
+            return;
+          }
+          onSelectSession(s);
+        }}
         onContextMenu={(e) => {
           if (ws) {
             openSessionMenu(e, s, ws);
           }
         }}
+        {...(ws ? makeLongPressHandlers((x, y) => openSessionMenuAt(s, ws, x, y)) : {})}
       />
     );
 
@@ -406,7 +475,6 @@ export const Sidebar = memo(function Sidebar({
                 <div key={section.key} className={`workspace-card inbox-group ${section.key}`}>
                   <div className="inbox-group-head">
                     <span className="inbox-group-title">{section.label}</span>
-                    <span className="inbox-group-count">{section.items.length}</span>
                   </div>
                   <div className="session-list">
                     {section.items.map((s) => renderInboxSession(s, section.key === "pinned"))}
@@ -468,8 +536,13 @@ export const Sidebar = memo(function Sidebar({
                 onContextMenu={(e) => {
                   e.preventDefault();
                   e.stopPropagation();
+                  cancelLongPress();
+                  if (wasRecentLongPress()) {
+                    return;
+                  }
                   openWorkspaceMenu(ws, e.clientX, e.clientY);
                 }}
+                {...makeLongPressHandlers((x, y) => openWorkspaceMenu(ws, x, y))}
               >
                 <div style={{ minWidth: 0, flex: 1 }}>
                   {renamingWorkspaceId === ws.id ? (
@@ -551,8 +624,14 @@ export const Sidebar = memo(function Sidebar({
                       workspace={ws}
                       active={s.id === activeSessionId}
                       meta={sessionMeta}
-                      onClick={() => onSelectSession(s)}
+                      onClick={() => {
+                        if (wasRecentLongPress()) {
+                          return;
+                        }
+                        onSelectSession(s);
+                      }}
                       onContextMenu={(e) => openSessionMenu(e, s, ws)}
+                      {...makeLongPressHandlers((x, y) => openSessionMenuAt(s, ws, x, y))}
                     />
                   );
                 })}
@@ -581,8 +660,13 @@ export const Sidebar = memo(function Sidebar({
                     onContextMenu={(e) => {
                       e.preventDefault();
                       e.stopPropagation();
+                      cancelLongPress();
+                      if (wasRecentLongPress()) {
+                        return;
+                      }
                       openWorkspaceMenu(ws, e.clientX, e.clientY);
                     }}
+                    {...makeLongPressHandlers((x, y) => openWorkspaceMenu(ws, x, y))}
                   >
                     <span className="archived-project-name">{ws.name}</span>
                     <button

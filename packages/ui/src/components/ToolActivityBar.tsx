@@ -8,9 +8,11 @@ import {
 export function ToolActivityBar({
   calls,
   active,
+  onStop,
 }: {
   calls: ToolCallEntry[];
   active: boolean;
+  onStop?: () => Promise<void> | void;
 }) {
   const [expanded, setExpanded] = useState(false);
   const [now, setNow] = useState(() => Date.now());
@@ -102,29 +104,44 @@ export function ToolActivityBar({
           })}
         </div>
       )}
-      <button
-        type="button"
-        className="tool-activity-bar"
-        disabled={!canExpand}
-        aria-expanded={canExpand ? expanded : undefined}
-        onClick={() => {
-          if (canExpand) {
-            setExpanded((v) => !v);
-          }
-        }}
-        title={canExpand ? (expanded ? "Collapse tool calls" : "Expand tool calls") : undefined}
-      >
-        {!active &&
-          currentCall &&
-          (currentCall.status === "failed" || currentCall.status === "error") && (
-            <span className="tool-activity-dot failed" />
+      <div className="tool-activity-row">
+        <button
+          type="button"
+          className="tool-activity-bar"
+          disabled={!canExpand}
+          aria-expanded={canExpand ? expanded : undefined}
+          onClick={() => {
+            if (canExpand) {
+              setExpanded((v) => !v);
+            }
+          }}
+          title={canExpand ? (expanded ? "Collapse tool calls" : "Expand tool calls") : undefined}
+        >
+          {!active &&
+            currentCall &&
+            (currentCall.status === "failed" || currentCall.status === "error") && (
+              <span className="tool-activity-dot failed" />
+            )}
+          <span className={`tool-activity-text${active ? " shimmer" : ""}`}>{label}</span>
+          {summaryDurationMs !== null && (
+            <span className="tool-activity-duration">{formatToolDuration(summaryDurationMs)}</span>
           )}
-        <span className={`tool-activity-text${active ? " shimmer" : ""}`}>{label}</span>
-        {summaryDurationMs !== null && (
-          <span className="tool-activity-duration">{formatToolDuration(summaryDurationMs)}</span>
+          {calls.length > 1 && <span className="tool-activity-count">{calls.length}</span>}
+        </button>
+        {active && onStop && (
+          <button
+            type="button"
+            className="tool-activity-stop"
+            title="Stop (Ctrl+.)"
+            aria-label="Stop"
+            onClick={() => void onStop()}
+          >
+            <svg width="12" height="12" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true">
+              <rect x="2" y="2" width="8" height="8" rx="1.5" />
+            </svg>
+          </button>
         )}
-        {calls.length > 1 && <span className="tool-activity-count">{calls.length}</span>}
-      </button>
+      </div>
     </div>
   );
 }

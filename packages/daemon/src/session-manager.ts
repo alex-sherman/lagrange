@@ -29,8 +29,11 @@ import {
   readRecentAntigravityConversations,
 } from "./antigravity-index";
 import {
+  applyTranscriptModelToConfigOptions,
   getAntigravityTranscriptMtime,
+  parseTranscriptModel,
   readAntigravityTranscript,
+  readAntigravityTranscriptModel,
 } from "./antigravity-transcript";
 import type { DaemonConfig } from "./config";
 import { removeWorkspaceWorktree } from "./git";
@@ -256,9 +259,16 @@ export class SessionManager {
     cwd?: string | null,
     lockTitle = false,
   ): SessionSummary {
-    const created = this.store.createSession(workspaceId, title, cwd, lockTitle);
+    let created = this.store.createSession(workspaceId, title, cwd, lockTitle);
     if (initialConfig && Object.keys(initialConfig).length > 0) {
       this.getLive(created.id).pendingConfig = { ...initialConfig };
+      const fallback = this.getFallbackConfigOptions();
+      if (fallback.length > 0) {
+        const seeded = fallback.map((opt) =>
+          opt.id in initialConfig ? { ...opt, currentValue: initialConfig[opt.id]! } : opt,
+        );
+        created = this.store.updateSession(created.id, { configOptions: seeded }) ?? created;
+      }
     }
     this.broadcast({ type: "session_updated", session: created });
     return created;
@@ -338,7 +348,10 @@ export class SessionManager {
       opts.cwd,
       !opts.workspacePath,
     );
-    return this.broadcastSession(session);
+    if (session.configOptions.length === 0) {
+      this.syncModelFromTranscript(session.id);
+    }
+    return this.broadcastSession(this.store.getSession(session.id) ?? session);
   }
 
   syncFromAntigravityIndexIfChanged(limit = 200): SessionSummary[] {
@@ -492,6 +505,40 @@ export class SessionManager {
     }
   }
 
+  private syncModelFromTranscript(sessionId: string, rawModel?: string | null): void {
+    if (this.config.mock) {
+      return;
+    }
+    const session = this.store.getSession(sessionId);
+    if (!session?.acpSessionId) {
+      return;
+    }
+    const live = this.live.get(sessionId);
+    if (live?.pendingConfig && ("model" in live.pendingConfig || "thought_level" in live.pendingConfig)) {
+      return;
+    }
+    const modelStr =
+      rawModel ?? readAntigravityTranscriptModel(this.config.appDataDir, session.acpSessionId);
+    if (!modelStr) {
+      return;
+    }
+    let base = session.configOptions;
+    let applied =
+      base.length > 0
+        ? applyTranscriptModelToConfigOptions(base, modelStr)
+        : { options: base, changed: false };
+    if (base.length === 0 || !parseTranscriptModel(modelStr, base).model) {
+      const fallback = this.getFallbackConfigOptions();
+      if (fallback.length > 0 && parseTranscriptModel(modelStr, fallback).model) {
+        base = fallback;
+        applied = applyTranscriptModelToConfigOptions(fallback, modelStr);
+      }
+    }
+    if (applied.options.length > 0 && (applied.changed || session.configOptions.length === 0)) {
+      this.updateAndBroadcast(sessionId, { configOptions: applied.options });
+    }
+  }
+
   ensureHydrated(sessionId: string): void {
     const session = this.store.getSession(sessionId);
     if (!session?.acpSessionId || this.config.mock) {
@@ -515,9 +562,11 @@ export class SessionManager {
 
     if (transcript) {
       if (transcript.unchanged) {
+        this.syncModelFromTranscript(sessionId);
         return;
       }
       this.transcriptMtime.set(sessionId, transcript.mtimeMs);
+      this.syncModelFromTranscript(sessionId, transcript.lastModel);
       if (transcript.events.length > 0) {
         if (live?.handle) {
           // Ignore transcript flushes from our own local turn or background tasks/subagents
@@ -667,6 +716,7 @@ export class SessionManager {
     const sessionCwd = resolveSessionCwd(session.cwd, workspace.path);
 
     let isLoadingHistory = loadHistory;
+    let isSpawning = true;
     const historyBuffer: SessionEventPayload[] = [];
 
     const callbacks: AcpClientCallbacks = {
@@ -719,6 +769,9 @@ export class SessionManager {
         }
       },
       onConfigOptions: (options: ConfigOption[]) => {
+        if (isSpawning) {
+          return;
+        }
         this.emitEvent(sessionId, { type: "config_update", configOptions: options });
         this.updateAndBroadcast(sessionId, { configOptions: options });
       },
@@ -841,20 +894,49 @@ export class SessionManager {
         }
       }
       let effectiveOptions = handle.configOptions;
-      if (live.pendingConfig) {
-        const overrides = live.pendingConfig;
-        live.pendingConfig = null;
-        for (const [configId, value] of Object.entries(overrides)) {
-          const current = effectiveOptions.find((o) => o.id === configId);
-          if (current && current.currentValue !== value) {
-            try {
-              effectiveOptions = await handle.setConfigOption(configId, value);
-            } catch {
-              // Ignore unsupported option values
-            }
+      const overrides: Record<string, string> = {};
+      if (session.acpSessionId && !this.config.mock) {
+        const transcriptModel = readAntigravityTranscriptModel(
+          this.config.appDataDir,
+          session.acpSessionId,
+        );
+        const parsed = transcriptModel
+          ? parseTranscriptModel(transcriptModel, effectiveOptions)
+          : {};
+        if (parsed.model) {
+          overrides.model = parsed.model;
+        } else {
+          const savedModel = session.configOptions.find((o) => o.id === "model")?.currentValue;
+          if (savedModel) {
+            overrides.model = savedModel;
+          }
+        }
+        if (parsed.thoughtLevel) {
+          overrides.thought_level = parsed.thoughtLevel;
+        } else {
+          const savedThought = session.configOptions.find(
+            (o) => o.id === "thought_level",
+          )?.currentValue;
+          if (savedThought) {
+            overrides.thought_level = savedThought;
           }
         }
       }
+      if (live.pendingConfig) {
+        Object.assign(overrides, live.pendingConfig);
+        live.pendingConfig = null;
+      }
+      for (const [configId, value] of Object.entries(overrides)) {
+        const current = effectiveOptions.find((o) => o.id === configId);
+        if (current && current.currentValue !== value) {
+          try {
+            effectiveOptions = await handle.setConfigOption(configId, value);
+          } catch {
+            // Ignore unsupported option values
+          }
+        }
+      }
+      isSpawning = false;
       this.updateAndBroadcast(sessionId, {
         acpSessionId: handle.acpSessionId,
         configOptions: effectiveOptions.length > 0 ? effectiveOptions : undefined,

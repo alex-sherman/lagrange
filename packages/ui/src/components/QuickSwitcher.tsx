@@ -4,6 +4,7 @@ import type {
   SessionSearchMatch,
   SessionSummary,
   Workspace,
+  WorkspaceVcsStatus,
 } from "@lagrange/shared";
 import { SessionRow, type SessionRowMeta } from "./SessionRow";
 
@@ -17,6 +18,7 @@ export interface PaletteCommand {
 interface QuickSwitcherProps {
   mode: "sessions" | "commands" | "import";
   workspaces: Workspace[];
+  vcsStatusByWs?: Record<string, WorkspaceVcsStatus>;
   sessions: SessionSummary[];
   activeSessionId?: string | null;
   sessionMeta?: SessionRowMeta;
@@ -55,6 +57,7 @@ function scoreMatch(query: string, text: string): boolean {
 export function QuickSwitcher({
   mode,
   workspaces,
+  vcsStatusByWs,
   sessions,
   activeSessionId = null,
   sessionMeta,
@@ -367,6 +370,7 @@ export function QuickSwitcher({
                   workspace={wsMap.get(sess.workspaceId)}
                   active={idx === selectedIdx}
                   meta={sessionMeta}
+                  vcsStatus={sessionMeta?.vcsStatusBySession?.[sess.id] ?? vcsStatusByWs?.[sess.workspaceId]}
                   subtitle={row.subtitle}
                   badge={row.badge}
                   onMouseMove={onRowMouseMove}

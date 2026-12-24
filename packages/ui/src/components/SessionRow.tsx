@@ -4,6 +4,7 @@ import type {
   ChatPlatform,
   SessionSummary,
   SessionVcsStatus,
+  VcsStatusFlags,
   Workspace,
 } from "@lagrange/shared";
 import { OrbitIndicator } from "./OrbitIndicator";
@@ -80,18 +81,38 @@ export interface SessionRowProps {
   subtitle?: string;
   badge?: string;
   meta?: SessionRowMeta;
+  vcsStatus?: VcsStatusFlags;
   onClick: () => void;
   onContextMenu?: (e: React.MouseEvent<HTMLButtonElement>) => void;
+  onTouchStart?: (e: React.TouchEvent<HTMLButtonElement>) => void;
+  onTouchMove?: (e: React.TouchEvent<HTMLButtonElement>) => void;
+  onTouchEnd?: (e: React.TouchEvent<HTMLButtonElement>) => void;
+  onTouchCancel?: (e: React.TouchEvent<HTMLButtonElement>) => void;
   onMouseMove?: (e: React.MouseEvent<HTMLButtonElement>) => void;
 }
 
 export const SessionRow = forwardRef<HTMLButtonElement, SessionRowProps>(function SessionRow(
-  { session, workspace, active = false, subtitle, badge, meta, onClick, onContextMenu, onMouseMove },
+  {
+    session,
+    workspace,
+    active = false,
+    subtitle,
+    badge,
+    meta,
+    vcsStatus: vcsOverride,
+    onClick,
+    onContextMenu,
+    onTouchStart,
+    onTouchMove,
+    onTouchEnd,
+    onTouchCancel,
+    onMouseMove,
+  },
   ref,
 ) {
   const isWorktree = isSessionInWorktree(session, workspace);
   const chatBindings = meta?.chatBindingsBySession?.[session.id];
-  const vcsStatus = meta?.vcsStatusBySession?.[session.id];
+  const vcsStatus = vcsOverride ?? meta?.vcsStatusBySession?.[session.id];
   const statusKind = sessionStatusKind(session);
   const platformGroups: Array<{ platform: ChatPlatform; items: ChatBinding[] }> = [];
   if (chatBindings && chatBindings.length > 0) {
@@ -111,6 +132,10 @@ export const SessionRow = forwardRef<HTMLButtonElement, SessionRowProps>(functio
       className={`session-item${session.archived ? " archived" : ""}${active ? " active" : ""}`}
       onClick={onClick}
       onContextMenu={onContextMenu}
+      onTouchStart={onTouchStart}
+      onTouchMove={onTouchMove}
+      onTouchEnd={onTouchEnd}
+      onTouchCancel={onTouchCancel}
       onMouseMove={onMouseMove}
     >
       <div className="session-item-main">
