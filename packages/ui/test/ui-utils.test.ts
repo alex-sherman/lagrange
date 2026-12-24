@@ -292,6 +292,8 @@ describe("buildHtmlPreviewSrcDoc", () => {
     expect(wrapped).toContain(fragment);
     expect(wrapped).toContain("lagrange-html-preview-height");
     expect(wrapped).toContain("preview-1");
+    expect(wrapped).toContain("body{display:flow-root;}");
+    expect(wrapped).toContain("if(!(h>0)&&d){h=d.scrollHeight;}");
 
     const staticWrapped = buildHtmlPreviewSrcDoc(fragment);
     expect(staticWrapped).toContain(fragment);
