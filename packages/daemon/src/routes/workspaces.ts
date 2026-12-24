@@ -113,7 +113,7 @@ export async function handleWorkspaceRoutes(
     }
     // Close live handles and record deleted ACP IDs so deleted sessions don't re-sync
     for (const s of store.listSessions(workspaceId)) {
-      ctx.unbindSessionFromAllChatBridges(s.id);
+      ctx.remote?.unbindSession(s.id);
       sessions.deleteSession(s.id, true);
     }
     store.deleteWorkspace(workspaceId);

@@ -2,12 +2,8 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import {
   errorMessage,
-  isWildcardHost,
   toLoopbackHost,
-  type ChatBinding,
-  type ChatPlatform,
   type DaemonInfo,
-  type LanInfo,
   type SessionSummary,
   type SessionVcsStatus,
   type Workspace,
@@ -23,8 +19,6 @@ import {
 import {
   clearDaemonInfo,
   type DaemonConfig,
-  formatPublicEndpoint,
-  getLanAddresses,
   loadOrCreateToken,
   writeDaemonInfo,
 } from "./config";
@@ -32,7 +26,7 @@ import { getWorkspaceVcsStatus } from "./git";
 import { json, tryServeWebApp } from "./http-helpers";
 import { logLine } from "./logger";
 import { spawnDetachedProcess } from "./proc";
-import { handleChatRoutes } from "./routes/chat";
+import type { RemoteModule, RemoteRuntime, RemoteServerContext } from "./remote-types";
 import { handleConfigRoutes } from "./routes/config";
 import { handleSessionRoutes } from "./routes/sessions";
 import type { RouteContext } from "./routes/types";
@@ -45,25 +39,18 @@ interface WsClientData {
   subscriptions: Set<string>;
 }
 
-export interface ChatBindingController {
-  readonly platform: ChatPlatform;
-  listBindings(): ChatBinding[];
-  setSessionPaused(sessionId: string, paused: boolean): boolean;
-  unbindSession(sessionId: string): boolean;
-  onBindingsChanged(listener: (bindings: ChatBinding[]) => void): () => void;
-}
-
 export interface RunningDaemon {
   info: DaemonInfo;
   stop: () => void;
-  registerChatBridge: (controller: ChatBindingController) => () => void;
+  remote: RemoteRuntime | null;
 }
 
 export function startDaemonServer(options: {
   dataDir: string;
   config: DaemonConfig;
   token?: string;
-  chatBridges?: ChatBindingController[];
+  remote?: RemoteModule;
+  remoteOverrides?: Record<string, unknown>;
   onRequestRestart?: () => void;
 }): RunningDaemon {
   const token = options.token || loadOrCreateToken(options.dataDir);
@@ -230,44 +217,13 @@ export function startDaemonServer(options: {
   });
   sessions.syncFromAntigravityIndex();
 
-  const chatBridges = new Map<ChatPlatform, { controller: ChatBindingController; unsub: () => void }>();
-  const listAllChatBindings = (): ChatBinding[] => {
-    const all: ChatBinding[] = [];
-    for (const entry of chatBridges.values()) {
-      all.push(...entry.controller.listBindings());
-    }
-    return all;
-  };
-  const broadcastChatBindings = () => {
-    if (clients.size > 0) {
-      broadcast({ type: "chat_bindings_updated", bindings: listAllChatBindings() });
-    }
-  };
-  const registerChatBridge = (controller: ChatBindingController): (() => void) => {
-    const prev = chatBridges.get(controller.platform);
-    prev?.unsub();
-    const unsub = controller.onBindingsChanged(() => {
-      broadcastChatBindings();
-    });
-    chatBridges.set(controller.platform, { controller, unsub });
-    broadcastChatBindings();
-    return () => {
-      const current = chatBridges.get(controller.platform);
-      if (current?.controller === controller) {
-        current.unsub();
-        chatBridges.delete(controller.platform);
-        broadcastChatBindings();
-      }
-    };
-  };
-  const unbindSessionFromAllChatBridges = (sessionId: string) => {
-    for (const entry of chatBridges.values()) {
-      entry.controller.unbindSession(sessionId);
-    }
-  };
-  for (const bridge of options.chatBridges ?? []) {
-    registerChatBridge(bridge);
-  }
+  const remoteRuntime: RemoteRuntime | null = options.remote
+    ? options.remote.createRuntime({
+        dataDir: options.dataDir,
+        broadcast,
+        overrides: options.remoteOverrides,
+      })
+    : null;
 
   // Warm repo discovery cache and initial VCS status indicators on startup
   if (!options.config.mock) {
@@ -348,9 +304,15 @@ export function startDaemonServer(options: {
     refreshSessionVcs,
     clearSessionVcs,
     sortWorkspaces,
-    listAllChatBindings,
-    unbindSessionFromAllChatBridges,
-    getChatBridge: (platform) => chatBridges.get(platform)?.controller,
+    remote: remoteRuntime,
+  };
+
+  const remoteCtx: RemoteServerContext = {
+    dataDir: options.dataDir,
+    config: options.config,
+    getPort: () => boundPort,
+    token,
+    broadcast,
   };
 
   const server = Bun.serve<WsClientData>({
@@ -374,29 +336,6 @@ export function startDaemonServer(options: {
         return json({ error: "Unauthorized" }, 401);
       }
 
-      if (url.pathname === "/lan-info" && req.method === "GET") {
-        const port = server.port ?? options.config.port;
-        const bindHost = options.config.host;
-        const lanEnabled = bindHost !== "127.0.0.1" && bindHost !== "localhost";
-        const detected = isWildcardHost(bindHost)
-          ? getLanAddresses().map((ip) => `http://${ip}:${port}`)
-          : [`http://${bindHost}:${port}`];
-        const publicUrl = options.config.publicHost
-          ? formatPublicEndpoint(options.config.publicHost, port)
-          : null;
-        const urls = publicUrl
-          ? [publicUrl, ...detected.filter((u) => u !== publicUrl)]
-          : detected;
-        const lanInfo: LanInfo = {
-          bindHost,
-          port,
-          lanEnabled: lanEnabled || Boolean(publicUrl),
-          urls,
-          token,
-        };
-        return json(lanInfo);
-      }
-
       if (url.pathname === "/ws") {
         const upgraded = srv.upgrade(req, { data: { subscriptions: new Set<string>() } });
         return upgraded ? undefined : new Response("WebSocket upgrade failed", { status: 400 });
@@ -408,7 +347,7 @@ export function startDaemonServer(options: {
         const routeRes =
           (await handleConfigRoutes(req, url, parts, routeCtx)) ??
           (await handleWorkspaceRoutes(req, url, parts, routeCtx)) ??
-          (await handleChatRoutes(req, url, parts, routeCtx)) ??
+          (await remoteRuntime?.handleRoute(req, url, parts, remoteCtx)) ??
           (await handleSessionRoutes(req, url, parts, routeCtx));
         if (routeRes) {
           return routeRes;
@@ -539,10 +478,7 @@ export function startDaemonServer(options: {
       clearTimeout(restartTimer);
       restartTimer = null;
     }
-    for (const entry of chatBridges.values()) {
-      entry.unsub();
-    }
-    chatBridges.clear();
+    remoteRuntime?.dispose();
     clearInterval(externalSyncTimer);
     for (const timer of vcsRefreshTimers.values()) {
       clearTimeout(timer);
@@ -558,5 +494,5 @@ export function startDaemonServer(options: {
     clearDaemonInfo(options.dataDir);
   };
 
-  return { info, stop, registerChatBridge };
+  return { info, stop, remote: remoteRuntime };
 }

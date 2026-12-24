@@ -1,11 +1,17 @@
-import { json } from "../http-helpers";
-import type { RouteContext } from "./types";
+import type { ChatBinding, ChatPlatform } from "@lagrange/shared";
+import { json } from "../../http-helpers";
+import type { ChatBindingController } from "../config";
+
+export interface ChatRouteContext {
+  listAllChatBindings: () => ChatBinding[];
+  getChatBridge: (platform: ChatPlatform) => ChatBindingController | undefined;
+}
 
 export async function handleChatRoutes(
   req: Request,
   _url: URL,
   parts: string[],
-  ctx: RouteContext,
+  ctx: ChatRouteContext,
 ): Promise<Response | null> {
   // /chat/bindings
   if (parts[0] === "chat" && parts[1] === "bindings" && parts.length === 2 && req.method === "GET") {

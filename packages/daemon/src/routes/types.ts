@@ -1,6 +1,4 @@
 import type {
-  ChatBinding,
-  ChatPlatform,
   SessionSummary,
   SessionVcsStatus,
   Workspace,
@@ -8,7 +6,7 @@ import type {
   WsServerMessage,
 } from "@lagrange/shared";
 import type { DaemonConfig } from "../config";
-import type { ChatBindingController } from "../server";
+import type { RemoteRuntime } from "../remote-types";
 import type { SessionManager } from "../session-manager";
 import type { Store } from "../store";
 
@@ -26,7 +24,5 @@ export interface RouteContext {
   refreshSessionVcs: (sessionId: string) => Promise<void>;
   clearSessionVcs: (sessionId: string) => void;
   sortWorkspaces: (list: Workspace[]) => Workspace[];
-  listAllChatBindings: () => ChatBinding[];
-  unbindSessionFromAllChatBridges: (sessionId: string) => void;
-  getChatBridge: (platform: ChatPlatform) => ChatBindingController | undefined;
+  remote: RemoteRuntime | null;
 }

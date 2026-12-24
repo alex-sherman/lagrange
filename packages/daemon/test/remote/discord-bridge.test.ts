@@ -2,11 +2,12 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { ChatBinding, WsServerMessage } from "@lagrange/shared";
+import { loadConfig } from "../../src/config";
 import {
   DEFAULT_DISCORD_CHAT_MODEL,
   DEFAULT_DISCORD_THREAD_MODEL,
-  loadConfig,
-} from "../src/config";
+  loadDiscordConfig,
+} from "../../src/remote/config";
 import {
   cleanDiscordMarkdown,
   DISCORD_PREAMBLE,
@@ -19,10 +20,11 @@ import {
   splitDiscordMessage,
   stripDiscordBotMention,
   type WebSocketLike,
-} from "../src/discord-bridge";
-import { startDaemonServer } from "../src/server";
+} from "../../src/remote/discord-bridge";
+import { remoteModule } from "../../src/remote/index";
+import { startDaemonServer } from "../../src/server";
 
-const tmpRoot = path.resolve(import.meta.dir, "../../../.test-tmp/discord-bridge-suite");
+const tmpRoot = path.resolve(import.meta.dir, "../../../../.test-tmp/discord-bridge-suite");
 
 class MockWebSocket implements WebSocketLike {
   readyState = 1;
@@ -337,7 +339,7 @@ describe("Discord bridge pure helpers", () => {
   });
 });
 
-describe("loadConfig discord support", () => {
+describe("loadDiscordConfig support", () => {
   test("parses discord config with defaults", () => {
     const dir = path.join(tmpRoot, "cfg-test");
     mkdirSync(dir, { recursive: true });
@@ -352,8 +354,8 @@ describe("loadConfig discord support", () => {
       }),
       "utf8",
     );
-    const cfg = loadConfig(dir);
-    expect(cfg.discord).toEqual({
+    const discord = loadDiscordConfig(dir);
+    expect(discord).toEqual({
       enabled: true,
       botToken: "tok-123",
       allowedUserIds: ["100", "200"],
@@ -856,7 +858,8 @@ describe("Daemon server chat binding API & WS broadcast", () => {
       dataDir,
       config,
       token: "srv-token",
-      chatBridges: [h.bridge],
+      remote: remoteModule,
+      remoteOverrides: { chatBridges: [h.bridge] },
     });
 
     const baseUrl = `http://127.0.0.1:${running.info.port}`;

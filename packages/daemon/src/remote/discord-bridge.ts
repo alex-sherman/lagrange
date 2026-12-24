@@ -20,12 +20,12 @@ import {
   type WorkspaceProject,
 } from "./chat-bridge-core";
 import {
+  type ChatBindingController,
   DEFAULT_DISCORD_CHAT_MODEL,
   DEFAULT_DISCORD_THREAD_MODEL,
   type DiscordBridgeConfig,
 } from "./config";
 import { DiscordGatewayClient, DiscordRestClient } from "./discord-gateway";
-import type { ChatBindingController } from "./server";
 
 export type { ChatBindingController, DiscordBridgeConfig, WebSocketLike };
 export { formatAgentQuestions, makeThreadName, slugifyWorkspaceName };

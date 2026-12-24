@@ -3,7 +3,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { SessionEvent, WsServerMessage } from "@lagrange/shared";
 import type { AcpClientCallbacks, AcpSessionHandle } from "../src/acp-client";
-import { formatPublicEndpoint, loadConfig } from "../src/config";
+import { loadConfig } from "../src/config";
 import { startDaemonServer, type RunningDaemon } from "../src/server";
 import { SessionManager } from "../src/session-manager";
 import { Store } from "../src/store";
@@ -560,31 +560,18 @@ describe("SessionManager LRU & idle handle reaper", () => {
   });
 });
 
-describe("publicHost QR / lan-info config", () => {
-  test("formatPublicEndpoint handles plain hostnames, host:port, and full URLs", () => {
-    expect(formatPublicEndpoint("lagrange.asherman.io", 4555)).toBe("http://lagrange.asherman.io:4555");
-    expect(formatPublicEndpoint("lagrange.asherman.io:8443", 4555)).toBe("http://lagrange.asherman.io:8443");
-    expect(formatPublicEndpoint("https://lagrange.asherman.io/", 4555)).toBe("https://lagrange.asherman.io");
-  });
-
-  test("GET /lan-info puts configured publicHost first and enables lanEnabled", async () => {
-    const dir = path.join(tmpRoot, "public-host-test");
+describe("local-only mode without remote addon", () => {
+  test("returns 404 for /lan-info and /chat/bindings when remote addon is absent", async () => {
+    const dir = path.join(tmpRoot, "local-only-test");
     mkdirSync(dir, { recursive: true });
-    const cfg = loadConfig(dir, {
-      host: "127.0.0.1",
-      port: 0,
-      publicHost: "lagrange.mybox.ts.net",
-      mock: true,
-    });
-    const srv = startDaemonServer({ dataDir: dir, config: cfg, token: "pub-tok" });
+    const cfg = loadConfig(dir, { host: "127.0.0.1", port: 0, mock: true });
+    const srv = startDaemonServer({ dataDir: dir, config: cfg, token: "local-tok" });
+    const headers = { Authorization: "Bearer local-tok" };
+    const base = `http://127.0.0.1:${srv.info.port}`;
     try {
-      const res = await fetch(`http://127.0.0.1:${srv.info.port}/lan-info`, {
-        headers: { Authorization: "Bearer pub-tok" },
-      });
-      expect(res.status).toBe(200);
-      const info = (await res.json()) as { lanEnabled: boolean; urls: string[] };
-      expect(info.lanEnabled).toBe(true);
-      expect(info.urls[0]).toBe(`http://lagrange.mybox.ts.net:${srv.info.port}`);
+      expect(srv.info.host).toBe("127.0.0.1");
+      expect((await fetch(`${base}/lan-info`, { headers })).status).toBe(404);
+      expect((await fetch(`${base}/chat/bindings`, { headers })).status).toBe(404);
     } finally {
       srv.stop();
       rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
@@ -663,7 +650,7 @@ describe("full-text message search & /config endpoints", () => {
     }
   });
 
-  test("GET /config and POST /config update live settings and flag restart for bridge changes", async () => {
+  test("GET /config and POST /config update core live settings", async () => {
     const dir = path.join(tmpRoot, "config-api-test");
     mkdirSync(dir, { recursive: true });
     const cfg = loadConfig(dir, { host: "127.0.0.1", port: 0, mock: true });
@@ -677,7 +664,7 @@ describe("full-text message search & /config endpoints", () => {
       const getRes = await fetch(`${base}/config`, { headers });
       expect(getRes.status).toBe(200);
       const initial = (await getRes.json()) as {
-        config: { autoApprove: boolean; scanDepth: number; publicHost?: string };
+        config: { autoApprove: boolean; scanDepth: number };
       };
       expect(initial.config.autoApprove).toBe(false);
       expect(initial.config.scanDepth).toBe(3);
@@ -686,49 +673,18 @@ describe("full-text message search & /config endpoints", () => {
         method: "POST",
         headers,
         body: JSON.stringify({
-          publicHost: "https://lagrange.example.com",
           scanDepth: 5,
           autoApprove: true,
         }),
       });
       expect(postRes.status).toBe(200);
       const updated = (await postRes.json()) as {
-        config: { autoApprove: boolean; scanDepth: number; publicHost?: string };
+        config: { autoApprove: boolean; scanDepth: number };
         restartRequired: boolean;
       };
       expect(updated.restartRequired).toBe(false);
-      expect(updated.config.publicHost).toBe("https://lagrange.example.com");
       expect(updated.config.scanDepth).toBe(5);
       expect(updated.config.autoApprove).toBe(true);
-
-      // Verify /lan-info immediately reflects the updated publicHost
-      const lanRes = await fetch(`${base}/lan-info`, { headers });
-      const lan = (await lanRes.json()) as { urls: string[]; lanEnabled: boolean };
-      expect(lan.lanEnabled).toBe(true);
-      expect(lan.urls[0]).toBe("https://lagrange.example.com");
-
-      // Bridge updates persist and report restartRequired: true
-      const bridgeRes = await fetch(`${base}/config`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({
-          discord: {
-            enabled: true,
-            botToken: "test-token",
-            allowedUserIds: ["111", "222"],
-            chatModel: "gemini-4-hydrogen",
-            threadModel: "gemini-4-neon",
-          },
-        }),
-      });
-      expect(bridgeRes.status).toBe(200);
-      const bridgeOut = (await bridgeRes.json()) as {
-        config: { discord?: { enabled: boolean; allowedUserIds: string[] } };
-        restartRequired: boolean;
-      };
-      expect(bridgeOut.restartRequired).toBe(true);
-      expect(bridgeOut.config.discord?.enabled).toBe(true);
-      expect(bridgeOut.config.discord?.allowedUserIds).toEqual(["111", "222"]);
 
       // Verify GET /config/projects inspects workspace MCP servers (including disabled ones)
       const wsDir = path.join(dir, "sample-project");

@@ -5,33 +5,12 @@ import path from "node:path";
 import type { AutoCompactConfig, DaemonInfo } from "@lagrange/shared";
 import { readJsonFile } from "./utils";
 
-export const DEFAULT_SLACK_MODEL = "gemini-4-hydrogen";
-export const DEFAULT_DISCORD_CHAT_MODEL = "gemini-4-hydrogen";
-export const DEFAULT_DISCORD_THREAD_MODEL = "gemini-4-neon";
 export const DEFAULT_AUTO_COMPACT_TOKENS = 160_000;
 export const DEFAULT_POST_PUSH_COMPACT_TOKENS = 80_000;
-
-export interface SlackBridgeConfig {
-  enabled: boolean;
-  appToken: string;
-  botToken: string;
-  workspacePath?: string;
-  allowedUserIds: string[];
-  model?: string;
-}
-
-export interface DiscordBridgeConfig {
-  enabled: boolean;
-  botToken: string;
-  allowedUserIds: string[];
-  chatModel?: string;
-  threadModel?: string;
-}
 
 export interface DaemonConfig {
   host: string;
   port: number;
-  publicHost?: string;
   agyPath: string;
   appDataDir: string;
   autoApprove: boolean;
@@ -39,8 +18,6 @@ export interface DaemonConfig {
   autoCompact: AutoCompactConfig;
   mock: boolean;
   workspaceOrder: string[];
-  slack?: SlackBridgeConfig;
-  discord?: DiscordBridgeConfig;
 }
 
 export function getDataDir(): string {
@@ -61,84 +38,11 @@ function resolveAgyPath(override?: string): string {
   return override || "agy";
 }
 
-export function formatPublicEndpoint(publicHost: string, port: number): string {
-  const trimmed = publicHost.trim().replace(/\/+$/, "");
-  if (/^https?:\/\//i.test(trimmed)) {
-    return trimmed;
-  }
-  const hasPort = /:\d+$/.test(trimmed);
-  return hasPort ? `http://${trimmed}` : `http://${trimmed}:${port}`;
-}
-
-export function getLanAddresses(): string[] {
-  const nets = os.networkInterfaces();
-  const addrs: string[] = [];
-  for (const entries of Object.values(nets)) {
-    if (!entries) {
-      continue;
-    }
-    for (const info of entries) {
-      if (info.family === "IPv4" && !info.internal && !info.address.startsWith("169.254.")) {
-        addrs.push(info.address);
-      }
-    }
-  }
-  const rank = (ip: string): number => {
-    if (ip.startsWith("192.168.")) return 0;
-    if (ip.startsWith("10.")) return 1;
-    if (/^172\.(1[6-9]|2\d|3[0-1])\./.test(ip)) return 2;
-    return 3;
-  };
-  return [...new Set(addrs)].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
-}
-
 export function loadConfig(
   dataDir: string,
-  overrides?: Partial<DaemonConfig> & { lan?: boolean },
+  overrides?: Partial<DaemonConfig>,
 ): DaemonConfig {
   const fileCfg = readJsonFile<Partial<DaemonConfig>>(path.join(dataDir, "config.json")) ?? {};
-  const lanMode = Boolean(overrides?.lan || process.env.LAGRANGE_LAN === "1");
-  const defaultHost = lanMode ? "0.0.0.0" : "127.0.0.1";
-
-  const rawSlack = overrides?.slack ?? fileCfg.slack;
-  const slackAppToken = process.env.LAGRANGE_SLACK_APP_TOKEN ?? rawSlack?.appToken ?? "";
-  const slackBotToken = process.env.LAGRANGE_SLACK_BOT_TOKEN ?? rawSlack?.botToken ?? "";
-  const slack: SlackBridgeConfig | undefined =
-    rawSlack || slackAppToken || slackBotToken
-      ? {
-          enabled: Boolean(rawSlack?.enabled),
-          appToken: slackAppToken,
-          botToken: slackBotToken,
-          workspacePath: rawSlack?.workspacePath?.trim() || undefined,
-          allowedUserIds: Array.isArray(rawSlack?.allowedUserIds)
-            ? rawSlack.allowedUserIds
-                .filter((id): id is string => typeof id === "string" && id.trim().length > 0)
-                .map((id) => id.trim())
-            : [],
-          model: (process.env.LAGRANGE_SLACK_MODEL ?? rawSlack?.model)?.trim() || DEFAULT_SLACK_MODEL,
-        }
-      : undefined;
-
-  const rawDiscord = overrides?.discord ?? fileCfg.discord;
-  const discordBotToken = process.env.LAGRANGE_DISCORD_BOT_TOKEN ?? rawDiscord?.botToken ?? "";
-  const discord: DiscordBridgeConfig | undefined =
-    rawDiscord || discordBotToken
-      ? {
-          enabled: Boolean(rawDiscord?.enabled),
-          botToken: discordBotToken,
-          allowedUserIds: Array.isArray(rawDiscord?.allowedUserIds)
-            ? rawDiscord.allowedUserIds
-                .filter((id): id is string => typeof id === "string" && id.trim().length > 0)
-                .map((id) => id.trim())
-            : [],
-          chatModel:
-            (process.env.LAGRANGE_DISCORD_CHAT_MODEL ?? rawDiscord?.chatModel)?.trim() ||
-            DEFAULT_DISCORD_CHAT_MODEL,
-          threadModel:
-            (process.env.LAGRANGE_DISCORD_THREAD_MODEL ?? rawDiscord?.threadModel)?.trim() ||
-            DEFAULT_DISCORD_THREAD_MODEL,
-        }
-      : undefined;
 
   const rawAutoCompact = overrides?.autoCompact ?? fileCfg.autoCompact;
   const autoCompact: AutoCompactConfig = {
@@ -158,11 +62,8 @@ export function loadConfig(
   };
 
   return {
-    host: overrides?.host ?? process.env.LAGRANGE_HOST ?? fileCfg.host ?? defaultHost,
+    host: overrides?.host ?? "127.0.0.1",
     port: overrides?.port ?? (process.env.LAGRANGE_PORT ? Number(process.env.LAGRANGE_PORT) : fileCfg.port ?? 4555),
-    publicHost:
-      (overrides?.publicHost ?? process.env.LAGRANGE_PUBLIC_HOST ?? fileCfg.publicHost)?.trim() ||
-      undefined,
     agyPath: resolveAgyPath(overrides?.agyPath ?? process.env.LAGRANGE_AGY_PATH ?? fileCfg.agyPath),
     appDataDir: overrides?.appDataDir ?? process.env.LAGRANGE_APP_DATA_DIR ?? fileCfg.appDataDir ?? "antigravity",
     autoApprove: overrides?.autoApprove ?? fileCfg.autoApprove ?? false,
@@ -174,12 +75,10 @@ export function loadConfig(
       : Array.isArray(fileCfg.workspaceOrder)
         ? fileCfg.workspaceOrder
         : [],
-    slack,
-    discord,
   };
 }
 
-export function saveConfigPatch(dataDir: string, patch: Partial<DaemonConfig>): void {
+export function saveConfigPatch(dataDir: string, patch: Record<string, unknown>): void {
   const cfgPath = path.join(dataDir, "config.json");
   const existing = readJsonFile<Record<string, unknown>>(cfgPath) ?? {};
   const merged = { ...existing, ...patch };

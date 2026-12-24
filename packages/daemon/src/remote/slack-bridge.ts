@@ -18,8 +18,11 @@ import {
   type WebSocketLike,
   type WorkspaceProject,
 } from "./chat-bridge-core";
-import { DEFAULT_SLACK_MODEL, type SlackBridgeConfig } from "./config";
-import type { ChatBindingController } from "./server";
+import {
+  type ChatBindingController,
+  DEFAULT_SLACK_MODEL,
+  type SlackBridgeConfig,
+} from "./config";
 
 export type { SlackBridgeConfig, WebSocketLike };
 

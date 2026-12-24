@@ -2,8 +2,6 @@ import type {
   AccountQuota,
   AutoCompactConfig,
   EditableDaemonConfig,
-  EditableDiscordConfig,
-  EditableSlackConfig,
   ProjectSettingsSummary,
   ProjectsSettingsResponse,
   QuotaBucket,
@@ -12,15 +10,13 @@ import type {
 import { getAntigravityProjectForPath, readAntigravityProjects } from "../antigravity-index";
 import {
   DEFAULT_AUTO_COMPACT_TOKENS,
-  DEFAULT_DISCORD_CHAT_MODEL,
-  DEFAULT_DISCORD_THREAD_MODEL,
   DEFAULT_POST_PUSH_COMPACT_TOKENS,
-  DEFAULT_SLACK_MODEL,
   saveConfigPatch,
   type DaemonConfig,
 } from "../config";
 import { json } from "../http-helpers";
 import { runProcess } from "../proc";
+import type { RemoteRuntime } from "../remote-types";
 import { inspectGlobalMcpServers, inspectWorkspaceMcpServers } from "../workspace-mcp";
 import type { RouteContext } from "./types";
 
@@ -117,27 +113,13 @@ async function fetchAccountQuota(
   return quotaInFlight;
 }
 
-function toEditableConfig(config: DaemonConfig): EditableDaemonConfig {
+function toEditableConfig(config: DaemonConfig, remote: RemoteRuntime | null): EditableDaemonConfig {
   return {
-    ...(config.publicHost ? { publicHost: config.publicHost } : {}),
     autoApprove: config.autoApprove,
     scanDepth: config.scanDepth,
     autoCompact: { ...config.autoCompact },
-    ...(config.slack ? { slack: { ...config.slack, allowedUserIds: [...config.slack.allowedUserIds] } } : {}),
-    ...(config.discord
-      ? { discord: { ...config.discord, allowedUserIds: [...config.discord.allowedUserIds] } }
-      : {}),
+    ...(remote ? remote.getEditableConfig() : {}),
   };
-}
-
-function normalizeUserIds(raw: unknown): string[] {
-  if (!Array.isArray(raw)) {
-    return [];
-  }
-  return raw
-    .filter((id): id is string => typeof id === "string")
-    .map((id) => id.trim())
-    .filter(Boolean);
 }
 
 export async function handleConfigRoutes(
@@ -197,7 +179,7 @@ export async function handleConfigRoutes(
   }
 
   if (req.method === "GET") {
-    return json({ config: toEditableConfig(ctx.config) });
+    return json({ config: toEditableConfig(ctx.config, ctx.remote) });
   }
 
   if (req.method === "POST") {
@@ -206,15 +188,8 @@ export async function handleConfigRoutes(
       return json({ error: "Invalid config payload" }, 400);
     }
 
-    const patch: Partial<DaemonConfig> = {};
+    const patch: Record<string, unknown> = {};
     let restartRequired = false;
-
-    if ("publicHost" in body) {
-      const trimmed = typeof body.publicHost === "string" ? body.publicHost.trim() : "";
-      const nextPublicHost = trimmed || undefined;
-      ctx.config.publicHost = nextPublicHost;
-      patch.publicHost = nextPublicHost;
-    }
 
     if (typeof body.autoApprove === "boolean") {
       ctx.config.autoApprove = body.autoApprove;
@@ -249,49 +224,16 @@ export async function handleConfigRoutes(
       patch.autoCompact = nextAutoCompact;
     }
 
-    if ("slack" in body && body.slack && typeof body.slack === "object") {
-      const s = body.slack as Partial<EditableSlackConfig>;
-      const nextSlack: EditableSlackConfig = {
-        enabled: Boolean(s.enabled),
-        appToken: typeof s.appToken === "string" ? s.appToken.trim() : "",
-        botToken: typeof s.botToken === "string" ? s.botToken.trim() : "",
-        workspacePath:
-          typeof s.workspacePath === "string" && s.workspacePath.trim()
-            ? s.workspacePath.trim()
-            : undefined,
-        allowedUserIds: normalizeUserIds(s.allowedUserIds),
-        model:
-          typeof s.model === "string" && s.model.trim()
-            ? s.model.trim()
-            : DEFAULT_SLACK_MODEL,
-      };
-      ctx.config.slack = nextSlack;
-      patch.slack = nextSlack;
-      restartRequired = true;
-    }
-
-    if ("discord" in body && body.discord && typeof body.discord === "object") {
-      const d = body.discord as Partial<EditableDiscordConfig>;
-      const nextDiscord: EditableDiscordConfig = {
-        enabled: Boolean(d.enabled),
-        botToken: typeof d.botToken === "string" ? d.botToken.trim() : "",
-        allowedUserIds: normalizeUserIds(d.allowedUserIds),
-        chatModel:
-          typeof d.chatModel === "string" && d.chatModel.trim()
-            ? d.chatModel.trim()
-            : DEFAULT_DISCORD_CHAT_MODEL,
-        threadModel:
-          typeof d.threadModel === "string" && d.threadModel.trim()
-            ? d.threadModel.trim()
-            : DEFAULT_DISCORD_THREAD_MODEL,
-      };
-      ctx.config.discord = nextDiscord;
-      patch.discord = nextDiscord;
-      restartRequired = true;
+    if (ctx.remote) {
+      const remoteResult = ctx.remote.applyConfigPatch(body);
+      Object.assign(patch, remoteResult.patch);
+      if (remoteResult.restartRequired) {
+        restartRequired = true;
+      }
     }
 
     saveConfigPatch(ctx.dataDir, patch);
-    return json({ config: toEditableConfig(ctx.config), restartRequired });
+    return json({ config: toEditableConfig(ctx.config, ctx.remote), restartRequired });
   }
 
   return null;

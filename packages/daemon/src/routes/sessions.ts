@@ -169,7 +169,7 @@ export async function handleSessionRoutes(
     if (req.method === "DELETE") {
       const ok = sessions.deleteSession(sessionId);
       if (ok) {
-        ctx.unbindSessionFromAllChatBridges(sessionId);
+        ctx.remote?.unbindSession(sessionId);
         ctx.clearSessionVcs(sessionId);
       }
       return ok ? json({ ok: true }) : json({ error: "Session not found" }, 404);

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { DEFAULT_SLACK_MODEL, loadConfig } from "../src/config";
+import { DEFAULT_SLACK_MODEL, loadSlackConfig } from "../../src/remote/config";
 import {
   chunkSlackText,
   markdownToMrkdwn,
@@ -9,9 +9,9 @@ import {
   SlackBridge,
   stripBotMention,
   type WebSocketLike,
-} from "../src/slack-bridge";
+} from "../../src/remote/slack-bridge";
 
-const tmpRoot = path.resolve(import.meta.dir, "../../../.test-tmp/slack-bridge-suite");
+const tmpRoot = path.resolve(import.meta.dir, "../../../../.test-tmp/slack-bridge-suite");
 
 class MockWebSocket implements WebSocketLike {
   readyState = 1;
@@ -887,7 +887,7 @@ describe("SlackBridge allowlist, routing, deduplication, and commands", () => {
   });
 });
 
-describe("loadConfig slack support", () => {
+describe("loadSlackConfig support", () => {
   test("defaults slack to undefined when unconfigured and loads config + env overrides", () => {
     const dir = path.join(tmpRoot, "cfg-test");
     mkdirSync(dir, { recursive: true });
@@ -900,8 +900,7 @@ describe("loadConfig slack support", () => {
     delete process.env.LAGRANGE_SLACK_MODEL;
 
     try {
-      const emptyCfg = loadConfig(dir);
-      expect(emptyCfg.slack).toBeUndefined();
+      expect(loadSlackConfig(dir)).toBeUndefined();
 
       writeFileSync(
         path.join(dir, "config.json"),
@@ -917,8 +916,7 @@ describe("loadConfig slack support", () => {
         "utf8",
       );
 
-      const fileCfg = loadConfig(dir);
-      expect(fileCfg.slack).toEqual({
+      expect(loadSlackConfig(dir)).toEqual({
         enabled: true,
         appToken: "xapp-file",
         botToken: "xoxb-file",
@@ -941,15 +939,15 @@ describe("loadConfig slack support", () => {
         }),
         "utf8",
       );
-      expect(loadConfig(dir).slack?.model).toBe("gemini-4-carbon");
+      expect(loadSlackConfig(dir)?.model).toBe("gemini-4-carbon");
 
       process.env.LAGRANGE_SLACK_APP_TOKEN = "xapp-env";
       process.env.LAGRANGE_SLACK_BOT_TOKEN = "xoxb-env";
       process.env.LAGRANGE_SLACK_MODEL = "gemini-4-neon";
-      const envCfg = loadConfig(dir);
-      expect(envCfg.slack?.appToken).toBe("xapp-env");
-      expect(envCfg.slack?.botToken).toBe("xoxb-env");
-      expect(envCfg.slack?.model).toBe("gemini-4-neon");
+      const envCfg = loadSlackConfig(dir);
+      expect(envCfg?.appToken).toBe("xapp-env");
+      expect(envCfg?.botToken).toBe("xoxb-env");
+      expect(envCfg?.model).toBe("gemini-4-neon");
     } finally {
       if (prevApp !== undefined) {
         process.env.LAGRANGE_SLACK_APP_TOKEN = prevApp;

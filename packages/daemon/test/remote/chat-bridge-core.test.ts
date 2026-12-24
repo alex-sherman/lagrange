@@ -18,9 +18,9 @@ import {
   scheduleTurnFlush,
   slugifyWorkspaceName,
   type WorkspaceProject,
-} from "../src/chat-bridge-core";
+} from "../../src/remote/chat-bridge-core";
 
-const tmpRoot = path.resolve(import.meta.dir, "../../../.test-tmp/chat-bridge-core-suite");
+const tmpRoot = path.resolve(import.meta.dir, "../../../../.test-tmp/chat-bridge-core-suite");
 
 beforeEach(() => {
   rmSync(tmpRoot, { recursive: true, force: true });
