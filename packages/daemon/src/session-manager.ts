@@ -22,7 +22,6 @@ import {
   getAntigravityIndexSignature,
   readAntigravityConversationProjects,
   readAntigravityProjects,
-  readAntigravityTitle,
   readAntigravityUpdatedAt,
   readAntigravityWorkspaceMap,
   readHiddenAntigravityIds,
@@ -547,20 +546,6 @@ export class SessionManager {
     return synced;
   }
 
-  private syncTitleFromAntigravity(sessionId: string): void {
-    if (this.config.mock || this.store.isTitleLocked(sessionId)) {
-      return;
-    }
-    const session = this.store.getSession(sessionId);
-    if (!session?.acpSessionId || session.parentSessionId) {
-      return;
-    }
-    const title = readAntigravityTitle(this.config.appDataDir, session.acpSessionId);
-    if (title && title !== session.title) {
-      this.updateAndBroadcast(sessionId, { title });
-    }
-  }
-
   private syncModelFromTranscript(sessionId: string, rawModel?: string | null): void {
     if (this.config.mock) {
       return;
@@ -600,7 +585,6 @@ export class SessionManager {
     if (!session?.acpSessionId || session.parentSessionId || this.config.mock) {
       return;
     }
-    this.syncTitleFromAntigravity(sessionId);
     const live = this.live.get(sessionId);
     if (live?.running || live?.spawning) {
       return;
@@ -1080,6 +1064,9 @@ export class SessionManager {
       resolved: false,
       touchUpdatedAt: true,
     });
+    if (shouldAutoName) {
+      void this.autoNameSession(sessionId, payload.text);
+    }
 
     this.emitEvent(sessionId, {
       type: "user_message",
@@ -1112,10 +1099,6 @@ export class SessionManager {
       });
       if (finished) {
         this.broadcast({ type: "git_dirty", workspaceId: finished.workspaceId, sessionId });
-      }
-      this.syncTitleFromAntigravity(sessionId);
-      if (shouldAutoName) {
-        void this.autoNameSession(sessionId, payload.text);
       }
     } catch (err) {
       const message = errorMessage(err);

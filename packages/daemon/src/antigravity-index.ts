@@ -361,18 +361,6 @@ export function readAntigravityProjectOrder(): string[] {
   }
 }
 
-export function readAntigravityTitle(appDataDir: string, conversationId: string): string | null {
-  return withSummaryDb(appDataDir, null, (db) => {
-    const row = db
-      .query<{ title: string }, [string]>(
-        "SELECT title FROM conversation_summaries WHERE conversation_id = ?",
-      )
-      .get(conversationId);
-    const title = row?.title?.trim();
-    return title ? title : null;
-  });
-}
-
 export function readAntigravityUpdatedAt(appDataDir: string, conversationId: string): number | null {
   return withSummaryDb(appDataDir, null, (db) => {
     const row = db
