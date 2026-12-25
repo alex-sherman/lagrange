@@ -38,28 +38,44 @@ function resolveAgyPath(override?: string): string {
   return override || "agy";
 }
 
+export function normalizeAutoCompactConfig(
+  raw: Partial<AutoCompactConfig> | undefined,
+  fallback: AutoCompactConfig = {
+    enabled: true,
+    tokenThreshold: DEFAULT_AUTO_COMPACT_TOKENS,
+    postPushTokenThreshold: DEFAULT_POST_PUSH_COMPACT_TOKENS,
+  },
+  clamp = false,
+): AutoCompactConfig {
+  const tokenThreshold =
+    typeof raw?.tokenThreshold === "number" && Number.isFinite(raw.tokenThreshold)
+      ? clamp
+        ? Math.max(10_000, Math.round(raw.tokenThreshold))
+        : raw.tokenThreshold >= 10_000
+          ? Math.round(raw.tokenThreshold)
+          : fallback.tokenThreshold
+      : fallback.tokenThreshold;
+  const postPushTokenThreshold =
+    typeof raw?.postPushTokenThreshold === "number" && Number.isFinite(raw.postPushTokenThreshold)
+      ? clamp
+        ? Math.max(0, Math.round(raw.postPushTokenThreshold))
+        : raw.postPushTokenThreshold >= 0
+          ? Math.round(raw.postPushTokenThreshold)
+          : fallback.postPushTokenThreshold
+      : fallback.postPushTokenThreshold;
+  return {
+    enabled: typeof raw?.enabled === "boolean" ? raw.enabled : fallback.enabled,
+    tokenThreshold,
+    postPushTokenThreshold,
+  };
+}
+
 export function loadConfig(
   dataDir: string,
   overrides?: Partial<DaemonConfig>,
 ): DaemonConfig {
   const fileCfg = readJsonFile<Partial<DaemonConfig>>(path.join(dataDir, "config.json")) ?? {};
-
-  const rawAutoCompact = overrides?.autoCompact ?? fileCfg.autoCompact;
-  const autoCompact: AutoCompactConfig = {
-    enabled: rawAutoCompact?.enabled ?? true,
-    tokenThreshold:
-      typeof rawAutoCompact?.tokenThreshold === "number" &&
-      Number.isFinite(rawAutoCompact.tokenThreshold) &&
-      rawAutoCompact.tokenThreshold >= 10_000
-        ? Math.round(rawAutoCompact.tokenThreshold)
-        : DEFAULT_AUTO_COMPACT_TOKENS,
-    postPushTokenThreshold:
-      typeof rawAutoCompact?.postPushTokenThreshold === "number" &&
-      Number.isFinite(rawAutoCompact.postPushTokenThreshold) &&
-      rawAutoCompact.postPushTokenThreshold >= 0
-        ? Math.round(rawAutoCompact.postPushTokenThreshold)
-        : DEFAULT_POST_PUSH_COMPACT_TOKENS,
-  };
+  const autoCompact = normalizeAutoCompactConfig(overrides?.autoCompact ?? fileCfg.autoCompact);
 
   return {
     host: overrides?.host ?? "127.0.0.1",

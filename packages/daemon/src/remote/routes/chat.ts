@@ -9,7 +9,6 @@ export interface ChatRouteContext {
 
 export async function handleChatRoutes(
   req: Request,
-  _url: URL,
   parts: string[],
   ctx: ChatRouteContext,
 ): Promise<Response | null> {
@@ -18,46 +17,35 @@ export async function handleChatRoutes(
     return json({ bindings: ctx.listAllChatBindings() });
   }
 
-  // /sessions/:id/chat/:platform/pause
-  if (
-    parts[0] === "sessions" &&
-    parts[2] === "chat" &&
-    (parts[3] === "discord" || parts[3] === "slack") &&
-    parts[4] === "pause" &&
-    parts.length === 5 &&
-    req.method === "POST"
-  ) {
-    const bridge = ctx.getChatBridge(parts[3]);
-    if (!bridge) {
-      return json({ error: `${parts[3]} bridge is not active` }, 404);
-    }
+  // /sessions/:id/chat/:platform(/pause)
+  if (parts[0] !== "sessions" || parts[2] !== "chat") {
+    return null;
+  }
+  const platform = parts[3];
+  if (platform !== "discord" && platform !== "slack") {
+    return null;
+  }
+  const isPause = parts.length === 5 && parts[4] === "pause" && req.method === "POST";
+  const isUnbind = parts.length === 4 && req.method === "DELETE";
+  if (!isPause && !isUnbind) {
+    return null;
+  }
+
+  const bridge = ctx.getChatBridge(platform);
+  if (!bridge) {
+    return json({ error: `${platform} bridge is not active` }, 404);
+  }
+  const sessionId = parts[1]!;
+  if (isPause) {
     const body = (await req.json().catch(() => ({}))) as { paused?: boolean };
-    const paused = body.paused ?? true;
-    const ok = bridge.setSessionPaused(parts[1]!, paused);
-    if (!ok) {
-      return json({ error: `No ${parts[3]} binding for session` }, 404);
+    if (!bridge.setSessionPaused(sessionId, body.paused ?? true)) {
+      return json({ error: `No ${platform} binding for session` }, 404);
     }
     return json({ bindings: ctx.listAllChatBindings() });
   }
 
-  // /sessions/:id/chat/:platform
-  if (
-    parts[0] === "sessions" &&
-    parts[2] === "chat" &&
-    (parts[3] === "discord" || parts[3] === "slack") &&
-    parts.length === 4 &&
-    req.method === "DELETE"
-  ) {
-    const bridge = ctx.getChatBridge(parts[3]);
-    if (!bridge) {
-      return json({ error: `${parts[3]} bridge is not active` }, 404);
-    }
-    const ok = bridge.unbindSession(parts[1]!);
-    if (!ok) {
-      return json({ error: `No ${parts[3]} binding for session` }, 404);
-    }
-    return json({ ok: true, bindings: ctx.listAllChatBindings() });
+  if (!bridge.unbindSession(sessionId)) {
+    return json({ error: `No ${platform} binding for session` }, 404);
   }
-
-  return null;
+  return json({ ok: true, bindings: ctx.listAllChatBindings() });
 }

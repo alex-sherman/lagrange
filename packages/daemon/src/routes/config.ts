@@ -9,15 +9,18 @@ import type {
 } from "@lagrange/shared";
 import { getAntigravityProjectForPath, readAntigravityProjects } from "../antigravity-index";
 import {
-  DEFAULT_AUTO_COMPACT_TOKENS,
-  DEFAULT_POST_PUSH_COMPACT_TOKENS,
+  normalizeAutoCompactConfig,
   saveConfigPatch,
   type DaemonConfig,
 } from "../config";
 import { json } from "../http-helpers";
 import { runProcess } from "../proc";
 import type { RemoteRuntime } from "../remote-types";
-import { inspectGlobalMcpServers, inspectWorkspaceMcpServers } from "../workspace-mcp";
+import {
+  BUILTIN_LAGRANGE_MCP_SERVER,
+  inspectGlobalMcpServers,
+  inspectWorkspaceMcpServers,
+} from "../workspace-mcp";
 import type { RouteContext } from "./types";
 
 const QUOTA_CACHE_TTL_MS = 10_000;
@@ -143,16 +146,7 @@ export async function handleConfigRoutes(
   if (parts.length === 2 && parts[1] === "projects" && req.method === "GET") {
     const agyProjects = ctx.config.mock ? new Map() : readAntigravityProjects();
     const globalMcpServers = ctx.config.mock
-      ? [
-          {
-            name: "lagrange",
-            command: "bun",
-            args: ["run", "mcp-server.ts"],
-            scope: "builtin" as const,
-            source: "built-in",
-            enabled: true,
-          },
-        ]
+      ? [BUILTIN_LAGRANGE_MCP_SERVER]
       : inspectGlobalMcpServers(ctx.config.appDataDir);
 
     const workspaces = ctx.sortWorkspaces(ctx.store.listWorkspaces());
@@ -206,20 +200,11 @@ export async function handleConfigRoutes(
     }
 
     if ("autoCompact" in body && body.autoCompact && typeof body.autoCompact === "object") {
-      const raw = body.autoCompact as Partial<AutoCompactConfig>;
-      const tokenThreshold =
-        typeof raw.tokenThreshold === "number" && Number.isFinite(raw.tokenThreshold)
-          ? Math.max(10_000, Math.round(raw.tokenThreshold))
-          : ctx.config.autoCompact.tokenThreshold || DEFAULT_AUTO_COMPACT_TOKENS;
-      const postPushTokenThreshold =
-        typeof raw.postPushTokenThreshold === "number" && Number.isFinite(raw.postPushTokenThreshold)
-          ? Math.max(0, Math.round(raw.postPushTokenThreshold))
-          : ctx.config.autoCompact.postPushTokenThreshold ?? DEFAULT_POST_PUSH_COMPACT_TOKENS;
-      const nextAutoCompact: AutoCompactConfig = {
-        enabled: typeof raw.enabled === "boolean" ? raw.enabled : ctx.config.autoCompact.enabled,
-        tokenThreshold,
-        postPushTokenThreshold,
-      };
+      const nextAutoCompact = normalizeAutoCompactConfig(
+        body.autoCompact as Partial<AutoCompactConfig>,
+        ctx.config.autoCompact,
+        true,
+      );
       ctx.config.autoCompact = nextAutoCompact;
       patch.autoCompact = nextAutoCompact;
     }

@@ -56,6 +56,76 @@ type ContextMenuState =
       confirmDelete: boolean;
     };
 
+function useDragReorder(
+  ids: string[],
+  onReorder: (nextIds: string[]) => void,
+) {
+  const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [dragOverId, setDragOverId] = useState<string | null>(null);
+  const [dropAfter, setDropAfter] = useState(false);
+
+  const commitDrop = (targetId: string, after: boolean) => {
+    if (!draggingId || draggingId === targetId) {
+      return;
+    }
+    const next = [...ids];
+    const fromIdx = next.indexOf(draggingId);
+    if (fromIdx === -1) {
+      return;
+    }
+    next.splice(fromIdx, 1);
+    let toIdx = next.indexOf(targetId);
+    if (toIdx === -1) {
+      return;
+    }
+    if (after) {
+      toIdx += 1;
+    }
+    next.splice(toIdx, 0, draggingId);
+    onReorder(next);
+  };
+
+  return (id: string, baseClass: string) => {
+    const isDragging = draggingId === id;
+    const isDropTarget = dragOverId === id && draggingId !== id;
+    const dropClass = isDropTarget ? (dropAfter ? " drop-after" : " drop-before") : "";
+    return {
+      className: `${baseClass}${isDragging ? " dragging" : ""}${dropClass}`,
+      draggable: true as const,
+      onDragStart: (e: React.DragEvent<HTMLDivElement>) => {
+        setDraggingId(id);
+        e.dataTransfer.effectAllowed = "move";
+        e.dataTransfer.setData("text/plain", id);
+      },
+      onDragOver: (e: React.DragEvent<HTMLDivElement>) => {
+        if (!draggingId || draggingId === id) {
+          return;
+        }
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "move";
+        const rect = e.currentTarget.getBoundingClientRect();
+        setDragOverId(id);
+        setDropAfter(e.clientY > rect.top + rect.height / 2);
+      },
+      onDragLeave: (e: React.DragEvent<HTMLDivElement>) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null) && dragOverId === id) {
+          setDragOverId(null);
+        }
+      },
+      onDrop: (e: React.DragEvent<HTMLDivElement>) => {
+        e.preventDefault();
+        commitDrop(id, dropAfter);
+        setDraggingId(null);
+        setDragOverId(null);
+      },
+      onDragEnd: () => {
+        setDraggingId(null);
+        setDragOverId(null);
+      },
+    };
+  };
+}
+
 export const Sidebar = memo(function Sidebar({
   sidebarMode,
   workspaces,
@@ -83,12 +153,6 @@ export const Sidebar = memo(function Sidebar({
   onArchiveWorkspace,
   onDeleteWorkspace,
 }: SidebarProps) {
-  const [draggingId, setDraggingId] = useState<string | null>(null);
-  const [dragOverId, setDragOverId] = useState<string | null>(null);
-  const [dropAfter, setDropAfter] = useState(false);
-  const [draggingPinnedId, setDraggingPinnedId] = useState<string | null>(null);
-  const [dragOverPinnedId, setDragOverPinnedId] = useState<string | null>(null);
-  const [pinnedDropAfter, setPinnedDropAfter] = useState(false);
   const [showArchivedProjects, setShowArchivedProjects] = useState(false);
   const [menu, setMenu] = useState<ContextMenuState | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -279,39 +343,14 @@ export const Sidebar = memo(function Sidebar({
   );
   const archivedWorkspaces = workspaces.filter((ws) => ws.archived);
 
-  const commitDrop = (targetId: string, after: boolean) => {
-    if (!draggingId || draggingId === targetId) return;
-    const ids = workspaces.map((w) => w.id);
-    const fromIdx = ids.indexOf(draggingId);
-    if (fromIdx === -1) return;
-    ids.splice(fromIdx, 1);
-    let toIdx = ids.indexOf(targetId);
-    if (toIdx === -1) return;
-    if (after) toIdx += 1;
-    ids.splice(toIdx, 0, draggingId);
-    onReorderWorkspaces(ids);
-  };
-
-  const commitPinnedDrop = (targetId: string, after: boolean) => {
-    if (!draggingPinnedId || draggingPinnedId === targetId) {
-      return;
-    }
-    const ids = inboxGroups.pinned.map((s) => s.id);
-    const fromIdx = ids.indexOf(draggingPinnedId);
-    if (fromIdx === -1) {
-      return;
-    }
-    ids.splice(fromIdx, 1);
-    let toIdx = ids.indexOf(targetId);
-    if (toIdx === -1) {
-      return;
-    }
-    if (after) {
-      toIdx += 1;
-    }
-    ids.splice(toIdx, 0, draggingPinnedId);
-    onReorderPinnedSessions(ids);
-  };
+  const getWorkspaceDragProps = useDragReorder(
+    workspaces.map((w) => w.id),
+    onReorderWorkspaces,
+  );
+  const getPinnedDragProps = useDragReorder(
+    inboxGroups.pinned.map((s) => s.id),
+    onReorderPinnedSessions,
+  );
 
   const openSessionMenuAt = (session: SessionSummary, workspace: Workspace, anchorX: number, anchorY: number) => {
     const sessionBindings = sessionMeta?.chatBindingsBySession?.[session.id] ?? [];
@@ -345,8 +384,11 @@ export const Sidebar = memo(function Sidebar({
     );
   };
 
-  const renderInboxSession = (s: SessionSummary, draggablePinned = false) => {
-    const ws = workspaceById.get(s.workspaceId);
+  const renderSessionItem = (
+    s: SessionSummary,
+    ws: Workspace | undefined,
+    opts?: { draggablePinned?: boolean; showVcsStatus?: boolean },
+  ) => {
     if (renamingId === s.id) {
       return (
         <div key={s.id} className="session-rename-wrap">
@@ -372,17 +414,21 @@ export const Sidebar = memo(function Sidebar({
 
     const row = (
       <SessionRow
-        key={draggablePinned ? undefined : s.id}
+        key={opts?.draggablePinned ? undefined : s.id}
         session={s}
         workspace={ws}
         active={s.id === activeSessionId}
         meta={sessionMeta}
-        vcsStatus={resolveSessionVcsStatus(
-          s.id,
-          s.workspaceId,
-          sessionMeta?.vcsStatusBySession,
-          vcsStatusByWs,
-        )}
+        vcsStatus={
+          opts?.showVcsStatus
+            ? resolveSessionVcsStatus(
+                s.id,
+                s.workspaceId,
+                sessionMeta?.vcsStatusBySession,
+                vcsStatusByWs,
+              )
+            : undefined
+        }
         onClick={() => {
           if (wasRecentLongPress()) {
             return;
@@ -398,53 +444,12 @@ export const Sidebar = memo(function Sidebar({
       />
     );
 
-    if (!draggablePinned) {
+    if (!opts?.draggablePinned) {
       return row;
     }
 
-    const isDragging = draggingPinnedId === s.id;
-    const isDropTarget = dragOverPinnedId === s.id && draggingPinnedId !== s.id;
-    const dropClass = isDropTarget ? (pinnedDropAfter ? " drop-after" : " drop-before") : "";
-
     return (
-      <div
-        key={s.id}
-        className={`pinned-row-wrap${isDragging ? " dragging" : ""}${dropClass}`}
-        draggable
-        onDragStart={(e) => {
-          setDraggingPinnedId(s.id);
-          e.dataTransfer.effectAllowed = "move";
-          e.dataTransfer.setData("text/plain", s.id);
-        }}
-        onDragOver={(e) => {
-          if (!draggingPinnedId || draggingPinnedId === s.id) {
-            return;
-          }
-          e.preventDefault();
-          e.dataTransfer.dropEffect = "move";
-          const rect = e.currentTarget.getBoundingClientRect();
-          const after = e.clientY > rect.top + rect.height / 2;
-          setDragOverPinnedId(s.id);
-          setPinnedDropAfter(after);
-        }}
-        onDragLeave={(e) => {
-          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
-            if (dragOverPinnedId === s.id) {
-              setDragOverPinnedId(null);
-            }
-          }
-        }}
-        onDrop={(e) => {
-          e.preventDefault();
-          commitPinnedDrop(s.id, pinnedDropAfter);
-          setDraggingPinnedId(null);
-          setDragOverPinnedId(null);
-        }}
-        onDragEnd={() => {
-          setDraggingPinnedId(null);
-          setDragOverPinnedId(null);
-        }}
-      >
+      <div key={s.id} {...getPinnedDragProps(s.id, "pinned-row-wrap")}>
         {row}
       </div>
     );
@@ -482,7 +487,12 @@ export const Sidebar = memo(function Sidebar({
                     <span className="inbox-group-title">{section.label}</span>
                   </div>
                   <div className="session-list">
-                    {section.items.map((s) => renderInboxSession(s, section.key === "pinned"))}
+                    {section.items.map((s) =>
+                      renderSessionItem(s, workspaceById.get(s.workspaceId), {
+                        draggablePinned: section.key === "pinned",
+                        showVcsStatus: true,
+                      }),
+                    )}
                   </div>
                 </div>
               );
@@ -497,45 +507,9 @@ export const Sidebar = memo(function Sidebar({
             )}
             {visibleWorkspaces.map((ws) => {
           const wsSessions = sessionsByWs.get(ws.id) ?? [];
-          const isDragging = draggingId === ws.id;
-          const isDropTarget = dragOverId === ws.id && draggingId !== ws.id;
-          const dropClass = isDropTarget ? (dropAfter ? " drop-after" : " drop-before") : "";
 
           return (
-            <div
-              key={ws.id}
-              className={`workspace-card${isDragging ? " dragging" : ""}${dropClass}`}
-              draggable
-              onDragStart={(e) => {
-                setDraggingId(ws.id);
-                e.dataTransfer.effectAllowed = "move";
-                e.dataTransfer.setData("text/plain", ws.id);
-              }}
-              onDragOver={(e) => {
-                if (!draggingId || draggingId === ws.id) return;
-                e.preventDefault();
-                e.dataTransfer.dropEffect = "move";
-                const rect = e.currentTarget.getBoundingClientRect();
-                const after = e.clientY > rect.top + rect.height / 2;
-                setDragOverId(ws.id);
-                setDropAfter(after);
-              }}
-              onDragLeave={(e) => {
-                if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
-                  if (dragOverId === ws.id) setDragOverId(null);
-                }
-              }}
-              onDrop={(e) => {
-                e.preventDefault();
-                commitDrop(ws.id, dropAfter);
-                setDraggingId(null);
-                setDragOverId(null);
-              }}
-              onDragEnd={() => {
-                setDraggingId(null);
-                setDragOverId(null);
-              }}
-            >
+            <div key={ws.id} {...getWorkspaceDragProps(ws.id, "workspace-card")}>
               <div
                 className="workspace-card-head"
                 onContextMenu={(e) => {
@@ -599,47 +573,7 @@ export const Sidebar = memo(function Sidebar({
                     + Start first session
                   </button>
                 )}
-                {wsSessions.map((s) => {
-                  if (renamingId === s.id) {
-                    return (
-                      <div key={s.id} className="session-rename-wrap">
-                        <input
-                          ref={renameInputRef}
-                          className="session-rename-input"
-                          value={renameText}
-                          onChange={(e) => setRenameText(e.target.value)}
-                          onBlur={() => void commitRename(s)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter") {
-                              e.preventDefault();
-                              void commitRename(s);
-                            } else if (e.key === "Escape") {
-                              e.preventDefault();
-                              setRenamingId(null);
-                            }
-                          }}
-                        />
-                      </div>
-                    );
-                  }
-                  return (
-                    <SessionRow
-                      key={s.id}
-                      session={s}
-                      workspace={ws}
-                      active={s.id === activeSessionId}
-                      meta={sessionMeta}
-                      onClick={() => {
-                        if (wasRecentLongPress()) {
-                          return;
-                        }
-                        onSelectSession(s);
-                      }}
-                      onContextMenu={(e) => openSessionMenu(e, s, ws)}
-                      {...makeLongPressHandlers((x, y) => openSessionMenuAt(s, ws, x, y))}
-                    />
-                  );
-                })}
+                {wsSessions.map((s) => renderSessionItem(s, ws))}
               </div>
             </div>
           );

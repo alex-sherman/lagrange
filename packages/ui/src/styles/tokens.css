@@ -44,7 +44,6 @@
   --btn-primary-hover: #302e2a;
   --btn-primary-fg: var(--text-heading);
   --btn-primary-border: var(--border-strong);
-  --user-msg-bg: #1b1a18;
   --user-msg-border: var(--border-hairline);
   --surface-subtle: rgba(255, 250, 242, 0.04);
   --accent-soft: color-mix(in srgb, var(--accent) 12%, transparent);

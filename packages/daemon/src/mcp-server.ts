@@ -7,6 +7,7 @@ import {
 } from "@lagrange/shared";
 import { getDataDir, readDaemonInfo } from "./config";
 import { attachLineReader } from "./proc";
+import { parseStringRecord } from "./utils";
 
 function optStr(val: unknown): string {
   return typeof val === "string" ? val.trim() : "";
@@ -533,15 +534,7 @@ export function createLagrangeMcpHandler(config: McpServerConfig) {
           // Fall back to daemon default cwd
         }
       }
-      let env: Record<string, string> | undefined;
-      if (args.env && typeof args.env === "object" && !Array.isArray(args.env)) {
-        env = {};
-        for (const [k, v] of Object.entries(args.env as Record<string, unknown>)) {
-          if (typeof v === "string") {
-            env[k] = v;
-          }
-        }
-      }
+      const env = parseStringRecord(args.env);
       const hideWindow = Boolean(args.hideWindow);
       const result = await api<{
         pid: number;

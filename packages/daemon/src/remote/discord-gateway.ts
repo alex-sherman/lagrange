@@ -186,14 +186,27 @@ export class DiscordGatewayClient {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
-    if (this.ws) {
-      try {
-        this.ws.close();
-      } catch {
-        // Ignore close errors
-      }
+    this.closeSocket(true);
+  }
+
+  private closeSocket(clearRef = false): void {
+    if (!this.ws) {
+      return;
+    }
+    try {
+      this.ws.close();
+    } catch {
+      // Ignore close errors
+    }
+    if (clearRef) {
       this.ws = null;
     }
+  }
+
+  private resetSession(): void {
+    this.gatewaySessionId = null;
+    this.resumeGatewayUrl = null;
+    this.lastSeq = null;
   }
 
   setSessionInfo(sessionId: string | null, resumeGatewayUrl: string | null): void {
@@ -258,27 +271,17 @@ export class DiscordGatewayClient {
       case 7: {
         // RECONNECT
         this.log("INFO", "Discord Gateway requested reconnect");
-        try {
-          this.ws?.close();
-        } catch {
-          // Ignore
-        }
+        this.closeSocket();
         return;
       }
       case 9: {
         // INVALID_SESSION
         const resumable = Boolean(payload.d);
         if (!resumable) {
-          this.gatewaySessionId = null;
-          this.resumeGatewayUrl = null;
-          this.lastSeq = null;
+          this.resetSession();
         }
         this.log("WARN", `Discord Gateway invalid session (resumable=${resumable}); reconnecting`);
-        try {
-          this.ws?.close();
-        } catch {
-          // Ignore
-        }
+        this.closeSocket();
         return;
       }
       case 0: {
@@ -360,9 +363,7 @@ export class DiscordGatewayClient {
           return;
         }
         if (NON_RESUMABLE_CLOSE_CODES.has(code)) {
-          this.gatewaySessionId = null;
-          this.resumeGatewayUrl = null;
-          this.lastSeq = null;
+          this.resetSession();
         }
         this.log("WARN", `Discord Gateway disconnected (code=${code}); scheduling reconnect`);
         this.scheduleReconnect();
@@ -402,11 +403,7 @@ export class DiscordGatewayClient {
     this.heartbeatTimer = setInterval(() => {
       if (!this.heartbeatAcked) {
         this.log("WARN", "Discord Gateway heartbeat ACK missed; closing to reconnect");
-        try {
-          this.ws?.close();
-        } catch {
-          // Ignore close errors
-        }
+        this.closeSocket();
         return;
       }
       this.heartbeatAcked = false;

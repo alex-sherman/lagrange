@@ -37,32 +37,22 @@ export const MermaidBlock = memo(function MermaidBlock({ code }: { code: string 
       if (cancelled || !stageRef.current) {
         return;
       }
+      const callbacks = {
+        onRender: () => {
+          if (!cancelled) {
+            setRendered(true);
+          }
+        },
+        onError: () => {
+          if (!cancelled) {
+            setRendered(false);
+          }
+        },
+      };
       if (mountedRef.current) {
-        mountedRef.current.update(trimmed, {
-          onRender: () => {
-            if (!cancelled) {
-              setRendered(true);
-            }
-          },
-          onError: () => {
-            if (!cancelled) {
-              setRendered(false);
-            }
-          },
-        });
+        mountedRef.current.update(trimmed, callbacks);
       } else {
-        mountedRef.current = mount(stageRef.current, trimmed, {
-          onRender: () => {
-            if (!cancelled) {
-              setRendered(true);
-            }
-          },
-          onError: () => {
-            if (!cancelled) {
-              setRendered(false);
-            }
-          },
-        });
+        mountedRef.current = mount(stageRef.current, trimmed, callbacks);
       }
     });
 

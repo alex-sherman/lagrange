@@ -14,6 +14,7 @@ const MODEL_TAIL_BYTES = 128 * 1024;
 function getAntigravityTranscriptPath(
   appDataDir: string,
   conversationId: string,
+  preferCompact = false,
 ): string | null {
   if (!conversationId) {
     return null;
@@ -25,13 +26,14 @@ function getAntigravityTranscriptPath(
     ".system_generated",
     "logs",
   );
-  const fullPath = path.join(logsDir, "transcript_full.jsonl");
-  if (existsSync(fullPath)) {
-    return fullPath;
-  }
-  const compactPath = path.join(logsDir, "transcript.jsonl");
-  if (existsSync(compactPath)) {
-    return compactPath;
+  const candidates = preferCompact
+    ? ["transcript.jsonl", "transcript_full.jsonl"]
+    : ["transcript_full.jsonl", "transcript.jsonl"];
+  for (const name of candidates) {
+    const filePath = path.join(logsDir, name);
+    if (existsSync(filePath)) {
+      return filePath;
+    }
   }
   return null;
 }
@@ -170,31 +172,6 @@ export function getAntigravityTranscriptMtime(
   }
 }
 
-function getAntigravityCompactTranscriptPath(
-  appDataDir: string,
-  conversationId: string,
-): string | null {
-  if (!conversationId) {
-    return null;
-  }
-  const logsDir = antigravityDataPath(
-    appDataDir,
-    "brain",
-    conversationId,
-    ".system_generated",
-    "logs",
-  );
-  const compactPath = path.join(logsDir, "transcript.jsonl");
-  if (existsSync(compactPath)) {
-    return compactPath;
-  }
-  const fullPath = path.join(logsDir, "transcript_full.jsonl");
-  if (existsSync(fullPath)) {
-    return fullPath;
-  }
-  return null;
-}
-
 export function extractLastModelFromTranscript(raw: string): string | null {
   const lines = raw.split(/\r?\n/);
   for (let i = lines.length - 1; i >= 0; i--) {
@@ -218,7 +195,7 @@ export function readAntigravityTranscriptModel(
   appDataDir: string,
   conversationId: string,
 ): string | null {
-  const transcriptPath = getAntigravityCompactTranscriptPath(appDataDir, conversationId);
+  const transcriptPath = getAntigravityTranscriptPath(appDataDir, conversationId, true);
   if (!transcriptPath) {
     return null;
   }

@@ -286,7 +286,6 @@ export interface StreamingTurnState {
   rawText: string;
   toolStatus: string | null;
   approvalNote: string | null;
-  error: string | null;
   lastFlushAt: number;
   lastRendered: string;
   timer: ReturnType<typeof setTimeout> | null;
@@ -306,7 +305,6 @@ export function createStreamingTurnState(
     rawText: "",
     toolStatus: null,
     approvalNote: null,
-    error: null,
     lastFlushAt: 0,
     lastRendered: "",
     timer: null,
@@ -400,14 +398,11 @@ export async function deliverFinalTurnChunks(
       }
       return;
     }
-    for (let i = 1; i < chunks.length; i += 1) {
-      await send(chunks[i]!);
-    }
   } else {
     turn.messageId = await send(first);
-    for (let i = 1; i < chunks.length; i += 1) {
-      await send(chunks[i]!);
-    }
+  }
+  for (let i = 1; i < chunks.length; i += 1) {
+    await send(chunks[i]!);
   }
 }
 
@@ -859,19 +854,25 @@ export class DaemonBridgeClient {
         continue;
       }
       const wsId = typeof s.workspaceId === "string" ? s.workspaceId : "";
-      const ws = wsById.get(wsId);
-      result.push({
-        id: typeof s.id === "string" ? s.id : "",
-        title: typeof s.title === "string" && s.title ? s.title : "Untitled",
-        status: typeof s.status === "string" ? s.status : "idle",
-        workspaceId: wsId,
-        workspaceName: ws?.name ?? "General",
-        workspaceFolder: ws?.folder ?? "",
-        updatedAt: typeof s.updatedAt === "number" ? s.updatedAt : 0,
-      });
+      result.push(this.toEnrichedSession(s, wsById.get(wsId)));
     }
     result.sort((a, b) => b.updatedAt - a.updatedAt);
     return limit > 0 ? result.slice(0, limit) : result;
+  }
+
+  private toEnrichedSession(
+    s: Record<string, unknown>,
+    ws: WorkspaceProject | undefined,
+  ): EnrichedSession {
+    return {
+      id: typeof s.id === "string" ? s.id : "",
+      title: typeof s.title === "string" && s.title ? s.title : "Untitled",
+      status: typeof s.status === "string" ? s.status : "idle",
+      workspaceId: typeof s.workspaceId === "string" ? s.workspaceId : "",
+      workspaceName: ws?.name ?? "General",
+      workspaceFolder: ws?.folder ?? "",
+      updatedAt: typeof s.updatedAt === "number" ? s.updatedAt : 0,
+    };
   }
 
   async getEnrichedSession(sessionId: string): Promise<EnrichedSession | null> {
@@ -885,16 +886,7 @@ export class DaemonBridgeClient {
     }
     const projects = await this.listProjects();
     const wsId = typeof s.workspaceId === "string" ? s.workspaceId : "";
-    const ws = projects.find((p) => p.id === wsId);
-    return {
-      id: s.id,
-      title: typeof s.title === "string" && s.title ? s.title : "Untitled",
-      status: typeof s.status === "string" ? s.status : "idle",
-      workspaceId: wsId,
-      workspaceName: ws?.name ?? "General",
-      workspaceFolder: ws?.folder ?? "",
-      updatedAt: typeof s.updatedAt === "number" ? s.updatedAt : 0,
-    };
+    return this.toEnrichedSession(s, projects.find((p) => p.id === wsId));
   }
 
   async getSessionWorkspace(sessionId: string): Promise<WorkspaceProject | null> {
@@ -1479,5 +1471,172 @@ export async function handleBridgeCommand(
 
     default:
       return false;
+  }
+}
+
+// ------------------------------------------------------------------
+// Shared base class for chat platform bridges (Discord, Slack)
+// ------------------------------------------------------------------
+
+export interface BaseChatBridgeOptions {
+  platform: ChatPlatform;
+  daemonUrl: string;
+  daemonToken: string;
+  mapPath: string;
+  allowedUserIds?: string[];
+  log?: BridgeLogFn;
+  fetchImpl?: typeof fetch;
+  webSocketFactory?: (url: string) => WebSocketLike;
+  reconnectBaseMs?: number;
+  defaultChannelName: (channelId: string) => string;
+  persistGuildName?: boolean;
+}
+
+export abstract class BaseChatBridge {
+  readonly platform: ChatPlatform;
+
+  protected readonly log: BridgeLogFn;
+  protected readonly fetchImpl: typeof fetch;
+  protected readonly webSocketFactory: (url: string) => WebSocketLike;
+  protected readonly reconnectBaseMs: number;
+  protected readonly allowedUsers: Set<string>;
+  protected readonly bindingStore: ChatBindingStore;
+  protected readonly daemon: DaemonBridgeClient;
+  protected readonly tasks = new AsyncTaskTracker();
+  protected relay!: SessionEventRelay;
+
+  constructor(options: BaseChatBridgeOptions) {
+    this.platform = options.platform;
+    this.log = options.log ?? createDefaultBridgeLog(`${options.platform}-bridge`);
+    this.fetchImpl = options.fetchImpl ?? fetch;
+    this.webSocketFactory =
+      options.webSocketFactory ?? ((url) => new WebSocket(url) as unknown as WebSocketLike);
+    this.reconnectBaseMs = options.reconnectBaseMs ?? DEFAULT_RECONNECT_BASE_MS;
+    this.allowedUsers = new Set(
+      (options.allowedUserIds ?? []).map((id) => id.trim()).filter(Boolean),
+    );
+    this.bindingStore = new ChatBindingStore({
+      platform: options.platform,
+      mapPath: options.mapPath,
+      log: this.log,
+      defaultChannelName: options.defaultChannelName,
+      persistGuildName: options.persistGuildName,
+    });
+    this.daemon = new DaemonBridgeClient({
+      daemonUrl: options.daemonUrl,
+      daemonToken: options.daemonToken,
+      fetchImpl: this.fetchImpl,
+      webSocketFactory: this.webSocketFactory,
+      reconnectBaseMs: this.reconnectBaseMs,
+      log: this.log,
+      onSessionEvent: (event) => this.relay.handleEvent(event),
+    });
+  }
+
+  listBindings(): ChatBinding[] {
+    return this.bindingStore.listBindings();
+  }
+
+  getChannelSessionId(channelId: string): string | undefined {
+    return this.bindingStore.getChannelSessionId(channelId);
+  }
+
+  setSessionPaused(sessionId: string, paused: boolean): boolean {
+    return this.bindingStore.setSessionPaused(sessionId, paused, (channelId) => {
+      this.relay.cancelChannel(channelId);
+    });
+  }
+
+  unbindSession(sessionId: string): boolean {
+    const removed = this.bindingStore.unbindSession(sessionId, (channelId) => {
+      this.relay.cancelChannel(channelId);
+    });
+    if (removed) {
+      this.daemon.unsubscribeSession(sessionId);
+    }
+    return removed;
+  }
+
+  onBindingsChanged(listener: (bindings: ChatBinding[]) => void): () => void {
+    return this.bindingStore.onBindingsChanged(listener);
+  }
+
+  protected bindTarget(channelId: string, binding: PersistedChatBinding): string | undefined {
+    const previous = this.bindingStore.get(channelId);
+    this.bindingStore.set(channelId, binding);
+    this.bindingStore.save();
+    this.daemon.subscribeSession(binding.sessionId);
+    if (
+      previous &&
+      previous.sessionId !== binding.sessionId &&
+      !this.bindingStore.hasSession(previous.sessionId)
+    ) {
+      this.daemon.unsubscribeSession(previous.sessionId);
+    }
+    this.bindingStore.emitChanged();
+    return previous?.sessionId;
+  }
+
+  protected unbindTargetBase(channelId: string): string | undefined {
+    const previous = this.bindingStore.get(channelId);
+    if (!previous) {
+      return undefined;
+    }
+    this.bindingStore.delete(channelId);
+    this.bindingStore.save();
+    this.relay.cancelChannel(channelId);
+    if (!this.bindingStore.hasSession(previous.sessionId)) {
+      this.daemon.unsubscribeSession(previous.sessionId);
+    }
+    this.bindingStore.emitChanged();
+    return previous.sessionId;
+  }
+
+  protected async postPromptWithRetry(params: {
+    channelId: string;
+    sessionId: string;
+    body: Record<string, unknown>;
+    statusMsgId?: string | null;
+    recreateSession?: () => Promise<string>;
+    errorPrefix?: string;
+  }): Promise<void> {
+    let sessionId = params.sessionId;
+    const maxAttempts = params.recreateSession ? 2 : 1;
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      this.daemon.subscribeSession(sessionId);
+      const turn = this.relay.registerTurn(params.channelId, sessionId, params.statusMsgId ?? null);
+      this.relay.markOriginatedPrompt(sessionId);
+
+      const res = await this.daemon.fetch(`/sessions/${encodeURIComponent(sessionId)}/prompt`, {
+        method: "POST",
+        body: JSON.stringify(params.body),
+      });
+
+      if (res.ok) {
+        return;
+      }
+
+      this.relay.unmarkOriginatedPrompt(sessionId);
+      this.relay.removeTurn(params.channelId, turn);
+
+      if (attempt === 0 && params.recreateSession && isSessionNotFound(res.status, res.bodyText)) {
+        this.log(
+          "INFO",
+          `Session ${sessionId} not found for ${params.channelId}; creating fresh session`,
+        );
+        sessionId = await params.recreateSession();
+        continue;
+      }
+
+      throw new Error(`${params.errorPrefix ?? "Prompt failed"} (${res.status}): ${res.bodyText}`);
+    }
+  }
+
+  handleDaemonWsRaw(raw: string): void {
+    this.daemon.handleWsRaw(raw);
+  }
+
+  async waitForIdle(): Promise<void> {
+    await this.tasks.waitForIdle();
   }
 }

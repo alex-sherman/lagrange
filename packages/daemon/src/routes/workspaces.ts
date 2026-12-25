@@ -82,44 +82,28 @@ export async function handleWorkspaceRoutes(
 
   // /workspaces/vcs-status
   if (parts[1] === "vcs-status" && parts.length === 2 && req.method === "GET") {
-    const wsList = store.listWorkspaces();
-    const wsById = new Map(wsList.map((w) => [w.id, w]));
-    if (!config.mock) {
-      for (const ws of wsList) {
-        if (!ctx.vcsStatusByWorkspace.has(ws.id)) {
-          void ctx.refreshWorkspaceVcs(ws.id);
-        }
-      }
-      for (const s of store.listSessions()) {
-        if (
-          !s.archived &&
-          !ctx.vcsStatusBySession.has(s.id) &&
-          ctx.isWorktreeSession(s, wsById.get(s.workspaceId) ?? null)
-        ) {
-          void ctx.refreshSessionVcs(s.id);
-        }
-      }
-    }
+    ctx.warmVcsStatuses(true);
     return json({
       statuses: [...ctx.vcsStatusByWorkspace.values()],
       sessionStatuses: [...ctx.vcsStatusBySession.values()],
     });
   }
 
+  const workspaceId = parts[1]!;
+  const workspace = store.getWorkspace(workspaceId);
+  if (!workspace) {
+    return json({ error: "Workspace not found" }, 404);
+  }
+
   // /workspaces/:id
   if (parts.length === 2 && req.method === "DELETE") {
-    const workspaceId = parts[1]!;
-    const ws = store.getWorkspace(workspaceId);
-    if (!ws) {
-      return json({ error: "Workspace not found" }, 404);
-    }
     // Close live handles and record deleted ACP IDs so deleted sessions don't re-sync
     for (const s of store.listSessions(workspaceId)) {
       ctx.remote?.unbindSession(s.id);
       sessions.deleteSession(s.id, true);
     }
     store.deleteWorkspace(workspaceId);
-    invalidateRepoDiscoveryCache(ctx.resolveWorkspaceScanRoots(ws.path));
+    invalidateRepoDiscoveryCache(ctx.resolveWorkspaceScanRoots(workspace.path));
     ctx.vcsStatusByWorkspace.delete(workspaceId);
     broadcast({ type: "workspace_deleted", workspaceId });
     return json({ ok: true });
@@ -132,10 +116,7 @@ export async function handleWorkspaceRoutes(
     if (!name) {
       return json({ error: "name is required" }, 400);
     }
-    const updated = store.renameWorkspace(parts[1]!, name);
-    if (!updated) {
-      return json({ error: "Workspace not found" }, 404);
-    }
+    const updated = store.renameWorkspace(workspaceId, name)!;
     broadcast({ type: "workspace_updated", workspace: updated });
     return json({ workspace: updated });
   }
@@ -144,30 +125,19 @@ export async function handleWorkspaceRoutes(
   if (parts[2] === "archive" && parts.length === 3 && req.method === "POST") {
     const body = (await req.json().catch(() => ({}))) as { archived?: boolean };
     const archived = body.archived ?? true;
-    const updated = store.setWorkspaceArchived(parts[1]!, archived);
-    if (!updated) {
-      return json({ error: "Workspace not found" }, 404);
-    }
+    const updated = store.setWorkspaceArchived(workspaceId, archived)!;
     broadcast({ type: "workspace_updated", workspace: updated });
     return json({ workspace: updated });
   }
 
   // /workspaces/:id/worktrees
   if (parts[2] === "worktrees" && parts.length === 3 && req.method === "GET") {
-    const workspace = store.getWorkspace(parts[1]!);
-    if (!workspace) {
-      return json({ error: "Workspace not found" }, 404);
-    }
     const worktrees = await listWorkspaceWorktrees(workspace.path);
     return json({ worktrees });
   }
 
   // /workspaces/:id/git/repos
   if (parts[2] === "git" && parts[3] === "repos" && req.method === "GET") {
-    const workspace = store.getWorkspace(parts[1]!);
-    if (!workspace) {
-      return json({ error: "Workspace not found" }, 404);
-    }
     const sessionId = url.searchParams.get("sessionId");
     const forceRefresh = url.searchParams.get("refresh") === "1";
     const uncommittedOnly = url.searchParams.get("uncommittedOnly") === "1";
@@ -195,10 +165,6 @@ export async function handleWorkspaceRoutes(
 
   // /workspaces/:id/git/log
   if (parts[2] === "git" && parts[3] === "log" && req.method === "GET") {
-    const workspace = store.getWorkspace(parts[1]!);
-    if (!workspace) {
-      return json({ error: "Workspace not found" }, 404);
-    }
     const repoPath = url.searchParams.get("repo") ?? workspace.path;
     const scope = url.searchParams.get("scope") === "history" ? "history" : "stack";
     const limit = Number(url.searchParams.get("limit") ?? "40");
@@ -213,10 +179,6 @@ export async function handleWorkspaceRoutes(
 
   // /workspaces/:id/git/commit
   if (parts[2] === "git" && parts[3] === "commit" && req.method === "POST") {
-    const workspace = store.getWorkspace(parts[1]!);
-    if (!workspace) {
-      return json({ error: "Workspace not found" }, 404);
-    }
     const body = (await req.json().catch(() => ({}))) as { repo?: string; rev?: string };
     const repoPath = body.repo?.trim() || workspace.path;
     const result = await commitJjToMain(repoPath, body.rev);
@@ -232,10 +194,6 @@ export async function handleWorkspaceRoutes(
 
   // /workspaces/:id/git/diff
   if (parts[2] === "git" && parts[3] === "diff" && req.method === "GET") {
-    const workspace = store.getWorkspace(parts[1]!);
-    if (!workspace) {
-      return json({ error: "Workspace not found" }, 404);
-    }
     const repoPath = url.searchParams.get("repo");
     const filePath = url.searchParams.get("file");
     if (!repoPath || !filePath) {

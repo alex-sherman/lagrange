@@ -4,67 +4,16 @@ import {
 } from "@capacitor/barcode-scanner";
 import { Capacitor } from "@capacitor/core";
 import { createRoot } from "react-dom/client";
-import { App, type DaemonConnection, type PlatformAdapter } from "@lagrange/ui";
+import { App, loadStoredConnection, type PlatformAdapter } from "@lagrange/ui";
 
 const STORAGE_KEY = "lagrange.mobile.connection.v1";
 const isNative = Capacitor.isNativePlatform();
 
-function loadConnectionFromUrl(): DaemonConnection | null {
-  if (isNative || !/^https?:$/i.test(window.location.protocol)) {
-    return null;
-  }
-  const params = new URLSearchParams(window.location.search);
-  const token = (params.get("t") ?? params.get("token") ?? "").trim();
-  if (!token) {
-    return null;
-  }
-  const fallbackParam = (params.get("f") ?? params.get("fallback") ?? "").trim();
-  const conn: DaemonConnection = {
-    baseUrl: window.location.origin,
-    ...(fallbackParam && fallbackParam !== window.location.origin
-      ? { fallbackUrl: fallbackParam }
-      : {}),
-    token,
-  };
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(conn));
-  } catch {
-    // Ignore storage quota / private mode failures.
-  }
-  // Keep ?t=<token> in Safari's address bar so "Add to Home Screen" preserves auto-login,
-  // but clean it up once launched as a standalone Home Screen web app.
-  const isStandalone =
-    window.matchMedia?.("(display-mode: standalone)").matches ||
-    (navigator as Navigator & { standalone?: boolean }).standalone === true;
-  if (isStandalone) {
-    window.history.replaceState(null, "", window.location.pathname);
-  }
-  return conn;
-}
-
-function loadSavedConnection(): DaemonConnection | null {
-  const fromUrl = loadConnectionFromUrl();
-  if (fromUrl) {
-    return fromUrl;
-  }
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<DaemonConnection>;
-    if (typeof parsed.baseUrl === "string" && typeof parsed.token === "string") {
-      return {
-        baseUrl: parsed.baseUrl,
-        ...(typeof parsed.fallbackUrl === "string" && parsed.fallbackUrl.trim()
-          ? { fallbackUrl: parsed.fallbackUrl.trim() }
-          : {}),
-        token: parsed.token,
-      };
-    }
-  } catch {
-    // Ignore malformed storage entries.
-  }
-  return null;
-}
+// Keep ?t=<token> in Safari's address bar so "Add to Home Screen" preserves auto-login,
+// but clean it up once launched as a standalone Home Screen web app.
+const isStandalonePwa = () =>
+  window.matchMedia?.("(display-mode: standalone)").matches ||
+  (navigator as Navigator & { standalone?: boolean }).standalone === true;
 
 // On iOS (both Safari/PWA and native Capacitor WKWebView) and mobile browsers, the virtual
 // keyboard shrinks visualViewport without resizing 100%/100dvh, so mirror visualViewport.height
@@ -85,13 +34,13 @@ if (Capacitor.getPlatform() !== "android" && window.visualViewport) {
 const mobilePlatform: PlatformAdapter = {
   kind: "mobile",
   async getConnection() {
-    return loadSavedConnection();
+    return loadStoredConnection(STORAGE_KEY, {
+      allowUrl: !isNative,
+      stripUrlParam: isStandalonePwa(),
+    });
   },
   async saveConnection(conn) {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(conn));
-  },
-  async clearConnection() {
-    localStorage.removeItem(STORAGE_KEY);
   },
   async copyText(text) {
     try {

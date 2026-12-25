@@ -727,18 +727,6 @@ export class Store {
     return res.changes > 0;
   }
 
-  listSessionCommits(sessionId: string): Array<{ repoPath: string; changeId: string; createdAt: number }> {
-    return this.db
-      .query<{ repo_path: string; change_id: string; created_at: number }, [string]>(
-        `SELECT repo_path, change_id, created_at
-         FROM session_commits
-         WHERE session_id = ?
-         ORDER BY created_at DESC`,
-      )
-      .all(sessionId)
-      .map((r) => ({ repoPath: r.repo_path, changeId: r.change_id, createdAt: r.created_at }));
-  }
-
   listSessionCommitsForWorkspace(
     workspaceId: string,
   ): Array<{ sessionId: string; repoPath: string; changeId: string }> {

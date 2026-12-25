@@ -1,21 +1,13 @@
 import path from "node:path";
-import type { ChatBinding, PromptAttachment } from "@lagrange/shared";
+import type { PromptAttachment } from "@lagrange/shared";
 import {
-  AsyncTaskTracker,
+  BaseChatBridge,
   type BridgeLogFn,
-  ChatBindingStore,
   chunkMarkdownText,
-  createDefaultBridgeLog,
-  DaemonBridgeClient,
-  DEFAULT_RECONNECT_BASE_MS,
-  formatAgentQuestions,
   handleBridgeCommand,
-  isSessionNotFound,
   makeThreadName,
   matchWorkspaceByChannelName,
-  type PersistedChatBinding,
   SessionEventRelay,
-  slugifyWorkspaceName,
   type WebSocketLike,
   type WorkspaceProject,
 } from "./chat-bridge-core";
@@ -28,16 +20,13 @@ import {
 import { DiscordGatewayClient, DiscordRestClient } from "./discord-gateway";
 
 export type { ChatBindingController, DiscordBridgeConfig, WebSocketLike };
-export { formatAgentQuestions, makeThreadName, slugifyWorkspaceName };
-
-export type DiscordBridgeLogFn = BridgeLogFn;
 
 export interface DiscordBridgeOptions {
   daemonUrl: string;
   daemonToken: string;
   dataDir: string;
   config: DiscordBridgeConfig;
-  log?: DiscordBridgeLogFn;
+  log?: BridgeLogFn;
   fetchImpl?: typeof fetch;
   webSocketFactory?: (url: string) => WebSocketLike;
   sleepImpl?: (ms: number) => Promise<void>;
@@ -45,8 +34,6 @@ export interface DiscordBridgeOptions {
   reconnectBaseMs?: number;
   maxChunkLength?: number;
 }
-
-export type PersistedDiscordBinding = PersistedChatBinding;
 
 export interface DiscordUserPayload {
   id: string;
@@ -135,11 +122,7 @@ export function cleanDiscordMarkdown(text: string): string {
 }
 
 export function splitDiscordMessage(text: string, limit = DEFAULT_MAX_CHUNK_LENGTH): string[] {
-  return chunkMarkdownText(cleanDiscordMarkdown(text), limit, {
-    minLen: 50,
-    reserve: 8,
-    trimStart: false,
-  });
+  return chunkMarkdownText(cleanDiscordMarkdown(text), limit);
 }
 
 export function hasDiscordBotMention(text: string, botUserId?: string | null): boolean {
@@ -204,21 +187,12 @@ function defaultSleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-export class DiscordBridge implements ChatBindingController {
-  readonly platform = "discord" as const;
+export class DiscordBridge extends BaseChatBridge implements ChatBindingController {
+  override readonly platform = "discord" as const;
 
   private readonly config: DiscordBridgeConfig;
-  private readonly log: DiscordBridgeLogFn;
-  private readonly fetchImpl: typeof fetch;
-  private readonly throttleMs: number;
-  private readonly maxChunkLength: number;
-  private readonly allowedUsers: Set<string>;
-  private readonly bindingStore: ChatBindingStore;
-  private readonly daemon: DaemonBridgeClient;
   private readonly rest: DiscordRestClient;
   private readonly gateway: DiscordGatewayClient;
-  private readonly tasks = new AsyncTaskTracker();
-  private readonly relay: SessionEventRelay;
 
   private channelProjects = new Map<string, WorkspaceProject>();
   private channelCache = new Map<string, CachedChannel>();
@@ -226,34 +200,21 @@ export class DiscordBridge implements ChatBindingController {
   private botUserId: string | null = null;
 
   constructor(options: DiscordBridgeOptions) {
-    this.config = options.config;
-    this.log = options.log ?? createDefaultBridgeLog("discord-bridge");
-    this.fetchImpl = options.fetchImpl ?? fetch;
-    const webSocketFactory =
-      options.webSocketFactory ?? ((url) => new WebSocket(url) as unknown as WebSocketLike);
-    const sleepImpl = options.sleepImpl ?? defaultSleep;
-    const reconnectBaseMs = options.reconnectBaseMs ?? DEFAULT_RECONNECT_BASE_MS;
-    this.throttleMs = options.throttleMs ?? DEFAULT_THROTTLE_MS;
-    this.maxChunkLength = options.maxChunkLength ?? DEFAULT_MAX_CHUNK_LENGTH;
-    this.allowedUsers = new Set(
-      (options.config.allowedUserIds ?? []).map((id) => id.trim()).filter(Boolean),
-    );
-    this.bindingStore = new ChatBindingStore({
+    super({
       platform: "discord",
+      daemonUrl: options.daemonUrl,
+      daemonToken: options.daemonToken,
       mapPath: path.join(options.dataDir, "discord-map.json"),
-      log: this.log,
+      allowedUserIds: options.config.allowedUserIds,
+      log: options.log,
+      fetchImpl: options.fetchImpl,
+      webSocketFactory: options.webSocketFactory,
+      reconnectBaseMs: options.reconnectBaseMs,
       defaultChannelName: (channelId) => `#${channelId}`,
       persistGuildName: true,
     });
-    this.daemon = new DaemonBridgeClient({
-      daemonUrl: options.daemonUrl,
-      daemonToken: options.daemonToken,
-      fetchImpl: this.fetchImpl,
-      webSocketFactory,
-      reconnectBaseMs,
-      log: this.log,
-      onSessionEvent: (event) => this.relay.handleEvent(event),
-    });
+    this.config = options.config;
+    const sleepImpl = options.sleepImpl ?? defaultSleep;
     this.rest = new DiscordRestClient({
       botToken: options.config.botToken,
       fetchImpl: this.fetchImpl,
@@ -263,20 +224,19 @@ export class DiscordBridge implements ChatBindingController {
     this.relay = new SessionEventRelay({
       bindingStore: this.bindingStore,
       tasks: this.tasks,
-      throttleMs: this.throttleMs,
-      maxChunkLength: this.maxChunkLength,
+      throttleMs: options.throttleMs ?? DEFAULT_THROTTLE_MS,
+      maxChunkLength: options.maxChunkLength ?? DEFAULT_MAX_CHUNK_LENGTH,
       stripPromptPreamble: DISCORD_PREAMBLE,
       formatMarkdown: cleanDiscordMarkdown,
-      chunkText: (text, limit) =>
-        chunkMarkdownText(text, limit, { minLen: 50, reserve: 8, trimStart: false }),
+      chunkText: chunkMarkdownText,
       sendMessage: (channelId, text) => this.rest.sendMessage(channelId, text),
       editMessage: (channelId, msgId, text) => this.rest.editMessage(channelId, msgId, text),
     });
     this.gateway = new DiscordGatewayClient({
       botToken: options.config.botToken,
       rest: this.rest,
-      webSocketFactory,
-      reconnectBaseMs,
+      webSocketFactory: this.webSocketFactory,
+      reconnectBaseMs: this.reconnectBaseMs,
       log: this.log,
       onDispatch: (eventType, data) => this.handleGatewayDispatch(eventType, data),
     });
@@ -303,38 +263,6 @@ export class DiscordBridge implements ChatBindingController {
     this.daemon.stop();
   }
 
-  // ------------------------------------------------------------------
-  // ChatBindingController implementation
-  // ------------------------------------------------------------------
-
-  listBindings(): ChatBinding[] {
-    return this.bindingStore.listBindings();
-  }
-
-  getChannelSessionId(channelId: string): string | undefined {
-    return this.bindingStore.getChannelSessionId(channelId);
-  }
-
-  setSessionPaused(sessionId: string, paused: boolean): boolean {
-    return this.bindingStore.setSessionPaused(sessionId, paused, (channelId) => {
-      this.relay.cancelChannel(channelId);
-    });
-  }
-
-  unbindSession(sessionId: string): boolean {
-    const removed = this.bindingStore.unbindSession(sessionId, (channelId) => {
-      this.relay.cancelChannel(channelId);
-    });
-    if (removed) {
-      this.daemon.unsubscribeSession(sessionId);
-    }
-    return removed;
-  }
-
-  onBindingsChanged(listener: (bindings: ChatBinding[]) => void): () => void {
-    return this.bindingStore.onBindingsChanged(listener);
-  }
-
   private bindChannelToSession(
     channelId: string,
     sessionId: string,
@@ -345,7 +273,7 @@ export class DiscordBridge implements ChatBindingController {
     const channelName = formatChannelDisplayName(cached, authorName);
     const guildName = cached?.guildId ? this.guildNames.get(cached.guildId) : previous?.guildName;
 
-    this.bindingStore.set(channelId, {
+    return this.bindTarget(channelId, {
       sessionId,
       channelName:
         cached || !previous?.channelName || previous.channelName === `#${channelId}`
@@ -354,31 +282,11 @@ export class DiscordBridge implements ChatBindingController {
       guildName,
       paused: false,
     });
-    this.bindingStore.save();
-    this.daemon.subscribeSession(sessionId);
-
-    if (previous && previous.sessionId !== sessionId && !this.bindingStore.hasSession(previous.sessionId)) {
-      this.daemon.unsubscribeSession(previous.sessionId);
-    }
-
-    this.bindingStore.emitChanged();
-    return previous?.sessionId;
   }
 
   private unbindChannel(channelId: string): string | undefined {
-    const previous = this.bindingStore.get(channelId);
-    if (!previous) {
-      return undefined;
-    }
-    this.bindingStore.delete(channelId);
     this.channelProjects.delete(channelId);
-    this.bindingStore.save();
-    this.relay.cancelChannel(channelId);
-    if (!this.bindingStore.hasSession(previous.sessionId)) {
-      this.daemon.unsubscribeSession(previous.sessionId);
-    }
-    this.bindingStore.emitChanged();
-    return previous.sessionId;
+    return this.unbindTargetBase(channelId);
   }
 
   // ------------------------------------------------------------------
@@ -583,27 +491,16 @@ export class DiscordBridge implements ChatBindingController {
     return null;
   }
 
-  private getModelForChannel(channel: CachedChannel | undefined): string {
-    const isThread = channel ? isThreadChannelType(channel.type) : false;
-    const raw = isThread
-      ? this.config.threadModel || DEFAULT_DISCORD_THREAD_MODEL
-      : this.config.chatModel || DEFAULT_DISCORD_CHAT_MODEL;
-    return resolveModelId(raw) ?? raw;
+  private resolveConfiguredModel(raw: string | undefined, fallback: string): string {
+    const effective = raw || fallback;
+    return resolveModelId(effective) ?? effective;
   }
 
-  private async createLagrangeSession(
-    title: string,
-    model: string,
-    workspaceId: string | null,
-    options?: { createWorktree?: boolean; promptText?: string },
-  ): Promise<string> {
-    return this.daemon.createSession({
-      workspaceId,
-      title,
-      model: resolveModelId(model),
-      createWorktree: options?.createWorktree,
-      promptText: options?.promptText,
-    });
+  private getModelForChannel(channel: CachedChannel | undefined): string {
+    const isThread = channel ? isThreadChannelType(channel.type) : false;
+    return isThread
+      ? this.resolveConfiguredModel(this.config.threadModel, DEFAULT_DISCORD_THREAD_MODEL)
+      : this.resolveConfiguredModel(this.config.chatModel, DEFAULT_DISCORD_CHAT_MODEL);
   }
 
   // ------------------------------------------------------------------
@@ -720,12 +617,14 @@ export class DiscordBridge implements ChatBindingController {
         const activeModel = this.getModelForChannel(channel);
         const surface = channel && isThreadChannelType(channel.type) ? "Thread" : "Channel / DM";
         const workspace = await this.resolveChannelProject(tid).catch(() => null);
-        const chatModel =
-          resolveModelId(this.config.chatModel || DEFAULT_DISCORD_CHAT_MODEL) ??
-          (this.config.chatModel || DEFAULT_DISCORD_CHAT_MODEL);
-        const threadModel =
-          resolveModelId(this.config.threadModel || DEFAULT_DISCORD_THREAD_MODEL) ??
-          (this.config.threadModel || DEFAULT_DISCORD_THREAD_MODEL);
+        const chatModel = this.resolveConfiguredModel(
+          this.config.chatModel,
+          DEFAULT_DISCORD_CHAT_MODEL,
+        );
+        const threadModel = this.resolveConfiguredModel(
+          this.config.threadModel,
+          DEFAULT_DISCORD_THREAD_MODEL,
+        );
         return {
           surface,
           activeModel,
@@ -792,12 +691,12 @@ export class DiscordBridge implements ChatBindingController {
         });
       } else {
         const chosenModel = this.getModelForChannel(thread);
-        const sessionId = await this.createLagrangeSession(
-          describeChannelForSessionTitle(thread, authorName),
-          chosenModel,
-          activeProject?.id ?? null,
-          { createWorktree: true },
-        );
+        const sessionId = await this.daemon.createSession({
+          workspaceId: activeProject?.id ?? null,
+          title: describeChannelForSessionTitle(thread, authorName),
+          model: resolveModelId(chosenModel),
+          createWorktree: true,
+        });
         this.bindChannelToSession(thread.id, sessionId, authorName);
         await this.rest.sendMessage(
           thread.id,
@@ -853,55 +752,34 @@ export class DiscordBridge implements ChatBindingController {
           `🚀 *Starting new Lagrange session${projLabel} (\`${chosenModel}\`)...*`,
         );
       }
-      const newId = await this.createLagrangeSession(
-        describeChannelForSessionTitle(ch, authorName),
-        chosenModel,
+      const newId = await this.daemon.createSession({
         workspaceId,
-        { createWorktree: options?.createWorktree, promptText: prompt },
-      );
+        title: describeChannelForSessionTitle(ch, authorName),
+        model: resolveModelId(chosenModel),
+        createWorktree: options?.createWorktree,
+        promptText: prompt,
+      });
       this.bindChannelToSession(channelId, newId, authorName);
       return newId;
     };
 
     try {
-      let sessionId = this.bindingStore.getChannelSessionId(channelId);
-      if (!sessionId) {
-        sessionId = await createFreshSession();
-      } else {
-        this.daemon.subscribeSession(sessionId);
-      }
-
+      const sessionId =
+        this.bindingStore.getChannelSessionId(channelId) ?? (await createFreshSession());
       const effectivePrompt = prompt ? `${DISCORD_PREAMBLE}${prompt}` : DISCORD_PREAMBLE.trim();
-
-      for (let attempt = 0; attempt < 2; attempt += 1) {
-        const turn = this.relay.registerTurn(channelId, sessionId, statusMsgId);
-        this.relay.markOriginatedPrompt(sessionId);
-
-        const body: Record<string, unknown> = { text: effectivePrompt };
-        if (attachments.length > 0) {
-          body.attachments = attachments;
-        }
-        const res = await this.daemon.fetch(`/sessions/${encodeURIComponent(sessionId)}/prompt`, {
-          method: "POST",
-          body: JSON.stringify(body),
-        });
-
-        if (res.ok) {
-          return;
-        }
-
-        // Roll back optimistic state
-        this.relay.unmarkOriginatedPrompt(sessionId);
-        this.relay.removeTurn(channelId, turn);
-
-        if (attempt === 0 && isSessionNotFound(res.status, res.bodyText)) {
-          this.log("INFO", `Session ${sessionId} not found for ${channelId}; creating fresh session`);
-          sessionId = await createFreshSession();
-          continue;
-        }
-
-        throw new Error(`Lagrange prompt failed (${res.status}): ${res.bodyText}`);
+      const body: Record<string, unknown> = { text: effectivePrompt };
+      if (attachments.length > 0) {
+        body.attachments = attachments;
       }
+
+      await this.postPromptWithRetry({
+        channelId,
+        sessionId,
+        body,
+        statusMsgId,
+        recreateSession: createFreshSession,
+        errorPrefix: "Lagrange prompt failed",
+      });
     } catch (err) {
       const msg = `❌ **Error communicating with Lagrange:** \`${err instanceof Error ? err.message : String(err)}\``;
       if (statusMsgId) {
@@ -913,19 +791,6 @@ export class DiscordBridge implements ChatBindingController {
         await this.rest.sendMessage(channelId, msg);
       }
     }
-  }
-
-  // ------------------------------------------------------------------
-  // Live two-way Lagrange WS event streaming
-  // ------------------------------------------------------------------
-
-  handleDaemonWsRaw(raw: string): void {
-    this.daemon.handleWsRaw(raw);
-  }
-
-  /** Resolves once all currently queued async tasks & Discord flushes have settled (useful in tests). */
-  async waitForIdle(): Promise<void> {
-    await this.tasks.waitForIdle();
   }
 }
 

@@ -420,7 +420,7 @@ describe("SessionManager LRU & idle handle reaper", () => {
         clock += ms;
       },
       cleanup: () => {
-        manager.shutdown();
+        manager.closeAll();
         store.close();
         rmSync(dir, { recursive: true, force: true });
       },
@@ -901,7 +901,7 @@ describe("SessionManager auto-compaction", () => {
       await new Promise((r) => setTimeout(r, 25));
       expect(promptsSeen.length).toBe(7);
     } finally {
-      manager.shutdown();
+      manager.closeAll();
       store.close();
       rmSync(dir, { recursive: true, force: true });
     }
@@ -992,7 +992,7 @@ describe("SessionManager auto-compaction", () => {
       await waitUntilIdle(sess.id, 6);
       expect(manager.getSession(sess.id)?.contextUsage).toEqual({ used: 110_000, size: 1_048_576 });
     } finally {
-      manager.shutdown();
+      manager.closeAll();
       store.close();
       rmSync(dir, { recursive: true, force: true });
     }

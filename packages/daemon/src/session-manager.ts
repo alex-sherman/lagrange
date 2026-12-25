@@ -8,6 +8,7 @@ import {
   type PendingApproval,
   type PromptPayload,
   type SessionEventPayload,
+  type SessionStatus,
   type SessionSummary,
   type WsServerMessage,
 } from "@lagrange/shared";
@@ -1144,12 +1145,8 @@ export class SessionManager {
       }
 
       this.emitEvent(sessionId, { type: "turn_end", stopReason });
-      const clearedUsage =
-        isCompact && stopReason === "end_turn"
-          ? { contextUsage: existing?.contextUsage ? { used: 0, size: existing.contextUsage.size } : null }
-          : {};
       const finished = this.updateAndBroadcast(sessionId, {
-        ...clearedUsage,
+        ...(isCompact && stopReason === "end_turn" ? this.clearedUsagePatch(existing) : {}),
         status: "idle",
         unread: true,
         resolved: false,
@@ -1168,32 +1165,48 @@ export class SessionManager {
       this.emitEvent(sessionId, { type: "turn_end", stopReason: "error" });
       this.updateAndBroadcast(sessionId, { status: "error" });
     } finally {
-      live.compacting = false;
-      live.lastLocalTurnAt = Date.now();
-      this.touchLive(live);
-      const latest = this.store.getSession(sessionId);
-      if (!this.config.mock && latest?.acpSessionId) {
-        const mtime = getAntigravityTranscriptMtime(
-          this.config.appDataDir,
-          latest.acpSessionId,
-        );
-        if (mtime > 0) {
-          this.transcriptMtime.set(sessionId, mtime);
-        }
-      }
-      live.running = false;
-      const next = live.queue.shift();
-      if (next) {
-        void this.runTurn(sessionId, next);
-      } else {
+      this.finalizeTurn(sessionId, live, (latest) => {
         const compactReason = this.getAutoCompactReason(live, latest, payload.text, turnStopReason);
         if (compactReason) {
           void this.runAutoCompact(sessionId, compactReason, latest?.contextUsage?.used ?? 0);
-        } else {
-          this.reapIdleHandles();
-          this.onSessionIdle?.();
+          return true;
         }
+        return false;
+      });
+    }
+  }
+
+  private clearedUsagePatch(session: SessionSummary | null | undefined) {
+    return {
+      contextUsage: session?.contextUsage ? { used: 0, size: session.contextUsage.size } : null,
+    };
+  }
+
+  private finalizeTurn(
+    sessionId: string,
+    live: LiveSession,
+    onQueueEmpty?: (latest: SessionSummary | null) => boolean,
+  ): void {
+    live.autoCompacting = false;
+    live.compacting = false;
+    live.lastLocalTurnAt = Date.now();
+    this.touchLive(live);
+    const latest = this.store.getSession(sessionId);
+    if (!this.config.mock && latest?.acpSessionId) {
+      const mtime = getAntigravityTranscriptMtime(this.config.appDataDir, latest.acpSessionId);
+      if (mtime > 0) {
+        this.transcriptMtime.set(sessionId, mtime);
       }
+    }
+    live.running = false;
+    const next = live.queue.shift();
+    if (next) {
+      void this.runTurn(sessionId, next);
+      return;
+    }
+    if (!onQueueEmpty?.(latest)) {
+      this.reapIdleHandles();
+      this.onSessionIdle?.();
     }
   }
 
@@ -1248,11 +1261,10 @@ export class SessionManager {
         this.emitEvent(sessionId, { type: "turn_end", stopReason: "auto_compact" });
       }
       const current = this.store.getSession(sessionId);
-      const clearedUsage =
-        stopReason === "end_turn"
-          ? { contextUsage: current?.contextUsage ? { used: 0, size: current.contextUsage.size } : null }
-          : {};
-      this.updateAndBroadcast(sessionId, { ...clearedUsage, status: "idle" });
+      this.updateAndBroadcast(sessionId, {
+        ...(stopReason === "end_turn" ? this.clearedUsagePatch(current) : {}),
+        status: "idle",
+      });
     } catch (err) {
       logLine(
         "WARN",
@@ -1260,28 +1272,7 @@ export class SessionManager {
       );
       this.updateAndBroadcast(sessionId, { status: "idle" });
     } finally {
-      live.autoCompacting = false;
-      live.compacting = false;
-      live.lastLocalTurnAt = Date.now();
-      this.touchLive(live);
-      const latest = this.store.getSession(sessionId);
-      if (!this.config.mock && latest?.acpSessionId) {
-        const mtime = getAntigravityTranscriptMtime(
-          this.config.appDataDir,
-          latest.acpSessionId,
-        );
-        if (mtime > 0) {
-          this.transcriptMtime.set(sessionId, mtime);
-        }
-      }
-      live.running = false;
-      const next = live.queue.shift();
-      if (next) {
-        void this.runTurn(sessionId, next);
-      } else {
-        this.reapIdleHandles();
-        this.onSessionIdle?.();
-      }
+      this.finalizeTurn(sessionId, live);
     }
   }
 
@@ -1353,9 +1344,5 @@ export class SessionManager {
       live.handle = null;
     }
     this.live.clear();
-  }
-
-  shutdown(): void {
-    this.closeAll();
   }
 }

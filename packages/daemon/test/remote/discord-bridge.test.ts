@@ -12,11 +12,8 @@ import {
   cleanDiscordMarkdown,
   DISCORD_PREAMBLE,
   DiscordBridge,
-  formatAgentQuestions,
   hasDiscordBotMention,
-  makeThreadName,
   resolveModelId,
-  slugifyWorkspaceName,
   splitDiscordMessage,
   stripDiscordBotMention,
   type WebSocketLike,
@@ -316,13 +313,6 @@ describe("Discord bridge pure helpers", () => {
     expect(resolveModelId("")).toBeNull();
   });
 
-  test("formatAgentQuestions formats questions with numbered options", () => {
-    const out = formatAgentQuestions([
-      { question: "Pick a color?", options: ["Red", "Blue"] },
-    ]);
-    expect(out).toBe("**Pick a color?**\n1. Red\n2. Blue");
-  });
-
   test("hasDiscordBotMention and stripDiscordBotMention handle mentions", () => {
     expect(hasDiscordBotMention("<@999> hello", "999")).toBe(true);
     expect(hasDiscordBotMention("hey <@!999> !status", "999")).toBe(true);
@@ -331,11 +321,6 @@ describe("Discord bridge pure helpers", () => {
     expect(stripDiscordBotMention("<@999> hello", "999")).toBe("hello");
     expect(stripDiscordBotMention("<@!999> !status", "999")).toBe("!status");
     expect(stripDiscordBotMention("normal text", "999")).toBe("normal text");
-  });
-
-  test("makeThreadName and slugifyWorkspaceName normalize cleanly", () => {
-    expect(makeThreadName("Fix   the   bug", "Lagrange")).toBe("[Lagrange] Fix the bug");
-    expect(slugifyWorkspaceName("My Project_Name!")).toBe("my-project-name");
   });
 });
 

@@ -18,7 +18,6 @@ export interface PlatformAdapter {
   kind: "desktop" | "mobile";
   getConnection: () => Promise<DaemonConnection | null>;
   saveConnection?: (conn: DaemonConnection) => Promise<void>;
-  clearConnection?: () => Promise<void>;
   restartDaemon?: () => Promise<boolean>;
   pickWorkspaceFolder?: () => Promise<string | null>;
   openFolder?: (absPath: string) => Promise<boolean>;
@@ -176,4 +175,53 @@ export async function resolveReachableBaseUrl(
     clearTimeout(timer);
     controller.abort();
   }
+}
+
+export function loadStoredConnection(
+  storageKey: string,
+  options?: { allowUrl?: boolean; stripUrlParam?: boolean },
+): DaemonConnection | null {
+  const allowUrl = options?.allowUrl ?? true;
+  if (allowUrl && /^https?:$/i.test(window.location.protocol)) {
+    const params = new URLSearchParams(window.location.search);
+    const token = (params.get("t") ?? params.get("token") ?? "").trim();
+    if (token) {
+      const fallbackParam = (params.get("f") ?? params.get("fallback") ?? "").trim();
+      const conn: DaemonConnection = {
+        baseUrl: window.location.origin,
+        ...(fallbackParam && fallbackParam !== window.location.origin
+          ? { fallbackUrl: fallbackParam }
+          : {}),
+        token,
+      };
+      try {
+        localStorage.setItem(storageKey, JSON.stringify(conn));
+      } catch {
+        // Ignore storage quota / private mode failures.
+      }
+      if (options?.stripUrlParam ?? true) {
+        window.history.replaceState(null, "", window.location.pathname);
+      }
+      return conn;
+    }
+  }
+  try {
+    const raw = localStorage.getItem(storageKey);
+    if (!raw) {
+      return null;
+    }
+    const parsed = JSON.parse(raw) as Partial<DaemonConnection>;
+    if (typeof parsed.baseUrl === "string" && typeof parsed.token === "string") {
+      return {
+        baseUrl: parsed.baseUrl,
+        ...(typeof parsed.fallbackUrl === "string" && parsed.fallbackUrl.trim()
+          ? { fallbackUrl: parsed.fallbackUrl.trim() }
+          : {}),
+        token: parsed.token,
+      };
+    }
+  } catch {
+    // Ignore malformed storage entries.
+  }
+  return null;
 }

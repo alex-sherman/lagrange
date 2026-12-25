@@ -329,8 +329,8 @@ function AppInner({ platform }: AppProps) {
     canPickWorkspaceFolder: Boolean(platform.pickWorkspaceFolder),
     onNewSession: useCallback(() => void ws.handleNewSession(), [ws.handleNewSession]),
     onNewGeneralSession: ws.handleNewGeneralSession,
-    onAddWorkspace: useCallback(() => void ws.handleAddWorkspace(), [ws.handleAddWorkspace]),
-    onOpenImport: useCallback(() => void ws.handleOpenImport(), [ws.handleOpenImport]),
+    onAddWorkspace: ws.handleAddWorkspace,
+    onOpenImport: ws.handleOpenImport,
     onToggleReview: toggleReviewMode,
     onOpenArtifacts: useCallback(
       () => artifacts.setArtifactsOpen(true),
@@ -358,18 +358,9 @@ function AppInner({ platform }: AppProps) {
       [focusComposer],
     ),
     onRenameActive: handleStartRenameActive,
-    onToggleArchiveActive: useCallback(
-      () => void ws.handleToggleArchiveActive(),
-      [ws.handleToggleArchiveActive],
-    ),
-    onToggleResolveActive: useCallback(
-      () => void ws.handleToggleResolveActive(),
-      [ws.handleToggleResolveActive],
-    ),
-    onCancelActiveSession: useCallback(
-      () => void ws.handleCancelActive(),
-      [ws.handleCancelActive],
-    ),
+    onToggleArchiveActive: ws.handleToggleArchiveActive,
+    onToggleResolveActive: ws.handleToggleResolveActive,
+    onCancelActiveSession: ws.handleCancelActive,
     onSetTheme: setTheme,
     onCycleTheme: cycleTheme,
     onSetMinimalFont: setMinimalFont,
@@ -393,25 +384,6 @@ function AppInner({ platform }: AppProps) {
           )
         : src,
     [daemon.client, ws.activeSessionId],
-  );
-
-  const handleSidebarNewSession = useCallback(
-    (wsId: string) => {
-      void ws.handleNewSession(wsId);
-    },
-    [ws.handleNewSession],
-  );
-  const handleSidebarReorderWorkspaces = useCallback(
-    (ids: string[]) => {
-      void ws.handleReorderWorkspaces(ids);
-    },
-    [ws.handleReorderWorkspaces],
-  );
-  const handleSidebarReorderPinned = useCallback(
-    (ids: string[]) => {
-      void ws.handleReorderPinnedSessions(ids);
-    },
-    [ws.handleReorderPinnedSessions],
   );
   const handleLoadOlderActive = useCallback(
     () => (ws.activeSessionId ? stream.handleLoadOlder(ws.activeSessionId) : Promise.resolve()),
@@ -527,10 +499,10 @@ function AppInner({ platform }: AppProps) {
       activeSessionId={ws.activeSessionId}
       activeWorkspaceId={activeWorkspaceId}
       onSelectSession={ws.handleSelectSession}
-      onNewSession={handleSidebarNewSession}
-      onReorderWorkspaces={handleSidebarReorderWorkspaces}
+      onNewSession={ws.handleNewSession}
+      onReorderWorkspaces={ws.handleReorderWorkspaces}
       onTogglePinSession={ws.handleTogglePinSession}
-      onReorderPinnedSessions={handleSidebarReorderPinned}
+      onReorderPinnedSessions={ws.handleReorderPinnedSessions}
       onToggleResolveSession={ws.handleToggleResolveSession}
       onRenameSession={ws.handleRenameSession}
       renameRequest={renameRequest}

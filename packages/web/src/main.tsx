@@ -2,6 +2,7 @@ import { createRoot } from "react-dom/client";
 import {
   App,
   daemonInfoToConnection,
+  loadStoredConnection,
   type DaemonConnection,
   type PlatformAdapter,
 } from "@lagrange/ui";
@@ -25,58 +26,6 @@ function getNativeBridge(): OptionalNativeBridge | undefined {
   return (window as Window & { lagrange?: OptionalNativeBridge }).lagrange;
 }
 
-function loadConnectionFromUrl(): DaemonConnection | null {
-  if (!/^https?:$/i.test(window.location.protocol)) {
-    return null;
-  }
-  const params = new URLSearchParams(window.location.search);
-  const token = (params.get("t") ?? params.get("token") ?? "").trim();
-  if (!token) {
-    return null;
-  }
-  const fallbackParam = (params.get("f") ?? params.get("fallback") ?? "").trim();
-  const conn: DaemonConnection = {
-    baseUrl: window.location.origin,
-    ...(fallbackParam && fallbackParam !== window.location.origin
-      ? { fallbackUrl: fallbackParam }
-      : {}),
-    token,
-  };
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(conn));
-  } catch {
-    // Ignore storage quota / private mode failures.
-  }
-  window.history.replaceState(null, "", window.location.pathname);
-  return conn;
-}
-
-function loadSavedConnection(): DaemonConnection | null {
-  const fromUrl = loadConnectionFromUrl();
-  if (fromUrl) {
-    return fromUrl;
-  }
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) {
-      return null;
-    }
-    const parsed = JSON.parse(raw) as Partial<DaemonConnection>;
-    if (typeof parsed.baseUrl === "string" && typeof parsed.token === "string") {
-      return {
-        baseUrl: parsed.baseUrl,
-        ...(typeof parsed.fallbackUrl === "string" && parsed.fallbackUrl.trim()
-          ? { fallbackUrl: parsed.fallbackUrl.trim() }
-          : {}),
-        token: parsed.token,
-      };
-    }
-  } catch {
-    // Ignore malformed storage entries.
-  }
-  return null;
-}
-
 const native = getNativeBridge();
 
 const webPlatform: PlatformAdapter = {
@@ -86,15 +35,12 @@ const webPlatform: PlatformAdapter = {
       const info = await native.getDaemonInfo();
       return daemonInfoToConnection(info);
     }
-    return loadSavedConnection();
+    return loadStoredConnection(STORAGE_KEY);
   },
   ...(!native?.getDaemonInfo
     ? {
         async saveConnection(conn: DaemonConnection) {
           localStorage.setItem(STORAGE_KEY, JSON.stringify(conn));
-        },
-        async clearConnection() {
-          localStorage.removeItem(STORAGE_KEY);
         },
       }
     : {}),

@@ -22,6 +22,7 @@ export interface RouteContext {
   vcsStatusBySession: Map<string, SessionVcsStatus>;
   refreshWorkspaceVcs: (workspaceId: string) => Promise<void>;
   refreshSessionVcs: (sessionId: string) => Promise<void>;
+  warmVcsStatuses: (onlyMissing?: boolean) => void;
   clearSessionVcs: (sessionId: string) => void;
   sortWorkspaces: (list: Workspace[]) => Workspace[];
   remote: RemoteRuntime | null;

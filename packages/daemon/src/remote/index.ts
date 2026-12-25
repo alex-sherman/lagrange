@@ -1,3 +1,4 @@
+import path from "node:path";
 import type {
   ChatBinding,
   ChatPlatform,
@@ -13,56 +14,50 @@ import type {
   RemoteRuntime,
   RemoteServerContext,
 } from "../remote-types";
+import { readJsonFile } from "../utils";
 import {
   type ChatBindingController,
-  DEFAULT_DISCORD_CHAT_MODEL,
-  DEFAULT_DISCORD_THREAD_MODEL,
-  DEFAULT_SLACK_MODEL,
   type DiscordBridgeConfig,
   loadDiscordConfig,
   loadSlackConfig,
-  normalizeUserIds,
+  normalizeDiscordConfig,
+  normalizeSlackConfig,
+  type RemoteBridgeFileConfig,
   type SlackBridgeConfig,
 } from "./config";
 import { startDiscordBridge } from "./discord-bridge";
 import {
   formatPublicEndpoint,
-  getLanAddresses,
   handleLanInfoRoute,
-  loadPublicHost,
   logLanStartupInfo,
   resolveNetworkConfig,
 } from "./lan";
 import { handleChatRoutes } from "./routes/chat";
 import { startSlackBridge } from "./slack-bridge";
 
-export {
-  DEFAULT_DISCORD_CHAT_MODEL,
-  DEFAULT_DISCORD_THREAD_MODEL,
-  DEFAULT_SLACK_MODEL,
-  formatPublicEndpoint,
-  getLanAddresses,
-  logLanStartupInfo as logStartupInfo,
-  resolveNetworkConfig,
-};
-export type { ChatBindingController, DiscordBridgeConfig, SlackBridgeConfig };
+export { formatPublicEndpoint, logLanStartupInfo as logStartupInfo, resolveNetworkConfig };
 
 export function createRuntime(options: {
   dataDir: string;
   broadcast: (msg: WsServerMessage, sessionId?: string) => void;
   overrides?: Record<string, unknown>;
 }): RemoteRuntime {
-  let publicHost = loadPublicHost(
-    options.dataDir,
-    typeof options.overrides?.publicHost === "string" ? options.overrides.publicHost : undefined,
-  );
+  const fileCfg =
+    readJsonFile<RemoteBridgeFileConfig>(path.join(options.dataDir, "config.json")) ?? {};
+  const rawPublicHost =
+    (typeof options.overrides?.publicHost === "string" ? options.overrides.publicHost : undefined) ??
+    process.env.LAGRANGE_PUBLIC_HOST ??
+    fileCfg.publicHost;
+  let publicHost = typeof rawPublicHost === "string" ? rawPublicHost.trim() || undefined : undefined;
   let slackConfig = loadSlackConfig(
     options.dataDir,
     options.overrides?.slack as Partial<SlackBridgeConfig> | undefined,
+    fileCfg,
   );
   let discordConfig = loadDiscordConfig(
     options.dataDir,
     options.overrides?.discord as Partial<DiscordBridgeConfig> | undefined,
+    fileCfg,
   );
 
   const chatBridges = new Map<
@@ -121,7 +116,7 @@ export function createRuntime(options: {
       if (lanRes) {
         return lanRes;
       }
-      return handleChatRoutes(req, url, parts, chatRouteCtx);
+      return handleChatRoutes(req, parts, chatRouteCtx);
     },
 
     getEditableConfig(): Partial<EditableDaemonConfig> {
@@ -147,41 +142,14 @@ export function createRuntime(options: {
       }
 
       if ("slack" in body && body.slack && typeof body.slack === "object") {
-        const s = body.slack as Partial<EditableSlackConfig>;
-        const nextSlack: EditableSlackConfig = {
-          enabled: Boolean(s.enabled),
-          appToken: typeof s.appToken === "string" ? s.appToken.trim() : "",
-          botToken: typeof s.botToken === "string" ? s.botToken.trim() : "",
-          workspacePath:
-            typeof s.workspacePath === "string" && s.workspacePath.trim()
-              ? s.workspacePath.trim()
-              : undefined,
-          allowedUserIds: normalizeUserIds(s.allowedUserIds),
-          model:
-            typeof s.model === "string" && s.model.trim()
-              ? s.model.trim()
-              : DEFAULT_SLACK_MODEL,
-        };
+        const nextSlack = normalizeSlackConfig(body.slack as Partial<EditableSlackConfig>);
         slackConfig = nextSlack;
         patch.slack = nextSlack;
         restartRequired = true;
       }
 
       if ("discord" in body && body.discord && typeof body.discord === "object") {
-        const d = body.discord as Partial<EditableDiscordConfig>;
-        const nextDiscord: EditableDiscordConfig = {
-          enabled: Boolean(d.enabled),
-          botToken: typeof d.botToken === "string" ? d.botToken.trim() : "",
-          allowedUserIds: normalizeUserIds(d.allowedUserIds),
-          chatModel:
-            typeof d.chatModel === "string" && d.chatModel.trim()
-              ? d.chatModel.trim()
-              : DEFAULT_DISCORD_CHAT_MODEL,
-          threadModel:
-            typeof d.threadModel === "string" && d.threadModel.trim()
-              ? d.threadModel.trim()
-              : DEFAULT_DISCORD_THREAD_MODEL,
-        };
+        const nextDiscord = normalizeDiscordConfig(body.discord as Partial<EditableDiscordConfig>);
         discordConfig = nextDiscord;
         patch.discord = nextDiscord;
         restartRequired = true;

@@ -7,7 +7,7 @@ export type ThemeId =
   | "minimal-light"
   | "minimal-warm"
   | "minimal-auto";
-export type ResolvedTheme = "default" | "minimal-dark" | "minimal-light" | "minimal-warm";
+type ResolvedTheme = "default" | "minimal-dark" | "minimal-light" | "minimal-warm";
 export type MinimalFontId =
   | "literata"
   | "stix"
@@ -18,13 +18,13 @@ export type MinimalFontId =
   | "ibm-plex-sans"
   | "ibm-plex-mono";
 
-export interface ThemeOption {
+interface ThemeOption {
   id: ThemeId;
   label: string;
   description: string;
 }
 
-export interface MinimalFontOption {
+interface MinimalFontOption {
   id: MinimalFontId;
   label: string;
   description: string;
@@ -109,8 +109,8 @@ const FONT_STORAGE_KEY = "lagrange:minimalFont";
 const FONT_SIZE_DELTA_KEY = "lagrange:fontSizeDelta";
 const SIDEBAR_FONT_SIZE_DELTA_KEY = "lagrange:sidebarFontSizeDelta";
 
-export const FONT_SIZE_DELTA_MIN = -3;
-export const FONT_SIZE_DELTA_MAX = 6;
+const FONT_SIZE_DELTA_MIN = -3;
+const FONT_SIZE_DELTA_MAX = 6;
 
 const THEME_COLORS: Record<ResolvedTheme, string> = {
   default: "#111212",
@@ -119,7 +119,7 @@ const THEME_COLORS: Record<ResolvedTheme, string> = {
   "minimal-warm": "#f9f0db",
 };
 
-export function isThemeId(value: string | null): value is ThemeId {
+function isThemeId(value: string | null): value is ThemeId {
   return (
     value === "default" ||
     value === "minimal-dark" ||
@@ -133,21 +133,21 @@ export function isHexColor(value: string | null): value is string {
   return typeof value === "string" && /^#[0-9a-fA-F]{6}$/.test(value);
 }
 
-export function isMinimalFontId(value: string | null): value is MinimalFontId {
+function isMinimalFontId(value: string | null): value is MinimalFontId {
   return MINIMAL_FONT_OPTIONS.some((opt) => opt.id === value);
 }
 
-export function getStoredTheme(): ThemeId {
+function getStoredTheme(): ThemeId {
   const raw = readStorage(localStorage, THEME_STORAGE_KEY);
   return isThemeId(raw) ? raw : "default";
 }
 
-export function getStoredAccent(): string {
+function getStoredAccent(): string {
   const raw = readStorage(localStorage, ACCENT_STORAGE_KEY);
   return isHexColor(raw) ? raw.toLowerCase() : DEFAULT_ACCENT_COLOR;
 }
 
-export function applyAccent(hex: string): void {
+function applyAccent(hex: string): void {
   const root = document.documentElement;
   const normalized = isHexColor(hex) ? hex.toLowerCase() : DEFAULT_ACCENT_COLOR;
   if (normalized === DEFAULT_ACCENT_COLOR) {
@@ -157,28 +157,28 @@ export function applyAccent(hex: string): void {
   }
 }
 
-export function getStoredMinimalFont(): MinimalFontId {
+function getStoredMinimalFont(): MinimalFontId {
   const raw = readStorage(localStorage, FONT_STORAGE_KEY);
   return isMinimalFontId(raw) ? raw : "literata";
 }
 
-export function applyMinimalFont(id: MinimalFontId): void {
+function applyMinimalFont(id: MinimalFontId): void {
   document.documentElement.dataset.font = id;
 }
 
-export function clampFontSizeDelta(value: number): number {
+function clampFontSizeDelta(value: number): number {
   if (!Number.isFinite(value)) {
     return 0;
   }
   return Math.max(FONT_SIZE_DELTA_MIN, Math.min(FONT_SIZE_DELTA_MAX, Math.round(value)));
 }
 
-export function getStoredFontSizeDelta(key = FONT_SIZE_DELTA_KEY): number {
+function getStoredFontSizeDelta(key: string): number {
   const raw = readStorage(localStorage, key);
   return raw !== null ? clampFontSizeDelta(Number(raw)) : 0;
 }
 
-export function applyFontSizeDelta(delta: number, cssVar = "--font-size-delta"): void {
+function applyFontSizeDelta(delta: number, cssVar: string): void {
   const clamped = clampFontSizeDelta(delta);
   if (clamped === 0) {
     document.documentElement.style.removeProperty(cssVar);
@@ -187,7 +187,7 @@ export function applyFontSizeDelta(delta: number, cssVar = "--font-size-delta"):
   }
 }
 
-export function resolveTheme(id: ThemeId): ResolvedTheme {
+function resolveTheme(id: ThemeId): ResolvedTheme {
   if (id === "minimal-auto") {
     const prefersLight =
       typeof window !== "undefined" &&
@@ -198,7 +198,7 @@ export function resolveTheme(id: ThemeId): ResolvedTheme {
   return id;
 }
 
-export function applyTheme(id: ThemeId): ResolvedTheme {
+function applyTheme(id: ThemeId): void {
   const resolved = resolveTheme(id);
   const root = document.documentElement;
   if (resolved === "default") {
@@ -213,12 +213,40 @@ export function applyTheme(id: ThemeId): ResolvedTheme {
   if (meta) {
     meta.content = THEME_COLORS[resolved];
   }
-  return resolved;
+}
+
+function useFontSizeDelta(storageKey: string, cssVar: string) {
+  const [delta, setDeltaState] = useState<number>(() => getStoredFontSizeDelta(storageKey));
+
+  useEffect(() => {
+    applyFontSizeDelta(delta, cssVar);
+  }, [delta, cssVar]);
+
+  const set = useCallback(
+    (nextDelta: number) => {
+      const next = clampFontSizeDelta(nextDelta);
+      writeStorage(localStorage, storageKey, String(next));
+      setDeltaState(next);
+    },
+    [storageKey],
+  );
+
+  const step = useCallback(
+    (amount: number) => {
+      setDeltaState((prev) => {
+        const next = clampFontSizeDelta(prev + amount);
+        writeStorage(localStorage, storageKey, String(next));
+        return next;
+      });
+    },
+    [storageKey],
+  );
+
+  return { delta, set, step };
 }
 
 export function useTheme(): {
   theme: ThemeId;
-  resolvedTheme: ResolvedTheme;
   setTheme: (next: ThemeId) => void;
   cycleTheme: () => void;
   accent: string;
@@ -234,27 +262,18 @@ export function useTheme(): {
   stepSidebarFontSizeDelta: (step: number) => void;
 } {
   const [theme, setThemeState] = useState<ThemeId>(getStoredTheme);
-  const [resolvedTheme, setResolvedTheme] = useState<ResolvedTheme>(() =>
-    resolveTheme(getStoredTheme()),
-  );
   const [accent, setAccentState] = useState<string>(getStoredAccent);
   const [minimalFont, setMinimalFontState] = useState<MinimalFontId>(getStoredMinimalFont);
-  const [fontSizeDelta, setFontSizeDeltaState] = useState<number>(() =>
-    getStoredFontSizeDelta(FONT_SIZE_DELTA_KEY),
-  );
-  const [sidebarFontSizeDelta, setSidebarFontSizeDeltaState] = useState<number>(() =>
-    getStoredFontSizeDelta(SIDEBAR_FONT_SIZE_DELTA_KEY),
-  );
+  const fontSize = useFontSizeDelta(FONT_SIZE_DELTA_KEY, "--font-size-delta");
+  const sidebarFontSize = useFontSizeDelta(SIDEBAR_FONT_SIZE_DELTA_KEY, "--sidebar-font-size-delta");
 
   useEffect(() => {
-    setResolvedTheme(applyTheme(theme));
+    applyTheme(theme);
     if (theme !== "minimal-auto" || typeof window.matchMedia !== "function") {
       return;
     }
     const mql = window.matchMedia("(prefers-color-scheme: light)");
-    const onChange = () => {
-      setResolvedTheme(applyTheme("minimal-auto"));
-    };
+    const onChange = () => applyTheme("minimal-auto");
     mql.addEventListener("change", onChange);
     return () => mql.removeEventListener("change", onChange);
   }, [theme]);
@@ -266,14 +285,6 @@ export function useTheme(): {
   useEffect(() => {
     applyMinimalFont(minimalFont);
   }, [minimalFont]);
-
-  useEffect(() => {
-    applyFontSizeDelta(fontSizeDelta, "--font-size-delta");
-  }, [fontSizeDelta]);
-
-  useEffect(() => {
-    applyFontSizeDelta(sidebarFontSizeDelta, "--sidebar-font-size-delta");
-  }, [sidebarFontSizeDelta]);
 
   const setTheme = useCallback((next: ThemeId) => {
     writeStorage(localStorage, THEME_STORAGE_KEY, next);
@@ -309,37 +320,8 @@ export function useTheme(): {
     });
   }, []);
 
-  const setFontSizeDelta = useCallback((delta: number) => {
-    const next = clampFontSizeDelta(delta);
-    writeStorage(localStorage, FONT_SIZE_DELTA_KEY, String(next));
-    setFontSizeDeltaState(next);
-  }, []);
-
-  const stepFontSizeDelta = useCallback((step: number) => {
-    setFontSizeDeltaState((prev) => {
-      const next = clampFontSizeDelta(prev + step);
-      writeStorage(localStorage, FONT_SIZE_DELTA_KEY, String(next));
-      return next;
-    });
-  }, []);
-
-  const setSidebarFontSizeDelta = useCallback((delta: number) => {
-    const next = clampFontSizeDelta(delta);
-    writeStorage(localStorage, SIDEBAR_FONT_SIZE_DELTA_KEY, String(next));
-    setSidebarFontSizeDeltaState(next);
-  }, []);
-
-  const stepSidebarFontSizeDelta = useCallback((step: number) => {
-    setSidebarFontSizeDeltaState((prev) => {
-      const next = clampFontSizeDelta(prev + step);
-      writeStorage(localStorage, SIDEBAR_FONT_SIZE_DELTA_KEY, String(next));
-      return next;
-    });
-  }, []);
-
   return {
     theme,
-    resolvedTheme,
     setTheme,
     cycleTheme,
     accent,
@@ -347,11 +329,11 @@ export function useTheme(): {
     minimalFont,
     setMinimalFont,
     cycleMinimalFont,
-    fontSizeDelta,
-    setFontSizeDelta,
-    stepFontSizeDelta,
-    sidebarFontSizeDelta,
-    setSidebarFontSizeDelta,
-    stepSidebarFontSizeDelta,
+    fontSizeDelta: fontSize.delta,
+    setFontSizeDelta: fontSize.set,
+    stepFontSizeDelta: fontSize.step,
+    sidebarFontSizeDelta: sidebarFontSize.delta,
+    setSidebarFontSizeDelta: sidebarFontSize.set,
+    stepSidebarFontSizeDelta: sidebarFontSize.step,
   };
 }

@@ -22,7 +22,7 @@ import {
   loadOrCreateToken,
   writeDaemonInfo,
 } from "./config";
-import { findJjWorkingCopyCommits, getWorkspaceVcsStatus, probeWorkspaceVcs } from "./git";
+import { findJjWorkingCopyCommits, probeWorkspaceVcs } from "./git";
 import { json, tryServeWebApp } from "./http-helpers";
 import { logLine } from "./logger";
 import { spawnDetachedProcess } from "./proc";
@@ -33,7 +33,7 @@ import type { RouteContext } from "./routes/types";
 import { handleWorkspaceRoutes } from "./routes/workspaces";
 import { SessionManager } from "./session-manager";
 import { Store } from "./store";
-import { errorDetail, pathKey } from "./utils";
+import { errorDetail, parseStringRecord, pathKey } from "./utils";
 
 interface WsClientData {
   subscriptions: Set<string>;
@@ -174,16 +174,27 @@ export function startDaemonServer(options: {
     }
   };
 
-  const scheduleWorkspaceVcsRefresh = (workspaceId: string, delayMs = 800): void => {
-    const existing = vcsRefreshTimers.get(workspaceId);
+  const scheduleDebounced = (
+    timers: Map<string, ReturnType<typeof setTimeout>>,
+    key: string,
+    fn: () => void,
+    delayMs = 800,
+  ): void => {
+    const existing = timers.get(key);
     if (existing) {
       clearTimeout(existing);
     }
-    const timer = setTimeout(() => {
-      vcsRefreshTimers.delete(workspaceId);
-      void refreshWorkspaceVcs(workspaceId);
-    }, delayMs);
-    vcsRefreshTimers.set(workspaceId, timer);
+    timers.set(
+      key,
+      setTimeout(() => {
+        timers.delete(key);
+        fn();
+      }, delayMs),
+    );
+  };
+
+  const scheduleWorkspaceVcsRefresh = (workspaceId: string, delayMs = 800): void => {
+    scheduleDebounced(vcsRefreshTimers, workspaceId, () => void refreshWorkspaceVcs(workspaceId), delayMs);
   };
 
   const refreshSessionVcs = async (sessionId: string): Promise<void> => {
@@ -194,7 +205,7 @@ export function startDaemonServer(options: {
       return;
     }
     try {
-      const probed = await getWorkspaceVcsStatus(
+      const { status: probed } = await probeWorkspaceVcs(
         session.workspaceId,
         [session.cwd!],
         options.config.scanDepth,
@@ -219,15 +230,28 @@ export function startDaemonServer(options: {
   };
 
   const scheduleSessionVcsRefresh = (sessionId: string, delayMs = 800): void => {
-    const existing = sessionVcsRefreshTimers.get(sessionId);
-    if (existing) {
-      clearTimeout(existing);
+    scheduleDebounced(sessionVcsRefreshTimers, sessionId, () => void refreshSessionVcs(sessionId), delayMs);
+  };
+
+  const warmVcsStatuses = (onlyMissing = false): void => {
+    if (options.config.mock) {
+      return;
     }
-    const timer = setTimeout(() => {
-      sessionVcsRefreshTimers.delete(sessionId);
-      void refreshSessionVcs(sessionId);
-    }, delayMs);
-    sessionVcsRefreshTimers.set(sessionId, timer);
+    const wsById = new Map(store.listWorkspaces().map((w) => [w.id, w]));
+    for (const ws of wsById.values()) {
+      if (!onlyMissing || !vcsStatusByWorkspace.has(ws.id)) {
+        void refreshWorkspaceVcs(ws.id);
+      }
+    }
+    for (const s of store.listSessions()) {
+      if (
+        !s.archived &&
+        (!onlyMissing || !vcsStatusBySession.has(s.id)) &&
+        isWorktreeSession(s, wsById.get(s.workspaceId) ?? null)
+      ) {
+        void refreshSessionVcs(s.id);
+      }
+    }
   };
 
   let pendingRestart = false;
@@ -321,17 +345,7 @@ export function startDaemonServer(options: {
     : null;
 
   // Warm repo discovery cache and initial VCS status indicators on startup
-  if (!options.config.mock) {
-    const wsById = new Map(store.listWorkspaces().map((w) => [w.id, w]));
-    for (const ws of wsById.values()) {
-      void refreshWorkspaceVcs(ws.id);
-    }
-    for (const s of store.listSessions()) {
-      if (!s.archived && isWorktreeSession(s, wsById.get(s.workspaceId) ?? null)) {
-        void refreshSessionVcs(s.id);
-      }
-    }
-  }
+  warmVcsStatuses();
 
   const sortWorkspaces = (list: Workspace[]): Workspace[] => {
     const orderSource =
@@ -397,6 +411,7 @@ export function startDaemonServer(options: {
     vcsStatusBySession,
     refreshWorkspaceVcs,
     refreshSessionVcs,
+    warmVcsStatuses,
     clearSessionVcs,
     sortWorkspaces,
     remote: remoteRuntime,
@@ -482,15 +497,7 @@ export function startDaemonServer(options: {
           const args = Array.isArray(body.args)
             ? body.args.filter((a): a is string => typeof a === "string")
             : [];
-          let env: Record<string, string> | undefined;
-          if (body.env && typeof body.env === "object" && !Array.isArray(body.env)) {
-            env = {};
-            for (const [k, v] of Object.entries(body.env as Record<string, unknown>)) {
-              if (typeof v === "string") {
-                env[k] = v;
-              }
-            }
-          }
+          const env = parseStringRecord(body.env);
           const cwd = typeof body.cwd === "string" && body.cwd.trim() ? body.cwd.trim() : undefined;
           const result = await spawnDetachedProcess(command, args, {
             cwd,

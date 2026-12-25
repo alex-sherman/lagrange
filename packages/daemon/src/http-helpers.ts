@@ -68,38 +68,48 @@ export function isArtifactFileName(name: string): boolean {
   return !name.startsWith(".") && /\.(?:md|html?)$/i.test(name);
 }
 
-export function computeArtifactsEtag(appDataDir: string, acpSessionId: string): string {
+function scanSessionArtifactFiles(
+  appDataDir: string,
+  acpSessionId: string,
+): Array<{ name: string; absPath: string; mtimeMs: number; size: number }> {
   const dir = getSessionArtifactsDir(appDataDir, acpSessionId);
   if (!existsSync(dir)) {
-    return "empty";
+    return [];
   }
   let entries: string[];
   try {
     entries = readdirSync(dir);
   } catch {
-    return "empty";
+    return [];
   }
-  const sigs: string[] = [];
+  const files: Array<{ name: string; absPath: string; mtimeMs: number; size: number }> = [];
   for (const name of entries) {
     if (!isArtifactFileName(name)) {
       continue;
     }
     const absPath = path.join(dir, name);
     try {
-      const st = statSync(absPath);
-      if (!st.isFile()) {
-        continue;
+      const stat = statSync(absPath);
+      if (stat.isFile()) {
+        files.push({ name, absPath, mtimeMs: stat.mtimeMs, size: stat.size });
       }
-      let metaMtime = 0;
-      try {
-        metaMtime = statSync(`${absPath}.metadata.json`).mtimeMs;
-      } catch {
-        // Metadata file is optional
-      }
-      sigs.push(`${name}:${st.mtimeMs}:${st.size}:${metaMtime}`);
     } catch {
       // Ignore unreadable file
     }
+  }
+  return files;
+}
+
+export function computeArtifactsEtag(appDataDir: string, acpSessionId: string): string {
+  const sigs: string[] = [];
+  for (const { name, absPath, mtimeMs, size } of scanSessionArtifactFiles(appDataDir, acpSessionId)) {
+    let metaMtime = 0;
+    try {
+      metaMtime = statSync(`${absPath}.metadata.json`).mtimeMs;
+    } catch {
+      // Metadata file is optional
+    }
+    sigs.push(`${name}:${mtimeMs}:${size}:${metaMtime}`);
   }
   sigs.sort();
   return sigs.length > 0 ? sigs.join("|") : "empty";
@@ -109,29 +119,11 @@ export function listSessionArtifactsOnDisk(
   appDataDir: string,
   acpSessionId: string,
 ): SessionArtifact[] {
-  const dir = getSessionArtifactsDir(appDataDir, acpSessionId);
-  if (!existsSync(dir)) {
-    return [];
-  }
   const artifacts: SessionArtifact[] = [];
-  let entries: string[];
-  try {
-    entries = readdirSync(dir);
-  } catch {
-    return [];
-  }
-  for (const name of entries) {
-    if (!isArtifactFileName(name)) {
-      continue;
-    }
-    const absPath = path.join(dir, name);
+  for (const { name, absPath, mtimeMs, size } of scanSessionArtifactFiles(appDataDir, acpSessionId)) {
     try {
-      const st = statSync(absPath);
-      if (!st.isFile()) {
-        continue;
-      }
       let summary: string | undefined;
-      let updatedAt = st.mtimeMs;
+      let updatedAt = mtimeMs;
       const meta = readJsonFile<{
         summary?: string;
         updatedAt?: string;
@@ -157,7 +149,7 @@ export function listSessionArtifactsOnDisk(
         absPath,
         summary,
         updatedAt,
-        size: st.size,
+        size,
         content,
       });
     } catch {

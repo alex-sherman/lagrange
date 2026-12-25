@@ -1,16 +1,10 @@
 import path from "node:path";
-import type { ChatBinding } from "@lagrange/shared";
 import {
-  AsyncTaskTracker,
+  BaseChatBridge,
   type BridgeLogFn,
-  ChatBindingStore,
   chunkMarkdownText,
   computeReconnectDelay,
-  createDefaultBridgeLog,
-  DaemonBridgeClient,
-  DEFAULT_RECONNECT_BASE_MS,
   handleBridgeCommand,
-  isSessionNotFound,
   makeThreadName,
   matchWorkspaceByChannelName,
   SessionEventRelay,
@@ -26,14 +20,12 @@ import {
 
 export type { SlackBridgeConfig, WebSocketLike };
 
-export type SlackBridgeLogFn = BridgeLogFn;
-
 export interface SlackBridgeOptions {
   daemonUrl: string;
   daemonToken: string;
   dataDir: string;
   config: SlackBridgeConfig;
-  log?: SlackBridgeLogFn;
+  log?: BridgeLogFn;
   fetchImpl?: typeof fetch;
   webSocketFactory?: (url: string) => WebSocketLike;
   throttleMs?: number;
@@ -135,21 +127,10 @@ export function chunkSlackText(text: string, maxLen = DEFAULT_MAX_CHUNK_LENGTH):
   return chunkMarkdownText(text, maxLen, { minLen: 100, reserve: 6, trimStart: true });
 }
 
-export class SlackBridge implements ChatBindingController {
-  readonly platform = "slack" as const;
+export class SlackBridge extends BaseChatBridge implements ChatBindingController {
+  override readonly platform = "slack" as const;
 
   private readonly config: SlackBridgeConfig;
-  private readonly log: SlackBridgeLogFn;
-  private readonly fetchImpl: typeof fetch;
-  private readonly webSocketFactory: (url: string) => WebSocketLike;
-  private readonly throttleMs: number;
-  private readonly reconnectBaseMs: number;
-  private readonly maxChunkLength: number;
-  private readonly allowedUsers: Set<string>;
-  private readonly bindingStore: ChatBindingStore;
-  private readonly daemon: DaemonBridgeClient;
-  private readonly flushes = new AsyncTaskTracker();
-  private readonly relay: SessionEventRelay;
 
   private channelTitleCache = new Map<string, string>();
   private seenEvents: string[] = [];
@@ -163,21 +144,16 @@ export class SlackBridge implements ChatBindingController {
   private stopped = false;
 
   constructor(options: SlackBridgeOptions) {
-    this.config = options.config;
-    this.log = options.log ?? createDefaultBridgeLog("slack-bridge");
-    this.fetchImpl = options.fetchImpl ?? fetch;
-    this.webSocketFactory =
-      options.webSocketFactory ?? ((url) => new WebSocket(url) as unknown as WebSocketLike);
-    this.throttleMs = options.throttleMs ?? DEFAULT_THROTTLE_MS;
-    this.reconnectBaseMs = options.reconnectBaseMs ?? DEFAULT_RECONNECT_BASE_MS;
-    this.maxChunkLength = options.maxChunkLength ?? DEFAULT_MAX_CHUNK_LENGTH;
-    this.allowedUsers = new Set(
-      (options.config.allowedUserIds ?? []).map((id) => id.trim()).filter(Boolean),
-    );
-    this.bindingStore = new ChatBindingStore({
+    super({
       platform: "slack",
+      daemonUrl: options.daemonUrl,
+      daemonToken: options.daemonToken,
       mapPath: path.join(options.dataDir, "slack-map.json"),
-      log: this.log,
+      allowedUserIds: options.config.allowedUserIds,
+      log: options.log,
+      fetchImpl: options.fetchImpl,
+      webSocketFactory: options.webSocketFactory,
+      reconnectBaseMs: options.reconnectBaseMs,
       defaultChannelName: (targetId) => {
         const { channel, threadTs } = parseSlackTarget(targetId);
         if (threadTs) {
@@ -186,20 +162,12 @@ export class SlackBridge implements ChatBindingController {
         return channel.startsWith("D") ? `DM (${channel})` : `#${channel}`;
       },
     });
-    this.daemon = new DaemonBridgeClient({
-      daemonUrl: options.daemonUrl,
-      daemonToken: options.daemonToken,
-      fetchImpl: this.fetchImpl,
-      webSocketFactory: this.webSocketFactory,
-      reconnectBaseMs: this.reconnectBaseMs,
-      log: this.log,
-      onSessionEvent: (event) => this.relay.handleEvent(event),
-    });
+    this.config = options.config;
     this.relay = new SessionEventRelay({
       bindingStore: this.bindingStore,
-      tasks: this.flushes,
-      throttleMs: this.throttleMs,
-      maxChunkLength: this.maxChunkLength,
+      tasks: this.tasks,
+      throttleMs: options.throttleMs ?? DEFAULT_THROTTLE_MS,
+      maxChunkLength: options.maxChunkLength ?? DEFAULT_MAX_CHUNK_LENGTH,
       formatMarkdown: markdownToMrkdwn,
       chunkText: chunkSlackText,
       sendMessage: (channelId, text) => this.postSlackMessage(channelId, text),
@@ -237,34 +205,6 @@ export class SlackBridge implements ChatBindingController {
       this.slackWs = null;
     }
     this.daemon.stop();
-  }
-
-  getChannelSessionId(channelId: string): string | undefined {
-    return this.bindingStore.getChannelSessionId(channelId);
-  }
-
-  listBindings(): ChatBinding[] {
-    return this.bindingStore.listBindings();
-  }
-
-  setSessionPaused(sessionId: string, paused: boolean): boolean {
-    return this.bindingStore.setSessionPaused(sessionId, paused, (channelId) => {
-      this.relay.cancelChannel(channelId);
-    });
-  }
-
-  unbindSession(sessionId: string): boolean {
-    const removed = this.bindingStore.unbindSession(sessionId, (channelId) => {
-      this.relay.cancelChannel(channelId);
-    });
-    if (removed) {
-      this.daemon.unsubscribeSession(sessionId);
-    }
-    return removed;
-  }
-
-  onBindingsChanged(listener: (bindings: ChatBinding[]) => void): () => void {
-    return this.bindingStore.onBindingsChanged(listener);
   }
 
   private markEventSeen(channel: string, ts?: string): boolean {
@@ -530,33 +470,11 @@ export class SlackBridge implements ChatBindingController {
   }
 
   private bindTargetToSession(targetId: string, sessionId: string, channelName: string): void {
-    const prev = this.bindingStore.get(targetId);
-    this.bindingStore.set(targetId, {
-      sessionId,
-      channelName,
-      paused: false,
-    });
-    this.bindingStore.save();
-    this.daemon.subscribeSession(sessionId);
-    if (prev && prev.sessionId !== sessionId && !this.bindingStore.hasSession(prev.sessionId)) {
-      this.daemon.unsubscribeSession(prev.sessionId);
-    }
-    this.bindingStore.emitChanged();
+    this.bindTarget(targetId, { sessionId, channelName, paused: false });
   }
 
   private unbindTarget(targetId: string): string | undefined {
-    const prev = this.bindingStore.get(targetId);
-    if (!prev) {
-      return undefined;
-    }
-    this.bindingStore.delete(targetId);
-    this.bindingStore.save();
-    this.relay.cancelChannel(targetId);
-    if (!this.bindingStore.hasSession(prev.sessionId)) {
-      this.daemon.unsubscribeSession(prev.sessionId);
-    }
-    this.bindingStore.emitChanged();
-    return prev.sessionId;
+    return this.unbindTargetBase(targetId);
   }
 
   private async createLagrangeSession(
@@ -785,39 +703,14 @@ export class SlackBridge implements ChatBindingController {
     allowRecreateOnNotFound: boolean,
     userId?: string,
   ): Promise<void> {
-    this.daemon.subscribeSession(sessionId);
-    const turn = this.relay.registerTurn(targetId, sessionId);
-    this.relay.markOriginatedPrompt(sessionId);
-
-    const res = await this.daemon.fetch(`/sessions/${encodeURIComponent(sessionId)}/prompt`, {
-      method: "POST",
-      body: JSON.stringify({ text }),
+    await this.postPromptWithRetry({
+      channelId: targetId,
+      sessionId,
+      body: { text },
+      recreateSession: allowRecreateOnNotFound
+        ? () => this.createLagrangeSession(targetId, userId)
+        : undefined,
     });
-
-    if (res.ok) {
-      return;
-    }
-
-    this.relay.unmarkOriginatedPrompt(sessionId);
-    this.relay.removeTurn(targetId, turn);
-
-    if (allowRecreateOnNotFound && isSessionNotFound(res.status, res.bodyText)) {
-      this.log("INFO", `Session ${sessionId} not found for ${targetId}; creating a new session`);
-      const freshSessionId = await this.createLagrangeSession(targetId, userId);
-      await this.sendPromptToSession(targetId, freshSessionId, text, false, userId);
-      return;
-    }
-
-    throw new Error(`Prompt failed (${res.status}): ${res.bodyText}`);
-  }
-
-  handleDaemonWsRaw(raw: string): void {
-    this.daemon.handleWsRaw(raw);
-  }
-
-  /** Resolves once all currently queued Slack message flushes have settled (useful in tests). */
-  async waitForIdle(): Promise<void> {
-    await this.flushes.waitForIdle();
   }
 }
 

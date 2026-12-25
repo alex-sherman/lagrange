@@ -364,10 +364,6 @@
   width: 60px;
 }
 
-.rev-graph-row.active .rev-graph-change {
-  color: var(--green-text);
-}
-
 .rev-graph-desc {
   flex: 1;
   min-width: 0;

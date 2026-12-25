@@ -126,6 +126,19 @@ export function readAntigravityProjects(
   return result;
 }
 
+function findActiveProject(
+  workspacePath: string,
+  projects: Map<string, AntigravityProjectMeta>,
+): AntigravityProjectMeta | null {
+  const target = pathKey(workspacePath);
+  for (const proj of projects.values()) {
+    if (!proj.archived && proj.folderPaths.some((p) => pathKey(p) === target)) {
+      return proj;
+    }
+  }
+  return null;
+}
+
 export function getAntigravityProjectForPath(
   workspacePath: string,
   projects = readAntigravityProjects(),
@@ -133,35 +146,8 @@ export function getAntigravityProjectForPath(
   if (isHomeDir(workspacePath)) {
     return null;
   }
-  const target = pathKey(workspacePath);
-  for (const proj of projects.values()) {
-    if (proj.archived || proj.folderPaths.length === 0) {
-      continue;
-    }
-    if (proj.folderPaths.some((p) => pathKey(p) === target)) {
-      return { id: proj.id, settings: proj.settings ?? {} };
-    }
-  }
-  return null;
-}
-
-export function findAntigravityProjectIdForPath(
-  workspacePath: string,
-  projects = readAntigravityProjects(),
-): string | null {
-  if (isHomeDir(workspacePath)) {
-    return "outside-of-project";
-  }
-  const target = pathKey(workspacePath);
-  for (const proj of projects.values()) {
-    if (proj.archived || proj.folderPaths.length === 0) {
-      continue;
-    }
-    if (proj.folderPaths.some((p) => pathKey(p) === target)) {
-      return proj.id;
-    }
-  }
-  return null;
+  const proj = findActiveProject(workspacePath, projects);
+  return proj ? { id: proj.id, settings: proj.settings ?? {} } : null;
 }
 
 export function getAntigravityProjectFoldersForPath(
@@ -169,26 +155,21 @@ export function getAntigravityProjectFoldersForPath(
   projects = readAntigravityProjects(),
 ): string[] {
   const primary = path.resolve(workspacePath);
-  const target = pathKey(primary);
-  for (const proj of projects.values()) {
-    if (proj.archived || proj.folderPaths.length === 0) {
-      continue;
-    }
-    if (proj.folderPaths.some((p) => pathKey(p) === target)) {
-      const out = [primary];
-      const seen = new Set([target]);
-      for (const folder of proj.folderPaths) {
-        const resolved = path.resolve(folder);
-        const key = pathKey(resolved);
-        if (!seen.has(key) && existsSync(resolved)) {
-          seen.add(key);
-          out.push(resolved);
-        }
-      }
-      return out;
+  const proj = findActiveProject(primary, projects);
+  if (!proj) {
+    return [primary];
+  }
+  const out = [primary];
+  const seen = new Set([pathKey(primary)]);
+  for (const folder of proj.folderPaths) {
+    const resolved = path.resolve(folder);
+    const key = pathKey(resolved);
+    if (!seen.has(key) && existsSync(resolved)) {
+      seen.add(key);
+      out.push(resolved);
     }
   }
-  return [primary];
+  return out;
 }
 
 function summaryDbPath(appDataDir: string): string {

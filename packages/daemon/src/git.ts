@@ -424,10 +424,9 @@ async function resolveGitBaseBranch(
   return { baseBranch, baseRev };
 }
 
-async function resolveJjBaseBranch(
+async function findJjBaseBranch(
   repoPath: string,
-  parentRev: string,
-): Promise<{ baseBranch: string; baseRev: string } | null> {
+): Promise<{ baseBranch: string | null; error?: string }> {
   const bmRes = await runJj(repoPath, [
     "bookmark",
     "list",
@@ -436,10 +435,17 @@ async function resolveJjBaseBranch(
     'if(!remote, name ++ "\\n")',
   ]);
   if (bmRes.code !== 0) {
-    return null;
+    return { baseBranch: null, error: bmRes.stderr.trim() || "Failed to list jj bookmarks" };
   }
   const bookmarks = splitNonEmptyLines(bmRes.stdout);
-  const baseBranch = DEFAULT_BASE_BRANCHES.find((b) => bookmarks.has(b)) ?? null;
+  return { baseBranch: DEFAULT_BASE_BRANCHES.find((b) => bookmarks.has(b)) ?? null };
+}
+
+async function resolveJjBaseBranch(
+  repoPath: string,
+  parentRev: string,
+): Promise<{ baseBranch: string; baseRev: string } | null> {
+  const { baseBranch } = await findJjBaseBranch(repoPath);
   if (!baseBranch) {
     return null;
   }
@@ -795,15 +801,7 @@ async function getSingleRepoVcsFlags(repo: DiscoveredRepo): Promise<SingleRepoVc
       return getSingleRepoVcsFlags({ ...repo, vcs: "git" });
     }
     const summaryDirty = summaryRes.code === 0 && summaryRes.stdout.trim().length > 0;
-    const bmRes = await runJj(repo.absPath, [
-      "bookmark",
-      "list",
-      "--ignore-working-copy",
-      "-T",
-      'if(!remote, name ++ "\\n")',
-    ]);
-    const localBookmarks = bmRes.code === 0 ? splitNonEmptyLines(bmRes.stdout) : new Set<string>();
-    const baseBranch = DEFAULT_BASE_BRANCHES.find((b) => localBookmarks.has(b));
+    const { baseBranch } = await findJjBaseBranch(repo.absPath);
     const onBaseExpr = baseBranch ? `self.contained_in("::${baseBranch}")` : '"false"';
     const mutableRes = await runJj(repo.absPath, [
       "log",
@@ -894,15 +892,6 @@ export async function probeWorkspaceVcs(
     },
     jjRepos,
   };
-}
-
-export async function getWorkspaceVcsStatus(
-  workspaceId: string,
-  workspacePath: string | string[],
-  maxDepth = 3,
-): Promise<WorkspaceVcsStatus> {
-  const probed = await probeWorkspaceVcs(workspaceId, workspacePath, maxDepth);
-  return probed.status;
 }
 
 export async function getJjWorkingCopyCommit(
@@ -1198,18 +1187,10 @@ export async function commitJjToMain(
     return { ok: false, error: "Not a jj repository" };
   }
 
-  const bmRes = await runJj(absRepo, [
-    "bookmark",
-    "list",
-    "--ignore-working-copy",
-    "-T",
-    'if(!remote, name ++ "\\n")',
-  ]);
-  if (bmRes.code !== 0) {
-    return { ok: false, error: bmRes.stderr.trim() || "Failed to list jj bookmarks" };
+  const { baseBranch, error: bmError } = await findJjBaseBranch(absRepo);
+  if (bmError) {
+    return { ok: false, error: bmError };
   }
-  const bookmarks = splitNonEmptyLines(bmRes.stdout);
-  const baseBranch = DEFAULT_BASE_BRANCHES.find((b) => bookmarks.has(b));
   if (!baseBranch) {
     return { ok: false, error: "No local main/master bookmark found" };
   }

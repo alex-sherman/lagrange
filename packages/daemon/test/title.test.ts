@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { loadWorkspaceMcpServers } from "../src/workspace-mcp";
 import {
-  findAntigravityProjectIdForPath,
+  getAntigravityProjectForPath,
   type AntigravityProjectMeta,
 } from "../src/antigravity-index";
 import { extractUserRequestText, parseAntigravityTranscript } from "../src/antigravity-transcript";
@@ -67,10 +67,10 @@ describe("title & worktree slug generator", () => {
         },
       ],
     ]);
-    expect(findAntigravityProjectIdForPath("c:\\code\\lagrange", projects)).toBe("proj-1");
-    expect(findAntigravityProjectIdForPath("C:\\Code\\extra", projects)).toBe("proj-1");
-    expect(findAntigravityProjectIdForPath("C:\\Code\\old", projects)).toBeNull();
-    expect(findAntigravityProjectIdForPath(os.homedir(), projects)).toBe("outside-of-project");
+    expect(getAntigravityProjectForPath("c:\\code\\lagrange", projects)?.id).toBe("proj-1");
+    expect(getAntigravityProjectForPath("C:\\Code\\extra", projects)?.id).toBe("proj-1");
+    expect(getAntigravityProjectForPath("C:\\Code\\old", projects)).toBeNull();
+    expect(getAntigravityProjectForPath(os.homedir(), projects)).toBeNull();
   });
 
   test("parses Antigravity transcript.jsonl user requests and planner responses", () => {
