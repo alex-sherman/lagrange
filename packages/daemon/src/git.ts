@@ -768,31 +768,85 @@ export async function getWorkspaceGitRepos(
   return summaries;
 }
 
-async function getSingleRepoVcsFlags(
-  repo: DiscoveredRepo,
-): Promise<{ hasUncommitted: boolean; hasUnpushed: boolean }> {
+export interface JjRepoCommitState {
+  repoPath: string;
+  /** Non-empty mutable change IDs not yet on baseBranch (Option B: `*`). */
+  unmergedChangeIds: Set<string>;
+  /** Non-empty mutable change IDs on baseBranch, not yet on remote_bookmarks() (Option B: `↑`). */
+  unpushedChangeIds: Set<string>;
+}
+
+export interface WorkspaceVcsProbeResult {
+  status: WorkspaceVcsStatus;
+  jjRepos: JjRepoCommitState[];
+}
+
+interface SingleRepoVcsProbe {
+  hasUncommitted: boolean;
+  hasUnpushed: boolean;
+  vcs: VcsKind;
+  jjState?: JjRepoCommitState;
+}
+
+async function getSingleRepoVcsFlags(repo: DiscoveredRepo): Promise<SingleRepoVcsProbe> {
   if (repo.vcs === "jj") {
     const summaryRes = await runJj(repo.absPath, ["diff", "--summary"]);
     if (summaryRes.notFound && hasMarker(repo.absPath, ".git")) {
       return getSingleRepoVcsFlags({ ...repo, vcs: "git" });
     }
-    const hasUncommitted = summaryRes.code === 0 && summaryRes.stdout.trim().length > 0;
-    const aheadRes = await runJj(repo.absPath, [
+    const summaryDirty = summaryRes.code === 0 && summaryRes.stdout.trim().length > 0;
+    const bmRes = await runJj(repo.absPath, [
+      "bookmark",
+      "list",
+      "--ignore-working-copy",
+      "-T",
+      'if(!remote, name ++ "\\n")',
+    ]);
+    const localBookmarks = bmRes.code === 0 ? splitNonEmptyLines(bmRes.stdout) : new Set<string>();
+    const baseBranch = DEFAULT_BASE_BRANCHES.find((b) => localBookmarks.has(b));
+    const onBaseExpr = baseBranch ? `self.contained_in("::${baseBranch}")` : '"false"';
+    const mutableRes = await runJj(repo.absPath, [
       "log",
       "--ignore-working-copy",
-      "-r",
-      "remote_bookmarks()..@-",
       "--no-graph",
+      "-r",
+      "remote_bookmarks()..mutable()",
       "-T",
-      'commit_id ++ "\\n"',
+      `change_id ++ "\\x1f" ++ empty ++ "\\x1f" ++ ${onBaseExpr} ++ "\\n"`,
     ]);
-    const hasUnpushed = aheadRes.code === 0 && aheadRes.stdout.trim().length > 0;
-    return { hasUncommitted, hasUnpushed };
+    const unmergedChangeIds = new Set<string>();
+    const unpushedChangeIds = new Set<string>();
+    if (mutableRes.code === 0) {
+      for (const rawLine of mutableRes.stdout.split(/\r?\n/)) {
+        if (!rawLine) {
+          continue;
+        }
+        const [changeId = "", emptyRaw = "", onBaseRaw = ""] = rawLine.split("\x1f");
+        if (!changeId || emptyRaw === "true") {
+          continue;
+        }
+        if (onBaseRaw === "true") {
+          unpushedChangeIds.add(changeId);
+        } else {
+          unmergedChangeIds.add(changeId);
+        }
+      }
+    }
+    return {
+      hasUncommitted: summaryDirty || unmergedChangeIds.size > 0,
+      hasUnpushed: unpushedChangeIds.size > 0,
+      vcs: "jj",
+      jjState: {
+        repoPath: repo.absPath,
+        unmergedChangeIds,
+        unpushedChangeIds,
+      },
+    };
   }
 
   const res = await runGit(repo.absPath, ["status", "--porcelain=v2", "--branch"]);
   if (res.code !== 0) {
-    return { hasUncommitted: false, hasUnpushed: false };
+    return { hasUncommitted: false, hasUnpushed: false, vcs: "git" };
   }
   let hasUncommitted = false;
   let hasUnpushed = false;
@@ -809,7 +863,37 @@ async function getSingleRepoVcsFlags(
       hasUncommitted = true;
     }
   }
-  return { hasUncommitted, hasUnpushed };
+  return { hasUncommitted, hasUnpushed, vcs: "git" };
+}
+
+export async function probeWorkspaceVcs(
+  workspaceId: string,
+  workspacePath: string | string[],
+  maxDepth = 3,
+): Promise<WorkspaceVcsProbeResult> {
+  const { repos: discovered } = await discoverAcrossRoots(workspacePath, maxDepth);
+  if (discovered.length === 0) {
+    return {
+      status: { workspaceId, hasUncommitted: false, hasUnpushed: false },
+      jjRepos: [],
+    };
+  }
+  const results = await Promise.all(discovered.map((repo) => getSingleRepoVcsFlags(repo)));
+  const jjRepos: JjRepoCommitState[] = [];
+  for (const r of results) {
+    if (r.jjState) {
+      jjRepos.push(r.jjState);
+    }
+  }
+  return {
+    status: {
+      workspaceId,
+      hasUncommitted: results.some((r) => r.hasUncommitted),
+      hasUnpushed: results.some((r) => r.hasUnpushed),
+      vcs: jjRepos.length > 0 ? "jj" : "git",
+    },
+    jjRepos,
+  };
 }
 
 export async function getWorkspaceVcsStatus(
@@ -817,16 +901,52 @@ export async function getWorkspaceVcsStatus(
   workspacePath: string | string[],
   maxDepth = 3,
 ): Promise<WorkspaceVcsStatus> {
-  const { repos: discovered } = await discoverAcrossRoots(workspacePath, maxDepth);
-  if (discovered.length === 0) {
-    return { workspaceId, hasUncommitted: false, hasUnpushed: false };
+  const probed = await probeWorkspaceVcs(workspaceId, workspacePath, maxDepth);
+  return probed.status;
+}
+
+export async function getJjWorkingCopyCommit(
+  repoPath: string,
+): Promise<{ repoPath: string; changeId: string; isEmpty: boolean; isMutable: boolean } | null> {
+  const absRepo = path.resolve(repoPath);
+  if (!hasMarker(absRepo, ".jj")) {
+    return null;
   }
-  const results = await Promise.all(discovered.map((repo) => getSingleRepoVcsFlags(repo)));
+  const res = await runJj(absRepo, [
+    "log",
+    "--no-graph",
+    "-r",
+    "@",
+    "-T",
+    'change_id ++ "\\x1f" ++ empty ++ "\\x1f" ++ !immutable ++ "\\n"',
+  ]);
+  if (res.code !== 0) {
+    return null;
+  }
+  const line = res.stdout.trim().split(/\r?\n/)[0] ?? "";
+  const [changeId = "", emptyRaw = "", mutableRaw = ""] = line.split("\x1f");
+  if (!changeId) {
+    return null;
+  }
   return {
-    workspaceId,
-    hasUncommitted: results.some((r) => r.hasUncommitted),
-    hasUnpushed: results.some((r) => r.hasUnpushed),
+    repoPath: absRepo,
+    changeId,
+    isEmpty: emptyRaw === "true",
+    isMutable: mutableRaw === "true",
   };
+}
+
+export async function findJjWorkingCopyCommits(
+  workspacePath: string | string[],
+  maxDepth = 3,
+): Promise<Array<{ repoPath: string; changeId: string; isEmpty: boolean; isMutable: boolean }>> {
+  const { repos: discovered } = await discoverAcrossRoots(workspacePath, maxDepth);
+  const jjRepos = discovered.filter((r) => r.vcs === "jj");
+  if (jjRepos.length === 0) {
+    return [];
+  }
+  const results = await Promise.all(jjRepos.map((r) => getJjWorkingCopyCommit(r.absPath)));
+  return results.filter((r): r is NonNullable<typeof r> => r !== null);
 }
 
 export async function getGitFileDiff(

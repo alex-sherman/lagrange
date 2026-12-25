@@ -216,6 +216,7 @@ export interface VcsStatusFlags {
 
 export interface WorkspaceVcsStatus extends VcsStatusFlags {
   workspaceId: string;
+  vcs?: VcsKind;
 }
 
 export interface SessionVcsStatus extends VcsStatusFlags {

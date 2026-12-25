@@ -52,6 +52,7 @@ interface LiveSession {
   compacting: boolean;
   turnRanPush: boolean;
   turnAskedQuestion: boolean;
+  mutatingToolCalls: Map<string, boolean>;
   queue: PromptPayload[];
   pendingApproval: PendingApproval | null;
   approvalResolver: ((optionId: string) => void) | null;
@@ -63,6 +64,24 @@ interface LiveSession {
 }
 
 const PUSH_CMD_RE = /\b(?:git\s+push|jj\s+git\s+push)\b/i;
+const JJ_NEW_CMD_RE = /\bjj\s+(?:(?:-R|--repository)\s+\S+\s+)?new\b/i;
+const JJ_MUTATE_CMD_RE = /\bjj\s+(?:(?:-R|--repository)\s+\S+\s+)?(?:new|commit|describe|split|squash|edit)\b/i;
+
+function toolCommandText(ev: { title?: string; rawInput?: unknown }): string {
+  const parts: string[] = [];
+  if (ev.title) {
+    parts.push(ev.title);
+  }
+  if (ev.rawInput && typeof ev.rawInput === "object") {
+    const input = ev.rawInput as Record<string, unknown>;
+    for (const key of ["CommandLine", "command", "cmd"]) {
+      if (typeof input[key] === "string") {
+        parts.push(input[key]);
+      }
+    }
+  }
+  return parts.join(" ");
+}
 
 function isCompactPrompt(text: string): boolean {
   return /^\/compact(?:\s|$)/i.test(text.trim());
@@ -78,6 +97,12 @@ export interface SessionManagerOptions {
   reapIntervalMs?: number;
   now?: () => number;
   onSessionIdle?: () => void;
+  onSessionRepoMutation?: (info: {
+    sessionId: string;
+    workspaceId: string;
+    cwd: string;
+    allowEmpty: boolean;
+  }) => void;
   createHandle?: (opts: {
     sessionId: string;
     cwd: string;
@@ -112,6 +137,7 @@ export class SessionManager {
   private reapIntervalMs: number;
   private now: () => number;
   private onSessionIdle?: () => void;
+  private onSessionRepoMutation?: SessionManagerOptions["onSessionRepoMutation"];
   private createHandleOverride?: SessionManagerOptions["createHandle"];
   private reapTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -127,6 +153,7 @@ export class SessionManager {
     this.reapIntervalMs = options?.reapIntervalMs ?? DEFAULT_REAP_INTERVAL_MS;
     this.now = options?.now ?? Date.now;
     this.onSessionIdle = options?.onSessionIdle;
+    this.onSessionRepoMutation = options?.onSessionRepoMutation;
     this.createHandleOverride = options?.createHandle;
 
     if (this.reapIntervalMs > 0) {
@@ -148,6 +175,7 @@ export class SessionManager {
         compacting: false,
         turnRanPush: false,
         turnAskedQuestion: false,
+        mutatingToolCalls: new Map(),
         queue: [],
         pendingApproval: null,
         approvalResolver: null,
@@ -807,6 +835,18 @@ export class SessionManager {
 
         // Track touched files from tool call locations & notify review panel on tool completion
         if (ev.type === "tool_call" || ev.type === "tool_call_update") {
+          if (ev.type === "tool_call") {
+            const cmdText = toolCommandText(ev);
+            const isJjNew = JJ_NEW_CMD_RE.test(cmdText);
+            const isMutating =
+              isJjNew ||
+              JJ_MUTATE_CMD_RE.test(cmdText) ||
+              ev.kind === "edit" ||
+              ev.kind === "delete";
+            if (isMutating) {
+              live.mutatingToolCalls.set(ev.toolCallId, isJjNew);
+            }
+          }
           if (ev.status === "completed" && ev.title && PUSH_CMD_RE.test(ev.title)) {
             live.turnRanPush = true;
           }
@@ -824,6 +864,20 @@ export class SessionManager {
             }
           }
           if (ev.type === "tool_call_update" && (ev.status === "completed" || ev.status === "failed")) {
+            const trackedAllowEmpty = live.mutatingToolCalls.get(ev.toolCallId);
+            live.mutatingToolCalls.delete(ev.toolCallId);
+            if (ev.status === "completed") {
+              const titleIsJjNew = Boolean(ev.title && JJ_NEW_CMD_RE.test(ev.title));
+              const titleIsJjMutate = titleIsJjNew || Boolean(ev.title && JJ_MUTATE_CMD_RE.test(ev.title));
+              if (trackedAllowEmpty !== undefined || titleIsJjMutate) {
+                this.onSessionRepoMutation?.({
+                  sessionId,
+                  workspaceId: workspace.id,
+                  cwd: sessionCwd,
+                  allowEmpty: Boolean(trackedAllowEmpty) || titleIsJjNew,
+                });
+              }
+            }
             this.broadcast({ type: "git_dirty", workspaceId: workspace.id, sessionId });
           }
         }
@@ -1049,6 +1103,7 @@ export class SessionManager {
     live.running = true;
     live.turnRanPush = false;
     live.turnAskedQuestion = false;
+    live.mutatingToolCalls.clear();
     live.lastLocalUserText = payload.text.trim();
 
     const existing = this.store.getSession(sessionId);

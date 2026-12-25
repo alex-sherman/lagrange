@@ -9,6 +9,7 @@ import { ReviewView } from "./components/ReviewView";
 import { SettingsModal } from "./components/SettingsModal";
 import { Sidebar, type SidebarMode } from "./components/Sidebar";
 import { Topbar } from "./components/Topbar";
+import { resolveSessionVcsStatus } from "./components/VcsIndicators";
 import { useAppShortcuts, type ModalMode } from "./hooks/useAppShortcuts";
 import { useArtifactsPanel } from "./hooks/useArtifactsPanel";
 import { useDaemonConnection } from "./hooks/useDaemonConnection";
@@ -510,9 +511,12 @@ function AppInner({ platform }: AppProps) {
     );
   }
 
-  const activeVcsStatus =
-    (ws.activeSession ? ws.vcsStatusBySession[ws.activeSession.id] : undefined) ??
-    (ws.activeWorkspace ? ws.vcsStatusByWs[ws.activeWorkspace.id] : undefined);
+  const activeVcsStatus = resolveSessionVcsStatus(
+    ws.activeSession?.id,
+    ws.activeWorkspace?.id,
+    ws.vcsStatusBySession,
+    ws.vcsStatusByWs,
+  );
   const sidebarNode = (
     <Sidebar
       sidebarMode={sidebarMode}

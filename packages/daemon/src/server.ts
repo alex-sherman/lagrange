@@ -22,7 +22,7 @@ import {
   loadOrCreateToken,
   writeDaemonInfo,
 } from "./config";
-import { getWorkspaceVcsStatus } from "./git";
+import { findJjWorkingCopyCommits, getWorkspaceVcsStatus, probeWorkspaceVcs } from "./git";
 import { json, tryServeWebApp } from "./http-helpers";
 import { logLine } from "./logger";
 import { spawnDetachedProcess } from "./proc";
@@ -99,15 +99,75 @@ export function startDaemonServer(options: {
     }
     try {
       const scanRoots = resolveWorkspaceScanRoots(ws.path);
-      const next = await getWorkspaceVcsStatus(ws.id, scanRoots, options.config.scanDepth);
+      const probed = await probeWorkspaceVcs(ws.id, scanRoots, options.config.scanDepth);
+      const next = probed.status;
       const prev = vcsStatusByWorkspace.get(ws.id);
       vcsStatusByWorkspace.set(ws.id, next);
       if (
         !prev ||
         prev.hasUncommitted !== next.hasUncommitted ||
-        prev.hasUnpushed !== next.hasUnpushed
+        prev.hasUnpushed !== next.hasUnpushed ||
+        prev.vcs !== next.vcs
       ) {
         broadcast({ type: "workspace_vcs_updated", status: next });
+      }
+
+      if (probed.jjRepos.length > 0) {
+        const jjByPath = new Map(probed.jjRepos.map((r) => [pathKey(r.repoPath), r]));
+        const commitsBySession = new Map<string, Array<{ repoPath: string; changeId: string }>>();
+        for (const row of store.listSessionCommitsForWorkspace(ws.id)) {
+          let list = commitsBySession.get(row.sessionId);
+          if (!list) {
+            list = [];
+            commitsBySession.set(row.sessionId, list);
+          }
+          list.push({ repoPath: row.repoPath, changeId: row.changeId });
+        }
+
+        for (const s of store.listSessions(ws.id)) {
+          if (s.archived || isWorktreeSession(s, ws)) {
+            continue;
+          }
+          let hasUncommitted = false;
+          let hasUnpushed = false;
+          const owned = commitsBySession.get(s.id);
+          if (owned) {
+            for (const { repoPath, changeId } of owned) {
+              const repoState = jjByPath.get(repoPath);
+              if (!repoState) {
+                continue;
+              }
+              if (repoState.unmergedChangeIds.has(changeId)) {
+                hasUncommitted = true;
+              }
+              if (repoState.unpushedChangeIds.has(changeId)) {
+                hasUnpushed = true;
+              }
+            }
+          }
+          const prevSession = vcsStatusBySession.get(s.id);
+          if (hasUncommitted || hasUnpushed) {
+            const nextSession: SessionVcsStatus = {
+              sessionId: s.id,
+              hasUncommitted,
+              hasUnpushed,
+            };
+            vcsStatusBySession.set(s.id, nextSession);
+            if (
+              !prevSession ||
+              prevSession.hasUncommitted !== nextSession.hasUncommitted ||
+              prevSession.hasUnpushed !== nextSession.hasUnpushed
+            ) {
+              broadcast({ type: "session_vcs_updated", status: nextSession });
+            }
+          } else if (prevSession && (prevSession.hasUncommitted || prevSession.hasUnpushed)) {
+            vcsStatusBySession.delete(s.id);
+            broadcast({
+              type: "session_vcs_updated",
+              status: { sessionId: s.id, hasUncommitted: false, hasUnpushed: false },
+            });
+          }
+        }
       }
     } catch {
       // Ignore VCS status probe errors
@@ -212,8 +272,43 @@ export function startDaemonServer(options: {
     token,
   });
 
+  const handleSessionRepoMutation = async (info: {
+    sessionId: string;
+    workspaceId: string;
+    cwd: string;
+    allowEmpty: boolean;
+  }): Promise<void> => {
+    if (options.config.mock || !existsSync(info.cwd)) {
+      return;
+    }
+    const ws = store.getWorkspace(info.workspaceId);
+    if (!ws || ws.name === "General") {
+      return;
+    }
+    try {
+      const scanRoots = resolveWorkspaceScanRoots(ws.path, info.cwd);
+      const commits = await findJjWorkingCopyCommits(scanRoots, options.config.scanDepth);
+      let added = false;
+      for (const c of commits) {
+        if (c.isMutable && (info.allowEmpty || !c.isEmpty)) {
+          if (store.addSessionCommit(info.sessionId, c.repoPath, c.changeId)) {
+            added = true;
+          }
+        }
+      }
+      if (added) {
+        scheduleWorkspaceVcsRefresh(info.workspaceId, 200);
+      }
+    } catch {
+      // Ignore jj working-copy probe errors
+    }
+  };
+
   const sessions = new SessionManager(store, options.config, broadcast, getDaemonConnection, {
     onSessionIdle: maybeTriggerRestart,
+    onSessionRepoMutation: (info) => {
+      void handleSessionRepoMutation(info);
+    },
   });
   sessions.syncFromAntigravityIndex();
 

@@ -1,4 +1,17 @@
-import type { VcsStatusFlags } from "@lagrange/shared";
+import type { SessionVcsStatus, VcsStatusFlags, WorkspaceVcsStatus } from "@lagrange/shared";
+
+export function resolveSessionVcsStatus(
+  sessionId: string | null | undefined,
+  workspaceId: string | null | undefined,
+  vcsStatusBySession?: Record<string, SessionVcsStatus>,
+  vcsStatusByWs?: Record<string, WorkspaceVcsStatus>,
+): VcsStatusFlags | undefined {
+  if (sessionId && vcsStatusBySession?.[sessionId]) {
+    return vcsStatusBySession[sessionId];
+  }
+  const wsStatus = workspaceId ? vcsStatusByWs?.[workspaceId] : undefined;
+  return wsStatus?.vcs === "jj" ? undefined : wsStatus;
+}
 
 export function VcsIndicators({ status }: { status?: VcsStatusFlags }) {
   if (!status) {

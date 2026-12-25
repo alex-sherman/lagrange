@@ -12,6 +12,7 @@ import type {
   SessionSummary,
   Workspace,
 } from "@lagrange/shared";
+import { pathKey } from "./utils";
 
 interface WorkspaceRow {
   id: string;
@@ -105,6 +106,16 @@ export class Store {
       );
 
       CREATE INDEX IF NOT EXISTS idx_events_session_seq ON events(session_id, seq);
+
+      CREATE TABLE IF NOT EXISTS session_commits (
+        repo_path TEXT NOT NULL,
+        change_id TEXT NOT NULL,
+        session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (repo_path, change_id)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_session_commits_session ON session_commits(session_id);
     `);
 
     // Migrate existing databases to add per-workspace columns.
@@ -700,5 +711,45 @@ export class Store {
       }
     }
     return matches;
+  }
+
+  addSessionCommit(sessionId: string, repoPath: string, changeId: string): boolean {
+    const normChange = changeId.trim();
+    if (!normChange) {
+      return false;
+    }
+    const res = this.db
+      .query(
+        `INSERT OR IGNORE INTO session_commits (repo_path, change_id, session_id, created_at)
+         VALUES (?, ?, ?, ?)`,
+      )
+      .run(pathKey(repoPath), normChange, sessionId, Date.now());
+    return res.changes > 0;
+  }
+
+  listSessionCommits(sessionId: string): Array<{ repoPath: string; changeId: string; createdAt: number }> {
+    return this.db
+      .query<{ repo_path: string; change_id: string; created_at: number }, [string]>(
+        `SELECT repo_path, change_id, created_at
+         FROM session_commits
+         WHERE session_id = ?
+         ORDER BY created_at DESC`,
+      )
+      .all(sessionId)
+      .map((r) => ({ repoPath: r.repo_path, changeId: r.change_id, createdAt: r.created_at }));
+  }
+
+  listSessionCommitsForWorkspace(
+    workspaceId: string,
+  ): Array<{ sessionId: string; repoPath: string; changeId: string }> {
+    return this.db
+      .query<{ session_id: string; repo_path: string; change_id: string }, [string]>(
+        `SELECT sc.session_id, sc.repo_path, sc.change_id
+         FROM session_commits sc
+         JOIN sessions s ON s.id = sc.session_id
+         WHERE s.workspace_id = ? AND s.archived = 0`,
+      )
+      .all(workspaceId)
+      .map((r) => ({ sessionId: r.session_id, repoPath: r.repo_path, changeId: r.change_id }));
   }
 }

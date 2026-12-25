@@ -7,6 +7,7 @@ import type {
   WorkspaceVcsStatus,
 } from "@lagrange/shared";
 import { SessionRow, type SessionRowMeta } from "./SessionRow";
+import { resolveSessionVcsStatus } from "./VcsIndicators";
 
 export interface PaletteCommand {
   id: string;
@@ -370,7 +371,12 @@ export function QuickSwitcher({
                   workspace={wsMap.get(sess.workspaceId)}
                   active={idx === selectedIdx}
                   meta={sessionMeta}
-                  vcsStatus={sessionMeta?.vcsStatusBySession?.[sess.id] ?? vcsStatusByWs?.[sess.workspaceId]}
+                  vcsStatus={resolveSessionVcsStatus(
+                    sess.id,
+                    sess.workspaceId,
+                    sessionMeta?.vcsStatusBySession,
+                    vcsStatusByWs,
+                  )}
                   subtitle={row.subtitle}
                   badge={row.badge}
                   onMouseMove={onRowMouseMove}

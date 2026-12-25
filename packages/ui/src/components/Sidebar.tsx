@@ -7,7 +7,7 @@ import type {
 } from "@lagrange/shared";
 import { useClickOutside } from "../utils";
 import { isSessionInWorktree, SessionRow, type SessionRowMeta } from "./SessionRow";
-import { VcsIndicators } from "./VcsIndicators";
+import { resolveSessionVcsStatus, VcsIndicators } from "./VcsIndicators";
 
 export type SidebarMode = "projects" | "inbox";
 
@@ -377,7 +377,12 @@ export const Sidebar = memo(function Sidebar({
         workspace={ws}
         active={s.id === activeSessionId}
         meta={sessionMeta}
-        vcsStatus={sessionMeta?.vcsStatusBySession?.[s.id] ?? vcsStatusByWs[s.workspaceId]}
+        vcsStatus={resolveSessionVcsStatus(
+          s.id,
+          s.workspaceId,
+          sessionMeta?.vcsStatusBySession,
+          vcsStatusByWs,
+        )}
         onClick={() => {
           if (wasRecentLongPress()) {
             return;

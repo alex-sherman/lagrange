@@ -6,13 +6,16 @@ import {
   discoverGitRepos,
   formatJjFileset,
   getGitFileDiff,
+  getJjWorkingCopyCommit,
   getRepoLog,
   getWorkspaceGitRepos,
   listWorkspaceWorktrees,
   parseJjLogOutput,
   parseJjSummary,
+  probeWorkspaceVcs,
   removeWorkspaceWorktree,
 } from "../src/git";
+import { Store } from "../src/store";
 
 const tmpRoot = path.resolve(import.meta.dir, "../../../.test-tmp/git-suite");
 
@@ -315,6 +318,57 @@ describe.skipIf(!hasJj)("live jj integration", () => {
     const delDiff = await getGitFileDiff(repo.absPath, "remove-me.txt", "working");
     expect(delDiff.additions).toBe(0);
     expect(delDiff.deletions).toBe(1);
+  });
+
+  test("probes jj unmerged vs merged-unpushed commits and tracks per-session ownership", async () => {
+    const scopeRepo = path.join(liveRoot, "scope-repo");
+    rmSync(scopeRepo, { recursive: true, force: true });
+    mkdirSync(scopeRepo, { recursive: true });
+    await runJjTest(scopeRepo, "git", "init");
+    writeFileSync(path.join(scopeRepo, "base.txt"), "base\n");
+    await runJjTest(scopeRepo, "bookmark", "create", "main", "-r", "@");
+    await runJjTest(scopeRepo, "new", "main", "-m", "feature A");
+    writeFileSync(path.join(scopeRepo, "a.txt"), "from session A\n");
+
+    const wcA = await getJjWorkingCopyCommit(scopeRepo);
+    expect(wcA).not.toBeNull();
+    expect(wcA!.isEmpty).toBe(false);
+    expect(wcA!.isMutable).toBe(true);
+
+    // Before merging to main: wcA is unmerged (*), not unpushed (↑)
+    const beforeMerge = await probeWorkspaceVcs("ws-1", scopeRepo, 1);
+    expect(beforeMerge.status.vcs).toBe("jj");
+    expect(beforeMerge.status.hasUncommitted).toBe(true);
+    expect(beforeMerge.jjRepos).toHaveLength(1);
+    expect(beforeMerge.jjRepos[0]!.unmergedChangeIds.has(wcA!.changeId)).toBe(true);
+    expect(beforeMerge.jjRepos[0]!.unpushedChangeIds.has(wcA!.changeId)).toBe(false);
+
+    // After moving main onto wcA and creating empty @: wcA flips to unpushed (↑)
+    await runJjTest(scopeRepo, "bookmark", "set", "main", "-r", "@");
+    await runJjTest(scopeRepo, "new", "main");
+    const afterMerge = await probeWorkspaceVcs("ws-1", scopeRepo, 1);
+    expect(afterMerge.status.hasUncommitted).toBe(false);
+    expect(afterMerge.status.hasUnpushed).toBe(true);
+    expect(afterMerge.jjRepos[0]!.unmergedChangeIds.has(wcA!.changeId)).toBe(false);
+    expect(afterMerge.jjRepos[0]!.unpushedChangeIds.has(wcA!.changeId)).toBe(true);
+
+    // Store enforces single first-owner per (repo, change_id)
+    const dbPath = path.join(liveRoot, "commits-test.sqlite");
+    rmSync(dbPath, { force: true });
+    const store = new Store(dbPath);
+    try {
+      const ws = store.upsertWorkspace(scopeRepo, "scope");
+      const sA = store.createSession(ws.id, "Session A");
+      const sB = store.createSession(ws.id, "Session B");
+      expect(store.addSessionCommit(sA.id, scopeRepo, wcA!.changeId)).toBe(true);
+      expect(store.addSessionCommit(sB.id, scopeRepo.toUpperCase(), wcA!.changeId)).toBe(false);
+      const rows = store.listSessionCommitsForWorkspace(ws.id);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.sessionId).toBe(sA.id);
+      expect(rows[0]?.changeId).toBe(wcA!.changeId);
+    } finally {
+      store.close();
+    }
   });
 });
 
