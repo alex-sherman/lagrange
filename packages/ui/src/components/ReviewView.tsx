@@ -798,11 +798,11 @@ export const ReviewView = memo(function ReviewView({
             <button
               type="button"
               className="secondary-btn"
-              title={`Rebase ${selectedCommit ? selectedCommit.changeId : "@"} onto ${primaryJjRepo.baseBranch ?? "main"}, move bookmark, and update`}
+              title={`Rebase ${selectedCommit ? selectedCommit.changeId : "@"} onto ${primaryJjRepo.baseBranch ?? "main"}, move bookmark, push, and update`}
               onClick={() => void handleCommitToMain()}
               disabled={committing || loadingRepos}
             >
-              {committing ? "Committing..." : `Commit to ${primaryJjRepo.baseBranch ?? "main"}`}
+              {committing ? "Merging..." : "Merge"}
             </button>
           )}
           <button

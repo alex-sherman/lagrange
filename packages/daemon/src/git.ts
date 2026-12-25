@@ -1171,5 +1171,14 @@ export async function commitJjToMain(
     }
   }
 
+  const pushRes = await runJj(absRepo, ["git", "push", "--bookmark", baseBranch]);
+  if (pushRes.code !== 0) {
+    const detail = pushRes.stderr.trim() || pushRes.stdout.trim() || "unknown error";
+    return {
+      ok: false,
+      error: `Committed to ${baseBranch} locally, but push failed: ${detail}`,
+    };
+  }
+
   return { ok: true, baseBranch, changeId };
 }
