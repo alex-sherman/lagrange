@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DAEMON_RESTART_EXIT_CODE, toLoopbackHost, type DaemonInfo } from "@lagrange/shared";
@@ -330,7 +330,19 @@ function parseFileUrl(rawUrl: string): { filePath: string; line?: number } | nul
   return filePath ? { filePath, line } : null;
 }
 
+function isDirectory(absPath: string): boolean {
+  try {
+    return statSync(absPath).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 async function openFileInVsCode(absPath: string, line?: number): Promise<boolean> {
+  if (isDirectory(absPath)) {
+    const err = await shell.openPath(path.normalize(absPath));
+    return err === "";
+  }
   const normalized = absPath.replace(/\\/g, "/").replace(/^\/+([A-Za-z]:\/)/, "$1");
   const encoded = normalized
     .split("/")
