@@ -669,10 +669,18 @@ describe("full-text message search & /config endpoints", () => {
       const getRes = await fetch(`${base}/config`, { headers });
       expect(getRes.status).toBe(200);
       const initial = (await getRes.json()) as {
-        config: { autoApprove: boolean; scanDepth: number };
+        config: { autoApprove: boolean; scanDepth: number; acpEnv: Record<string, string> };
       };
       expect(initial.config.autoApprove).toBe(false);
       expect(initial.config.scanDepth).toBe(3);
+      expect(initial.config.acpEnv).toEqual({});
+
+      const badEnvRes = await fetch(`${base}/config`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ acpEnv: ["FOO=bar"] }),
+      });
+      expect(badEnvRes.status).toBe(400);
 
       const postRes = await fetch(`${base}/config`, {
         method: "POST",
@@ -680,16 +688,19 @@ describe("full-text message search & /config endpoints", () => {
         body: JSON.stringify({
           scanDepth: 5,
           autoApprove: true,
+          acpEnv: { FOO: "bar=baz", " BAD=KEY ": "nope", "  ": "nope" },
         }),
       });
       expect(postRes.status).toBe(200);
       const updated = (await postRes.json()) as {
-        config: { autoApprove: boolean; scanDepth: number };
+        config: { autoApprove: boolean; scanDepth: number; acpEnv: Record<string, string> };
         restartRequired: boolean;
       };
       expect(updated.restartRequired).toBe(false);
       expect(updated.config.scanDepth).toBe(5);
       expect(updated.config.autoApprove).toBe(true);
+      expect(updated.config.acpEnv).toEqual({ FOO: "bar=baz" });
+      expect(loadConfig(dir).acpEnv).toEqual({ FOO: "bar=baz" });
 
       // Verify GET /config/projects inspects workspace MCP servers (including disabled ones)
       const wsDir = path.join(dir, "sample-project");

@@ -378,6 +378,7 @@ export class SessionManager {
       agyPath: this.config.agyPath,
       appDataDir: this.config.appDataDir,
       cwd,
+      env: this.config.acpEnv,
     });
   }
 
@@ -985,6 +986,7 @@ export class SessionManager {
               agyPath: this.config.agyPath,
               appDataDir: this.config.appDataDir,
               cwd: sessionCwd,
+              env: this.config.acpEnv,
               resumeAcpSessionId: session.acpSessionId,
               forkFromAcpSessionId: forkFromAcpSessionId ?? null,
               loadHistory,

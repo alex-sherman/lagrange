@@ -389,6 +389,7 @@ export interface EditableDaemonConfig {
   autoApprove: boolean;
   scanDepth: number;
   autoCompact: AutoCompactConfig;
+  acpEnv?: Record<string, string>;
   slack?: EditableSlackConfig;
   discord?: EditableDiscordConfig;
 }

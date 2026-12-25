@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import os from "node:os";
 import path from "node:path";
 import type { AutoCompactConfig, DaemonInfo } from "@lagrange/shared";
-import { readJsonFile } from "./utils";
+import { parseStringRecord, readJsonFile } from "./utils";
 
 export const DEFAULT_AUTO_COMPACT_TOKENS = 160_000;
 export const DEFAULT_POST_PUSH_COMPACT_TOKENS = 80_000;
@@ -16,6 +16,7 @@ export interface DaemonConfig {
   autoApprove: boolean;
   scanDepth: number;
   autoCompact: AutoCompactConfig;
+  acpEnv: Record<string, string>;
   mock: boolean;
   workspaceOrder: string[];
 }
@@ -70,6 +71,22 @@ export function normalizeAutoCompactConfig(
   };
 }
 
+export function normalizeAcpEnv(raw: unknown): Record<string, string> {
+  const record = parseStringRecord(raw);
+  if (!record) {
+    return {};
+  }
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(record)) {
+    const key = k.trim();
+    if (!key || key.includes("=") || key.includes("\0")) {
+      continue;
+    }
+    out[key] = v;
+  }
+  return out;
+}
+
 export function loadConfig(
   dataDir: string,
   overrides?: Partial<DaemonConfig>,
@@ -85,6 +102,7 @@ export function loadConfig(
     autoApprove: overrides?.autoApprove ?? fileCfg.autoApprove ?? false,
     scanDepth: overrides?.scanDepth ?? fileCfg.scanDepth ?? 3,
     autoCompact,
+    acpEnv: normalizeAcpEnv(overrides?.acpEnv ?? fileCfg.acpEnv),
     mock: overrides?.mock ?? process.env.LAGRANGE_MOCK === "1",
     workspaceOrder: Array.isArray(overrides?.workspaceOrder)
       ? overrides.workspaceOrder

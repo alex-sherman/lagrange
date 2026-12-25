@@ -593,6 +593,12 @@
   width: 96px;
 }
 
+.settings-textarea {
+  resize: vertical;
+  min-height: 76px;
+  line-height: 1.45;
+}
+
 .settings-hint {
   font-size: 11.5px;
   color: var(--text-muted);

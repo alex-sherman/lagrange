@@ -91,6 +91,39 @@ function parseIdList(raw: string): string[] {
     .filter(Boolean);
 }
 
+function formatEnvText(env: Record<string, string> | undefined): string {
+  if (!env) {
+    return "";
+  }
+  return Object.entries(env)
+    .map(([k, v]) => `${k}=${v}`)
+    .join("\n");
+}
+
+function parseEnvText(
+  raw: string,
+): { env: Record<string, string>; error?: undefined } | { env?: undefined; error: string } {
+  const env: Record<string, string> = {};
+  const lines = raw.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) {
+      continue;
+    }
+    const eq = line.indexOf("=");
+    if (eq === -1) {
+      return { error: `Invalid environment variable on line ${i + 1}: expected KEY=VALUE.` };
+    }
+    const key = line.slice(0, eq).trim();
+    if (!key || key.includes("\0")) {
+      return { error: `Invalid environment variable name on line ${i + 1}.` };
+    }
+    env[key] = line.slice(eq + 1);
+  }
+  return { env };
+}
+
 const EMPTY_DISCORD: EditableDiscordConfig = {
   enabled: false,
   botToken: "",
@@ -147,6 +180,7 @@ export function SettingsModal({
   const [autoCompactEnabled, setAutoCompactEnabled] = useState(true);
   const [autoCompactK, setAutoCompactK] = useState(160);
   const [postPushCompactK, setPostPushCompactK] = useState(80);
+  const [acpEnvText, setAcpEnvText] = useState("");
 
   const [discord, setDiscord] = useState<EditableDiscordConfig>(EMPTY_DISCORD);
   const [discordUsersText, setDiscordUsersText] = useState("");
@@ -171,6 +205,7 @@ export function SettingsModal({
           setAutoCompactK(Math.round(cfg.autoCompact.tokenThreshold / 1000));
           setPostPushCompactK(Math.round(cfg.autoCompact.postPushTokenThreshold / 1000));
         }
+        setAcpEnvText(formatEnvText(cfg.acpEnv));
         if (cfg.discord) {
           setDiscord(cfg.discord);
           setDiscordUsersText(cfg.discord.allowedUserIds.join(", "));
@@ -209,6 +244,11 @@ export function SettingsModal({
     setError(null);
     setStatusMsg(null);
     try {
+      const parsedEnv = parseEnvText(acpEnvText);
+      if (parsedEnv.error) {
+        setError(parsedEnv.error);
+        return;
+      }
       const patch: Partial<EditableDaemonConfig> = {
         publicHost: publicHost.trim() || undefined,
         autoApprove,
@@ -218,6 +258,7 @@ export function SettingsModal({
           tokenThreshold: Math.max(10, Math.round(autoCompactK) || 160) * 1000,
           postPushTokenThreshold: Math.max(0, Math.round(postPushCompactK) || 0) * 1000,
         },
+        acpEnv: parsedEnv.env,
       };
       if (discordDirty) {
         patch.discord = {
@@ -458,6 +499,21 @@ export function SettingsModal({
                   </label>
                 </div>
               )}
+
+              <label className="settings-field">
+                <span className="settings-label">ACP Environment Variables</span>
+                <textarea
+                  rows={4}
+                  className="settings-input settings-textarea"
+                  placeholder={"KEY=value\n# lines starting with # are ignored"}
+                  spellCheck={false}
+                  value={acpEnvText}
+                  onChange={(e) => setAcpEnvText(e.target.value)}
+                />
+                <span className="settings-hint">
+                  One KEY=value per line, passed to newly spawned agy acp processes (including turn 1).
+                </span>
+              </label>
             </div>
           )}
 

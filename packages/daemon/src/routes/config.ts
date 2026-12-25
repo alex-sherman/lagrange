@@ -9,6 +9,7 @@ import type {
 } from "@lagrange/shared";
 import { getAntigravityProjectForPath, readAntigravityProjects } from "../antigravity-index";
 import {
+  normalizeAcpEnv,
   normalizeAutoCompactConfig,
   saveConfigPatch,
   type DaemonConfig,
@@ -121,6 +122,7 @@ function toEditableConfig(config: DaemonConfig, remote: RemoteRuntime | null): E
     autoApprove: config.autoApprove,
     scanDepth: config.scanDepth,
     autoCompact: { ...config.autoCompact },
+    acpEnv: { ...config.acpEnv },
     ...(remote ? remote.getEditableConfig() : {}),
   };
 }
@@ -207,6 +209,15 @@ export async function handleConfigRoutes(
       );
       ctx.config.autoCompact = nextAutoCompact;
       patch.autoCompact = nextAutoCompact;
+    }
+
+    if ("acpEnv" in body) {
+      if (!body.acpEnv || typeof body.acpEnv !== "object" || Array.isArray(body.acpEnv)) {
+        return json({ error: "acpEnv must be an object of string key-value pairs" }, 400);
+      }
+      const nextAcpEnv = normalizeAcpEnv(body.acpEnv);
+      ctx.config.acpEnv = nextAcpEnv;
+      patch.acpEnv = nextAcpEnv;
     }
 
     if (ctx.remote) {

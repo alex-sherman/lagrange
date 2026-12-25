@@ -154,6 +154,7 @@ export class AcpClient implements AcpSessionHandle {
     agyPath: string;
     appDataDir?: string;
     cwd: string;
+    env?: Record<string, string>;
     autoApprove: boolean;
     callbacks: AcpClientCallbacks;
   }): Promise<AcpClient> {
@@ -165,8 +166,14 @@ export class AcpClient implements AcpSessionHandle {
       args.push("--app-data-dir", options.appDataDir);
     }
 
+    const env =
+      options.env && Object.keys(options.env).length > 0
+        ? { ...process.env, ...options.env }
+        : undefined;
+
     const proc = spawn(options.agyPath, args, {
       cwd: options.cwd,
+      env,
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: shouldHideChildWindow(),
     });
@@ -189,6 +196,7 @@ export class AcpClient implements AcpSessionHandle {
     agyPath: string;
     appDataDir?: string;
     cwd: string;
+    env?: Record<string, string>;
     resumeAcpSessionId?: string | null;
     forkFromAcpSessionId?: string | null;
     loadHistory?: boolean;
@@ -286,6 +294,7 @@ export class AcpClient implements AcpSessionHandle {
     agyPath: string;
     appDataDir?: string;
     cwd: string;
+    env?: Record<string, string>;
   }): Promise<AcpListedSession[]> {
     const noopCallbacks: AcpClientCallbacks = {
       onEvent: () => {},
