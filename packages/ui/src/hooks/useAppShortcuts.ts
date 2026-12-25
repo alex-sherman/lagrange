@@ -7,7 +7,7 @@ import {
   type ThemeId,
 } from "../theme";
 
-export type ModalMode = null | "sessions" | "commands" | "import" | "mobile-info" | "settings";
+export type ModalMode = null | "sessions" | "commands" | "import" | "mobile-info" | "settings" | "schedules";
 
 interface AppCommand extends PaletteCommand {
   hotkey?: { key: string; shift?: boolean; alt?: boolean };
@@ -109,6 +109,11 @@ export function useAppShortcuts({
         id: "import-antigravity",
         label: "Import Antigravity Conversation",
         run: onOpenImport,
+      },
+      {
+        id: "open-schedules",
+        label: "Manage Recurring Schedules",
+        run: () => setModalMode("schedules"),
       },
       {
         id: "toggle-review",

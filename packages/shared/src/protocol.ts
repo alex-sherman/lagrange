@@ -55,6 +55,7 @@ export interface SessionSummary {
   workspaceId: string;
   acpSessionId: string | null;
   cwd: string | null;
+  scheduleId?: string | null;
   title: string;
   status: SessionStatus;
   unread: boolean;
@@ -277,6 +278,36 @@ export type WsClientMessage =
   | { type: "unsubscribe_session"; sessionId: string }
   | { type: "ping" };
 
+export type ScheduleRunStatus = "running" | "completed" | "failed" | "skipped";
+
+export interface ScheduleRun {
+  id: string;
+  scheduleId: string;
+  sessionId: string | null;
+  status: ScheduleRunStatus;
+  scheduledFor: number;
+  startedAt: number;
+  finishedAt: number | null;
+  error: string | null;
+}
+
+export interface Schedule {
+  id: string;
+  workspaceId: string;
+  sessionId: string | null;
+  name: string;
+  prompt: string;
+  cron: string;
+  enabled: boolean;
+  cwd: string | null;
+  configOptions: Record<string, string>;
+  nextRunAt: number | null;
+  lastRunAt: number | null;
+  lastRun: ScheduleRun | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export type WsServerMessage =
   | { type: "session_event"; event: SessionEvent }
   | {
@@ -294,6 +325,7 @@ export type WsServerMessage =
   | { type: "workspace_vcs_updated"; status: WorkspaceVcsStatus }
   | { type: "session_vcs_updated"; status: SessionVcsStatus }
   | { type: "chat_bindings_updated"; bindings: ChatBinding[] }
+  | { type: "schedules_updated"; schedules: Schedule[] }
   | { type: "git_dirty"; workspaceId: string; sessionId?: string }
   | { type: "pong" };
 

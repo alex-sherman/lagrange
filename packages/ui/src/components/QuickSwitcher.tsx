@@ -143,8 +143,8 @@ export function QuickSwitcher({
           title: c.label,
           badge: c.shortcut,
           run: () => {
-            c.run();
             onClose();
+            c.run();
           },
         }));
     }

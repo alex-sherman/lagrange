@@ -7,6 +7,7 @@ import type {
 } from "@lagrange/shared";
 import type { DaemonConfig } from "../config";
 import type { RemoteRuntime } from "../remote-types";
+import type { Scheduler } from "../scheduler";
 import type { SessionManager } from "../session-manager";
 import type { Store } from "../store";
 
@@ -15,6 +16,7 @@ export interface RouteContext {
   config: DaemonConfig;
   store: Store;
   sessions: SessionManager;
+  scheduler: Scheduler;
   broadcast: (msg: WsServerMessage, sessionId?: string) => void;
   isWorktreeSession: (session: SessionSummary, ws: Workspace | null) => boolean;
   resolveWorkspaceScanRoots: (workspacePath: string, sessionCwd?: string | null) => string[];

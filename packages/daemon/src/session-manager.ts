@@ -98,6 +98,11 @@ export interface SessionManagerOptions {
   reapIntervalMs?: number;
   now?: () => number;
   onSessionIdle?: () => void;
+  onSessionTurnFinished?: (info: {
+    sessionId: string;
+    status: SessionStatus;
+    error?: string;
+  }) => void;
   onSessionRepoMutation?: (info: {
     sessionId: string;
     workspaceId: string;
@@ -138,6 +143,7 @@ export class SessionManager {
   private reapIntervalMs: number;
   private now: () => number;
   private onSessionIdle?: () => void;
+  private onSessionTurnFinished?: SessionManagerOptions["onSessionTurnFinished"];
   private onSessionRepoMutation?: SessionManagerOptions["onSessionRepoMutation"];
   private createHandleOverride?: SessionManagerOptions["createHandle"];
   private reapTimer: ReturnType<typeof setInterval> | null = null;
@@ -154,6 +160,7 @@ export class SessionManager {
     this.reapIntervalMs = options?.reapIntervalMs ?? DEFAULT_REAP_INTERVAL_MS;
     this.now = options?.now ?? Date.now;
     this.onSessionIdle = options?.onSessionIdle;
+    this.onSessionTurnFinished = options?.onSessionTurnFinished;
     this.onSessionRepoMutation = options?.onSessionRepoMutation;
     this.createHandleOverride = options?.createHandle;
 
@@ -287,8 +294,9 @@ export class SessionManager {
     initialConfig?: Record<string, string>,
     cwd?: string | null,
     lockTitle = false,
+    scheduleId?: string | null,
   ): SessionSummary {
-    let created = this.store.createSession(workspaceId, title, cwd, lockTitle);
+    let created = this.store.createSession(workspaceId, title, cwd, lockTitle, scheduleId);
     if (initialConfig && Object.keys(initialConfig).length > 0) {
       this.getLive(created.id).pendingConfig = { ...initialConfig };
       const fallback = this.getFallbackConfigOptions();
@@ -1135,6 +1143,7 @@ export class SessionManager {
     this.emitEvent(sessionId, { type: "turn_start" });
 
     let turnStopReason: string | null = null;
+    let turnError: string | undefined;
     try {
       const handle = await this.ensureHandle(sessionId);
       const res = await handle.prompt(payload);
@@ -1157,6 +1166,7 @@ export class SessionManager {
       }
     } catch (err) {
       const message = errorMessage(err);
+      turnError = message;
       logLine(
         "ERROR",
         `runTurn failed (session=${sessionId}, acp=${existing?.acpSessionId ?? "none"}): ${errorDetail(err)}`,
@@ -1165,6 +1175,11 @@ export class SessionManager {
       this.emitEvent(sessionId, { type: "turn_end", stopReason: "error" });
       this.updateAndBroadcast(sessionId, { status: "error" });
     } finally {
+      this.onSessionTurnFinished?.({
+        sessionId,
+        status: turnError ? "error" : "idle",
+        error: turnError,
+      });
       this.finalizeTurn(sessionId, live, (latest) => {
         const compactReason = this.getAutoCompactReason(live, latest, payload.text, turnStopReason);
         if (compactReason) {

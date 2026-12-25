@@ -28,9 +28,11 @@ import { logLine } from "./logger";
 import { spawnDetachedProcess } from "./proc";
 import type { RemoteModule, RemoteRuntime, RemoteServerContext } from "./remote-types";
 import { handleConfigRoutes } from "./routes/config";
+import { handleScheduleRoutes } from "./routes/schedules";
 import { handleSessionRoutes } from "./routes/sessions";
 import type { RouteContext } from "./routes/types";
 import { handleWorkspaceRoutes } from "./routes/workspaces";
+import { Scheduler } from "./scheduler";
 import { SessionManager } from "./session-manager";
 import { Store } from "./store";
 import { errorDetail, parseStringRecord, pathKey } from "./utils";
@@ -328,13 +330,21 @@ export function startDaemonServer(options: {
     }
   };
 
+  let scheduler: Scheduler | null = null;
+
   const sessions = new SessionManager(store, options.config, broadcast, getDaemonConnection, {
     onSessionIdle: maybeTriggerRestart,
+    onSessionTurnFinished: (info) => {
+      scheduler?.handleSessionTurnFinished(info);
+    },
     onSessionRepoMutation: (info) => {
       void handleSessionRepoMutation(info);
     },
   });
   sessions.syncFromAntigravityIndex();
+
+  scheduler = new Scheduler(store, sessions, broadcast);
+  scheduler.start();
 
   const remoteRuntime: RemoteRuntime | null = options.remote
     ? options.remote.createRuntime({
@@ -404,6 +414,7 @@ export function startDaemonServer(options: {
     config: options.config,
     store,
     sessions,
+    scheduler,
     broadcast,
     isWorktreeSession,
     resolveWorkspaceScanRoots,
@@ -457,6 +468,7 @@ export function startDaemonServer(options: {
         const routeRes =
           (await handleConfigRoutes(req, url, parts, routeCtx)) ??
           (await handleWorkspaceRoutes(req, url, parts, routeCtx)) ??
+          (await handleScheduleRoutes(req, url, parts, routeCtx)) ??
           (await remoteRuntime?.handleRoute(req, url, parts, remoteCtx)) ??
           (await handleSessionRoutes(req, url, parts, routeCtx));
         if (routeRes) {
@@ -581,6 +593,7 @@ export function startDaemonServer(options: {
       restartTimer = null;
     }
     remoteRuntime?.dispose();
+    scheduler?.stop();
     clearInterval(externalSyncTimer);
     for (const timer of vcsRefreshTimers.values()) {
       clearTimeout(timer);

@@ -6,6 +6,7 @@ import { ConnectionScreen } from "./components/ConnectionScreen";
 import { MobileConnectModal } from "./components/MobileConnectModal";
 import { QuickSwitcher } from "./components/QuickSwitcher";
 import { ReviewView } from "./components/ReviewView";
+import { SchedulesModal } from "./components/SchedulesModal";
 import { SettingsModal } from "./components/SettingsModal";
 import { Sidebar, type SidebarMode } from "./components/Sidebar";
 import { Topbar } from "./components/Topbar";
@@ -396,6 +397,18 @@ function AppInner({ platform }: AppProps) {
   const openSettingsModal = useCallback(() => {
     setModalMode("settings");
   }, []);
+  const openSchedulesModal = useCallback(() => {
+    setModalMode("schedules");
+  }, []);
+  const handleOpenScheduledSession = useCallback(
+    (sessionId: string) => {
+      const target = ws.sessions.find((s) => s.id === sessionId);
+      if (target) {
+        ws.handleSelectSession(target);
+      }
+    },
+    [ws.sessions, ws.handleSelectSession],
+  );
   const handleSearchSessions = useCallback(
     async (q: string) => {
       if (!daemon.client) {
@@ -536,6 +549,7 @@ function AppInner({ platform }: AppProps) {
         onToggleReview={toggleReviewMode}
         onNewGeneralSession={ws.handleNewGeneralSession}
         onOpenMobilePair={openMobilePairModal}
+        onOpenSchedules={openSchedulesModal}
         onOpenSettings={openSettingsModal}
       />
 
@@ -682,7 +696,10 @@ function AppInner({ platform }: AppProps) {
         )}
       </div>
 
-      {modalMode && modalMode !== "mobile-info" && modalMode !== "settings" && (
+      {modalMode &&
+        modalMode !== "mobile-info" &&
+        modalMode !== "settings" &&
+        modalMode !== "schedules" && (
         <QuickSwitcher
           mode={modalMode}
           workspaces={ws.workspaces}
@@ -702,6 +719,17 @@ function AppInner({ platform }: AppProps) {
 
       {modalMode === "mobile-info" && daemon.client && (
         <MobileConnectModal client={daemon.client} onClose={() => setModalMode(null)} />
+      )}
+
+      {modalMode === "schedules" && daemon.client && (
+        <SchedulesModal
+          client={daemon.client}
+          workspaces={ws.workspaces}
+          sessions={ws.sessions}
+          activeWorkspaceId={ws.activeWorkspace?.id ?? null}
+          onOpenSession={handleOpenScheduledSession}
+          onClose={() => setModalMode(null)}
+        />
       )}
 
       {modalMode === "settings" && daemon.client && (

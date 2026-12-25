@@ -4,6 +4,9 @@ import path from "node:path";
 import type {
   ConfigOption,
   ContextUsage,
+  Schedule,
+  ScheduleRun,
+  ScheduleRunStatus,
   SessionEvent,
   SessionEventPayload,
   SessionEventsPage,
@@ -28,6 +31,7 @@ interface SessionRow {
   workspace_id: string;
   acp_session_id: string | null;
   cwd: string | null;
+  schedule_id: string | null;
   title: string;
   title_locked: number;
   status: string;
@@ -49,6 +53,33 @@ interface EventRow {
   ts: number;
   type: string;
   payload: string;
+}
+
+interface ScheduleRow {
+  id: string;
+  workspace_id: string;
+  session_id: string | null;
+  name: string;
+  prompt: string;
+  cron: string;
+  enabled: number;
+  cwd: string | null;
+  config_options: string;
+  next_run_at: number | null;
+  last_run_at: number | null;
+  created_at: number;
+  updated_at: number;
+}
+
+interface ScheduleRunRow {
+  id: string;
+  schedule_id: string;
+  session_id: string | null;
+  status: string;
+  scheduled_for: number;
+  started_at: number;
+  finished_at: number | null;
+  error: string | null;
 }
 
 export class Store {
@@ -116,6 +147,38 @@ export class Store {
       );
 
       CREATE INDEX IF NOT EXISTS idx_session_commits_session ON session_commits(session_id);
+
+      CREATE TABLE IF NOT EXISTS schedules (
+        id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+        name TEXT NOT NULL,
+        prompt TEXT NOT NULL,
+        cron TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        cwd TEXT,
+        config_options TEXT NOT NULL DEFAULT '{}',
+        next_run_at INTEGER,
+        last_run_at INTEGER,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_schedules_enabled_next ON schedules(enabled, next_run_at);
+
+      CREATE TABLE IF NOT EXISTS schedule_runs (
+        id TEXT PRIMARY KEY,
+        schedule_id TEXT NOT NULL REFERENCES schedules(id) ON DELETE CASCADE,
+        session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
+        status TEXT NOT NULL,
+        scheduled_for INTEGER NOT NULL,
+        started_at INTEGER NOT NULL,
+        finished_at INTEGER,
+        error TEXT
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_schedule_runs_schedule_started
+        ON schedule_runs(schedule_id, started_at DESC);
     `);
 
     // Migrate existing databases to add per-workspace columns.
@@ -127,6 +190,17 @@ export class Store {
     );
     if (!wsCols.has("archived")) {
       this.db.run("ALTER TABLE workspaces ADD COLUMN archived INTEGER NOT NULL DEFAULT 0");
+    }
+
+    // Migrate existing databases to add per-schedule columns.
+    const schedCols = new Set(
+      this.db
+        .query<{ name: string }, []>("PRAGMA table_info(schedules)")
+        .all()
+        .map((c) => c.name),
+    );
+    if (!schedCols.has("session_id")) {
+      this.db.run("ALTER TABLE schedules ADD COLUMN session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL");
     }
 
     // Migrate existing databases to add per-session columns.
@@ -144,6 +218,7 @@ export class Store {
       ["pinned", "INTEGER NOT NULL DEFAULT 0"],
       ["pinned_order", "INTEGER"],
       ["resolved", "INTEGER NOT NULL DEFAULT 0"],
+      ["schedule_id", "TEXT"],
     ];
     for (const [col, def] of migrations) {
       if (!cols.has(col)) {
@@ -153,6 +228,10 @@ export class Store {
 
     // Any session left in "running" or "needs_approval" from a previous daemon crash resets to idle.
     this.db.run("UPDATE sessions SET status = 'idle' WHERE status IN ('running', 'needs_approval')");
+    this.db.run(
+      "UPDATE schedule_runs SET status = 'failed', finished_at = ?, error = COALESCE(error, 'Daemon restarted while run was active') WHERE status = 'running'",
+      [Date.now()],
+    );
   }
 
   close(): void {
@@ -176,6 +255,7 @@ export class Store {
       workspaceId: row.workspace_id,
       acpSessionId: row.acp_session_id,
       cwd: row.cwd ?? null,
+      scheduleId: row.schedule_id ?? null,
       title: row.title,
       status: row.status as SessionStatus,
       unread: row.unread === 1,
@@ -386,14 +466,15 @@ export class Store {
     title = "New session",
     cwd?: string | null,
     lockTitle = false,
+    scheduleId?: string | null,
   ): SessionSummary {
     const id = crypto.randomUUID();
     const now = Date.now();
     const resolvedCwd = cwd ? path.resolve(cwd) : null;
     this.db.run(
-      `INSERT INTO sessions (id, workspace_id, acp_session_id, cwd, title, title_locked, status, unread, archived, config_options, touched_files, created_at, updated_at)
-       VALUES (?, ?, NULL, ?, ?, ?, 'idle', 0, 0, '[]', '[]', ?, ?)`,
-      [id, workspaceId, resolvedCwd, title, lockTitle ? 1 : 0, now, now],
+      `INSERT INTO sessions (id, workspace_id, acp_session_id, cwd, schedule_id, title, title_locked, status, unread, archived, config_options, touched_files, created_at, updated_at)
+       VALUES (?, ?, NULL, ?, ?, ?, ?, 'idle', 0, 0, '[]', '[]', ?, ?)`,
+      [id, workspaceId, resolvedCwd, scheduleId ?? null, title, lockTitle ? 1 : 0, now, now],
     );
     this.db.run("UPDATE workspaces SET updated_at = ? WHERE id = ?", [now, workspaceId]);
     return this.getSession(id)!;
@@ -739,5 +820,246 @@ export class Store {
       )
       .all(workspaceId)
       .map((r) => ({ sessionId: r.session_id, repoPath: r.repo_path, changeId: r.change_id }));
+  }
+
+  private toScheduleRun(row: ScheduleRunRow): ScheduleRun {
+    return {
+      id: row.id,
+      scheduleId: row.schedule_id,
+      sessionId: row.session_id,
+      status: row.status as ScheduleRunStatus,
+      scheduledFor: row.scheduled_for,
+      startedAt: row.started_at,
+      finishedAt: row.finished_at,
+      error: row.error,
+    };
+  }
+
+  private toSchedule(row: ScheduleRow, lastRun: ScheduleRun | null): Schedule {
+    let configOptions: Record<string, string> = {};
+    try {
+      const parsed = JSON.parse(row.config_options);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        configOptions = parsed as Record<string, string>;
+      }
+    } catch {
+      // Ignore malformed config JSON
+    }
+    return {
+      id: row.id,
+      workspaceId: row.workspace_id,
+      sessionId: row.session_id ?? null,
+      name: row.name,
+      prompt: row.prompt,
+      cron: row.cron,
+      enabled: row.enabled === 1,
+      cwd: row.cwd ?? null,
+      configOptions,
+      nextRunAt: row.next_run_at,
+      lastRunAt: row.last_run_at,
+      lastRun,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  private getLatestRunMap(): Map<string, ScheduleRun> {
+    const rows = this.db
+      .query<ScheduleRunRow, []>(
+        `SELECT r.*
+         FROM schedule_runs r
+         INNER JOIN (
+           SELECT schedule_id, MAX(started_at) AS max_started
+           FROM schedule_runs
+           GROUP BY schedule_id
+         ) latest
+         ON r.schedule_id = latest.schedule_id AND r.started_at = latest.max_started`,
+      )
+      .all();
+    const map = new Map<string, ScheduleRun>();
+    for (const row of rows) {
+      if (!map.has(row.schedule_id)) {
+        map.set(row.schedule_id, this.toScheduleRun(row));
+      }
+    }
+    return map;
+  }
+
+  listSchedules(workspaceId?: string): Schedule[] {
+    const rows = workspaceId
+      ? this.db
+          .query<ScheduleRow, [string]>(
+            "SELECT * FROM schedules WHERE workspace_id = ? ORDER BY created_at DESC",
+          )
+          .all(workspaceId)
+      : this.db
+          .query<ScheduleRow, []>("SELECT * FROM schedules ORDER BY created_at DESC")
+          .all();
+    const latestMap = this.getLatestRunMap();
+    return rows.map((r) => this.toSchedule(r, latestMap.get(r.id) ?? null));
+  }
+
+  getSchedule(id: string): Schedule | null {
+    const row = this.db
+      .query<ScheduleRow, [string]>("SELECT * FROM schedules WHERE id = ?")
+      .get(id);
+    if (!row) {
+      return null;
+    }
+    const lastRunRow = this.db
+      .query<ScheduleRunRow, [string]>(
+        "SELECT * FROM schedule_runs WHERE schedule_id = ? ORDER BY started_at DESC LIMIT 1",
+      )
+      .get(id);
+    return this.toSchedule(row, lastRunRow ? this.toScheduleRun(lastRunRow) : null);
+  }
+
+  createSchedule(input: {
+    workspaceId: string;
+    sessionId?: string | null;
+    name: string;
+    prompt: string;
+    cron: string;
+    enabled?: boolean;
+    cwd?: string | null;
+    configOptions?: Record<string, string>;
+    nextRunAt: number | null;
+  }): Schedule {
+    const id = crypto.randomUUID();
+    const now = Date.now();
+    const resolvedCwd = input.cwd ? path.resolve(input.cwd) : null;
+    const enabled = input.enabled !== false;
+    this.db.run(
+      `INSERT INTO schedules (id, workspace_id, session_id, name, prompt, cron, enabled, cwd, config_options, next_run_at, last_run_at, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
+      [
+        id,
+        input.workspaceId,
+        input.sessionId ?? null,
+        input.name.trim(),
+        input.prompt,
+        input.cron.trim(),
+        enabled ? 1 : 0,
+        resolvedCwd,
+        JSON.stringify(input.configOptions ?? {}),
+        input.nextRunAt,
+        now,
+        now,
+      ],
+    );
+    return this.getSchedule(id)!;
+  }
+
+  updateSchedule(
+    id: string,
+    patch: Partial<{
+      workspaceId: string;
+      sessionId: string | null;
+      name: string;
+      prompt: string;
+      cron: string;
+      enabled: boolean;
+      cwd: string | null;
+      configOptions: Record<string, string>;
+      nextRunAt: number | null;
+      lastRunAt: number | null;
+    }>,
+  ): Schedule | null {
+    const current = this.getSchedule(id);
+    if (!current) {
+      return null;
+    }
+    const nextWorkspaceId = patch.workspaceId ?? current.workspaceId;
+    const nextSessionId = patch.sessionId !== undefined ? patch.sessionId : current.sessionId;
+    const nextName = patch.name !== undefined ? patch.name.trim() : current.name;
+    const nextPrompt = patch.prompt ?? current.prompt;
+    const nextCron = patch.cron !== undefined ? patch.cron.trim() : current.cron;
+    const nextEnabled = patch.enabled ?? current.enabled;
+    const nextCwd =
+      patch.cwd !== undefined ? (patch.cwd ? path.resolve(patch.cwd) : null) : current.cwd;
+    const nextConfig = patch.configOptions ?? current.configOptions;
+    const nextRunAt = patch.nextRunAt !== undefined ? patch.nextRunAt : current.nextRunAt;
+    const nextLastRunAt = patch.lastRunAt !== undefined ? patch.lastRunAt : current.lastRunAt;
+    const now = Date.now();
+    this.db.run(
+      `UPDATE schedules
+       SET workspace_id = ?, session_id = ?, name = ?, prompt = ?, cron = ?, enabled = ?, cwd = ?, config_options = ?, next_run_at = ?, last_run_at = ?, updated_at = ?
+       WHERE id = ?`,
+      [
+        nextWorkspaceId,
+        nextSessionId,
+        nextName,
+        nextPrompt,
+        nextCron,
+        nextEnabled ? 1 : 0,
+        nextCwd,
+        JSON.stringify(nextConfig),
+        nextRunAt,
+        nextLastRunAt,
+        now,
+        id,
+      ],
+    );
+    return this.getSchedule(id);
+  }
+
+  deleteSchedule(id: string): boolean {
+    const res = this.db.run("DELETE FROM schedules WHERE id = ?", [id]);
+    return res.changes > 0;
+  }
+
+  listScheduleRuns(scheduleId: string, limit = 30): ScheduleRun[] {
+    const rows = this.db
+      .query<ScheduleRunRow, [string, number]>(
+        "SELECT * FROM schedule_runs WHERE schedule_id = ? ORDER BY started_at DESC LIMIT ?",
+      )
+      .all(scheduleId, limit);
+    return rows.map((r) => this.toScheduleRun(r));
+  }
+
+  createScheduleRun(input: {
+    scheduleId: string;
+    sessionId: string | null;
+    status: ScheduleRunStatus;
+    scheduledFor: number;
+    startedAt: number;
+    finishedAt?: number | null;
+    error?: string | null;
+  }): ScheduleRun {
+    const id = crypto.randomUUID();
+    this.db.run(
+      `INSERT INTO schedule_runs (id, schedule_id, session_id, status, scheduled_for, started_at, finished_at, error)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        id,
+        input.scheduleId,
+        input.sessionId,
+        input.status,
+        input.scheduledFor,
+        input.startedAt,
+        input.finishedAt ?? null,
+        input.error ?? null,
+      ],
+    );
+    const row = this.db
+      .query<ScheduleRunRow, [string]>("SELECT * FROM schedule_runs WHERE id = ?")
+      .get(id)!;
+    return this.toScheduleRun(row);
+  }
+
+  finishScheduleRun(
+    id: string,
+    status: Exclude<ScheduleRunStatus, "running">,
+    finishedAt: number,
+    error: string | null = null,
+  ): ScheduleRun | null {
+    this.db.run(
+      "UPDATE schedule_runs SET status = ?, finished_at = ?, error = ? WHERE id = ?",
+      [status, finishedAt, error, id],
+    );
+    const row = this.db
+      .query<ScheduleRunRow, [string]>("SELECT * FROM schedule_runs WHERE id = ?")
+      .get(id);
+    return row ? this.toScheduleRun(row) : null;
   }
 }

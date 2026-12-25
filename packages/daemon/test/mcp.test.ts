@@ -109,6 +109,11 @@ describe("Lagrange MCP server", () => {
       "rename_session",
       "spawn_detached",
       "restart_daemon",
+      "list_schedules",
+      "create_schedule",
+      "update_schedule",
+      "delete_schedule",
+      "run_schedule",
     ]);
   });
 

@@ -12,6 +12,8 @@ import type {
   LanInfo,
   ProjectsSettingsResponse,
   PromptPayload,
+  Schedule,
+  ScheduleRun,
   SessionArtifact,
   SessionEventsPage,
   SessionSearchMatch,
@@ -657,5 +659,66 @@ export class LagrangeClient {
         body: JSON.stringify({ repo: repoPath, ...(rev ? { rev } : {}) }),
       },
     );
+  }
+
+  async listSchedules(workspaceId?: string): Promise<Schedule[]> {
+    const q = workspaceId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : "";
+    const res = await this.request<{ schedules: Schedule[] }>(`/schedules${q}`);
+    return res.schedules;
+  }
+
+  async createSchedule(input: {
+    workspaceId: string;
+    sessionId?: string | null;
+    name: string;
+    prompt: string;
+    cron: string;
+    enabled?: boolean;
+    cwd?: string | null;
+    configOptions?: Record<string, string>;
+  }): Promise<Schedule> {
+    const res = await this.request<{ schedule: Schedule }>("/schedules", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+    return res.schedule;
+  }
+
+  async updateSchedule(
+    scheduleId: string,
+    patch: Partial<{
+      workspaceId: string;
+      sessionId: string | null;
+      name: string;
+      prompt: string;
+      cron: string;
+      enabled: boolean;
+      cwd: string | null;
+      configOptions: Record<string, string>;
+    }>,
+  ): Promise<Schedule> {
+    const res = await this.request<{ schedule: Schedule }>(`/schedules/${scheduleId}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    });
+    return res.schedule;
+  }
+
+  async deleteSchedule(scheduleId: string): Promise<void> {
+    await this.request<{ ok: boolean }>(`/schedules/${scheduleId}`, { method: "DELETE" });
+  }
+
+  async runScheduleNow(scheduleId: string): Promise<ScheduleRun> {
+    const res = await this.request<{ run: ScheduleRun }>(`/schedules/${scheduleId}/run`, {
+      method: "POST",
+    });
+    return res.run;
+  }
+
+  async listScheduleRuns(scheduleId: string, limit = 30): Promise<ScheduleRun[]> {
+    const res = await this.request<{ runs: ScheduleRun[] }>(
+      `/schedules/${scheduleId}/runs?limit=${limit}`,
+    );
+    return res.runs;
   }
 }

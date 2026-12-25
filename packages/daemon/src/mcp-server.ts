@@ -1,6 +1,9 @@
 import {
+  describeCron,
   errorMessage,
   toLoopbackHost,
+  type Schedule,
+  type ScheduleRun,
   type SessionEvent,
   type SessionSummary,
   type Workspace,
@@ -239,6 +242,116 @@ const TOOLS: ToolDefinition[] = [
       additionalProperties: false,
     },
   },
+  {
+    name: "list_schedules",
+    description:
+      "List recurring timed schedules configured in Lagrange, optionally filtered by workspaceId.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        workspaceId: {
+          type: "string",
+          description: "Optional workspace ID to filter schedules by.",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "create_schedule",
+    description:
+      "Create a recurring timed schedule in Lagrange using a 5-field local-time cron expression (min hour dom month dow). Defaults to the current session's workspace if workspaceId is omitted.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        workspaceId: {
+          type: "string",
+          description: "Workspace ID. Omit to use the current session's workspace.",
+        },
+        sessionId: {
+          type: "string",
+          description: "Optional existing Lagrange session ID to reuse on each run. Omit to create a fresh session each run.",
+        },
+        name: {
+          type: "string",
+          description: "Short human-readable name for the schedule.",
+        },
+        prompt: {
+          type: "string",
+          description: "Prompt sent on each scheduled run (to a fresh session, or to sessionId if specified).",
+        },
+        cron: {
+          type: "string",
+          description: "5-field local-time cron expression (e.g. '0 9 * * *' for daily at 9 AM, '0 * * * *' for hourly).",
+        },
+        enabled: {
+          type: "boolean",
+          description: "Whether the schedule is active immediately (default true).",
+        },
+        cwd: {
+          type: "string",
+          description: "Optional working directory override.",
+        },
+      },
+      required: ["name", "prompt", "cron"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "update_schedule",
+    description: "Update an existing recurring schedule (name, prompt, cron, enabled, workspaceId, sessionId, or cwd).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        scheduleId: {
+          type: "string",
+          description: "Target schedule ID (find via list_schedules).",
+        },
+        name: { type: "string" },
+        prompt: { type: "string" },
+        cron: { type: "string" },
+        enabled: { type: "boolean" },
+        workspaceId: { type: "string" },
+        sessionId: {
+          type: "string",
+          description: "Existing session ID to reuse, or empty string to create a fresh session each run.",
+        },
+        cwd: { type: "string" },
+      },
+      required: ["scheduleId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "delete_schedule",
+    description: "Delete a recurring schedule by ID.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        scheduleId: {
+          type: "string",
+          description: "Target schedule ID.",
+        },
+      },
+      required: ["scheduleId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "run_schedule",
+    description: "Trigger an immediate run of a recurring schedule right now.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        scheduleId: {
+          type: "string",
+          description: "Target schedule ID.",
+        },
+      },
+      required: ["scheduleId"],
+      additionalProperties: false,
+    },
+  },
 ];
 
 interface CondensedMessage {
@@ -311,7 +424,7 @@ export function createLagrangeMcpHandler(config: McpServerConfig) {
   const baseUrl = config.daemonUrl.replace(/\/+$/, "");
 
   const api = async <T>(
-    method: "GET" | "POST" | "DELETE",
+    method: "GET" | "POST" | "PATCH" | "DELETE",
     endpoint: string,
     body?: unknown,
   ): Promise<T> => {
@@ -552,6 +665,123 @@ export function createLagrangeMcpHandler(config: McpServerConfig) {
         activeSessions: Array<{ id: string; title: string; status: string }>;
       }>("POST", "/daemon/restart");
       return okResult(result);
+    }
+
+    if (name === "list_schedules") {
+      const workspaceId = optStr(args.workspaceId);
+      const query = workspaceId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : "";
+      const [{ schedules }, workspaces] = await Promise.all([
+        api<{ schedules: Schedule[] }>("GET", `/schedules${query}`),
+        fetchWorkspacesMap(),
+      ]);
+      return okResult({
+        schedules: schedules.map((s) => ({
+          id: s.id,
+          name: s.name,
+          workspaceId: s.workspaceId,
+          workspaceName: workspaces.get(s.workspaceId)?.name ?? null,
+          sessionId: s.sessionId,
+          cron: s.cron,
+          cadence: describeCron(s.cron),
+          enabled: s.enabled,
+          prompt: s.prompt,
+          nextRunAt: s.nextRunAt ? new Date(s.nextRunAt).toISOString() : null,
+          lastRunAt: s.lastRunAt ? new Date(s.lastRunAt).toISOString() : null,
+          lastRunStatus: s.lastRun?.status ?? null,
+        })),
+      });
+    }
+
+    if (name === "create_schedule") {
+      let workspaceId = optStr(args.workspaceId) || undefined;
+      if (!workspaceId && config.currentSessionId) {
+        const current = await fetchSession(config.currentSessionId);
+        workspaceId = current.workspaceId;
+      }
+      if (!workspaceId) {
+        const workspaces = await fetchWorkspacesMap();
+        const first = workspaces.values().next().value;
+        workspaceId = first?.id;
+      }
+      const scheduleName = optStr(args.name);
+      const prompt = optStr(args.prompt);
+      const cron = optStr(args.cron);
+      if (!workspaceId || !scheduleName || !prompt || !cron) {
+        return errorResult("workspaceId (or active workspace), name, prompt, and cron are required.");
+      }
+      const { schedule } = await api<{ schedule: Schedule }>("POST", "/schedules", {
+        workspaceId,
+        sessionId: optStr(args.sessionId) || null,
+        name: scheduleName,
+        prompt,
+        cron,
+        enabled: args.enabled !== false,
+        cwd: optStr(args.cwd) || null,
+      });
+      return okResult({
+        id: schedule.id,
+        name: schedule.name,
+        sessionId: schedule.sessionId,
+        cron: schedule.cron,
+        cadence: describeCron(schedule.cron),
+        enabled: schedule.enabled,
+        nextRunAt: schedule.nextRunAt ? new Date(schedule.nextRunAt).toISOString() : null,
+      });
+    }
+
+    if (name === "update_schedule") {
+      const scheduleId = optStr(args.scheduleId);
+      if (!scheduleId) {
+        return errorResult("scheduleId is required.");
+      }
+      const patch: Record<string, unknown> = {};
+      if (typeof args.name === "string") patch.name = args.name;
+      if (typeof args.prompt === "string") patch.prompt = args.prompt;
+      if (typeof args.cron === "string") patch.cron = args.cron;
+      if (typeof args.enabled === "boolean") patch.enabled = args.enabled;
+      if (typeof args.workspaceId === "string") patch.workspaceId = args.workspaceId;
+      if (typeof args.sessionId === "string") patch.sessionId = args.sessionId.trim() || null;
+      if (typeof args.cwd === "string") patch.cwd = args.cwd.trim() || null;
+      const { schedule } = await api<{ schedule: Schedule }>(
+        "PATCH",
+        `/schedules/${encodeURIComponent(scheduleId)}`,
+        patch,
+      );
+      return okResult({
+        id: schedule.id,
+        name: schedule.name,
+        sessionId: schedule.sessionId,
+        cron: schedule.cron,
+        cadence: describeCron(schedule.cron),
+        enabled: schedule.enabled,
+        nextRunAt: schedule.nextRunAt ? new Date(schedule.nextRunAt).toISOString() : null,
+      });
+    }
+
+    if (name === "delete_schedule") {
+      const scheduleId = optStr(args.scheduleId);
+      if (!scheduleId) {
+        return errorResult("scheduleId is required.");
+      }
+      await api<{ ok: boolean }>("DELETE", `/schedules/${encodeURIComponent(scheduleId)}`);
+      return okResult({ deleted: true, scheduleId });
+    }
+
+    if (name === "run_schedule") {
+      const scheduleId = optStr(args.scheduleId);
+      if (!scheduleId) {
+        return errorResult("scheduleId is required.");
+      }
+      const { run } = await api<{ run: ScheduleRun }>(
+        "POST",
+        `/schedules/${encodeURIComponent(scheduleId)}/run`,
+      );
+      return okResult({
+        runId: run.id,
+        scheduleId: run.scheduleId,
+        sessionId: run.sessionId,
+        status: run.status,
+      });
     }
 
     return errorResult(`Unknown tool: ${name}`);
