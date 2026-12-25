@@ -342,6 +342,8 @@ export function useWorkspaceSessions({
       .then((list) => {
         if (!cancelled) {
           setDraftWorktrees(list);
+          const mainWt = list.find((w) => w.isMain) ?? list[0];
+          setDraftWorktree(mainWt?.vcs === "jj" ? { mode: "new" } : { mode: "main" });
         }
       })
       .catch(() => {
