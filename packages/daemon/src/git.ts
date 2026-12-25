@@ -1171,7 +1171,18 @@ export async function commitJjToMain(
     }
   }
 
-  const pushRes = await runJj(absRepo, ["git", "push", "--bookmark", baseBranch]);
+  const pushArgs = ["git", "push", "--bookmark", baseBranch];
+  let pushRes = await runJj(absRepo, pushArgs);
+  if (pushRes.code !== 0) {
+    const errText = pushRes.stderr.trim() || pushRes.stdout.trim();
+    const untracked = /Non-tracking remote bookmark (\S+) exists/.exec(errText);
+    if (untracked?.[1]) {
+      const trackRes = await runJj(absRepo, ["bookmark", "track", untracked[1]]);
+      if (trackRes.code === 0) {
+        pushRes = await runJj(absRepo, pushArgs);
+      }
+    }
+  }
   if (pushRes.code !== 0) {
     const detail = pushRes.stderr.trim() || pushRes.stdout.trim() || "unknown error";
     return {
