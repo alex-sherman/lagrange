@@ -322,7 +322,12 @@ export class LagrangeClient {
     workspaceId: string | null,
     title?: string,
     initialConfig?: Record<string, string>,
-    options?: { cwd?: string | null; createWorktree?: boolean; promptText?: string },
+    options?: {
+      cwd?: string | null;
+      createWorktree?: boolean;
+      promptText?: string;
+      forkFromSessionId?: string;
+    },
   ): Promise<SessionSummary> {
     const res = await this.request<{ session: SessionSummary }>("/sessions", {
       method: "POST",
@@ -334,6 +339,7 @@ export class LagrangeClient {
         cwd: options?.cwd,
         createWorktree: options?.createWorktree,
         promptText: options?.promptText,
+        forkFromSessionId: options?.forkFromSessionId,
       }),
     });
     return res.session;
@@ -381,14 +387,6 @@ export class LagrangeClient {
       q.set("limit", String(opts.limit));
     }
     return this.request<SessionEventsPage>(`/sessions/${sessionId}/events?${q.toString()}`);
-  }
-
-  async forkSession(sessionId: string, replace = false): Promise<SessionSummary> {
-    const res = await this.request<{ session: SessionSummary }>(`/sessions/${sessionId}/fork`, {
-      method: "POST",
-      body: JSON.stringify({ replace }),
-    });
-    return res.session;
   }
 
   async sendPrompt(sessionId: string, payload: PromptPayload): Promise<SessionSummary> {

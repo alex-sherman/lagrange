@@ -44,7 +44,7 @@ export function Dropdown({
     if (!wrap) {
       return;
     }
-    const chatContainer = wrap.closest<HTMLElement>(".chat-view, .side-chat-view");
+    const chatContainer = wrap.closest<HTMLElement>(".chat-view");
     if (chatContainer) {
       if (!wrap.closest(".platform-mobile")) {
         chatContainer.querySelector<HTMLElement>(".composer-textarea")?.focus({ preventScroll: true });

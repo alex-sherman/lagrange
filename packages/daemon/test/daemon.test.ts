@@ -1200,7 +1200,7 @@ describe("deferred daemon restart (POST /daemon/restart)", () => {
     }
   });
 
-  test("forkSession creates, resumes, replaces, and cascades delete", async () => {
+  test("forking via POST /sessions creates an independent standalone session", async () => {
     const dir = path.join(tmpRoot, `fork-${crypto.randomUUID().slice(0, 8)}`);
     mkdirSync(dir, { recursive: true });
     const cfg = loadConfig(dir, { host: "127.0.0.1", port: 0, mock: true });
@@ -1219,7 +1219,7 @@ describe("deferred daemon restart (POST /daemon/restart)", () => {
         })
       ).json()) as { workspace: { id: string } };
 
-      const { session: parent } = (await (
+      const { session: source } = (await (
         await fetch(`${base}/sessions`, {
           method: "POST",
           headers,
@@ -1227,49 +1227,31 @@ describe("deferred daemon restart (POST /daemon/restart)", () => {
         })
       ).json()) as { session: { id: string } };
 
-      // Fork creates a child session linked to parent
-      const forkRes1 = await fetch(`${base}/sessions/${parent.id}/fork`, {
+      // Forking via POST /sessions creates a standalone session with its own ACP session ID
+      const forkRes = await fetch(`${base}/sessions`, {
         method: "POST",
         headers,
-        body: JSON.stringify({}),
+        body: JSON.stringify({
+          workspaceId: workspace.id,
+          forkFromSessionId: source.id,
+        }),
       });
-      expect(forkRes1.status).toBe(201);
-      const { session: side1 } = (await forkRes1.json()) as {
-        session: { id: string; parentSessionId: string | null; acpSessionId: string | null };
+      expect(forkRes.status).toBe(201);
+      const { session: forked } = (await forkRes.json()) as {
+        session: { id: string; title: string; acpSessionId: string | null };
       };
-      expect(side1.parentSessionId).toBe(parent.id);
-      expect(side1.acpSessionId).toBeTruthy();
+      expect(forked.id).not.toBe(source.id);
+      expect(forked.title).toBe("New session");
+      expect(forked.acpSessionId).toBeTruthy();
 
-      // Calling fork again without replace returns the existing child session
-      const { session: side1Again } = (await (
-        await fetch(`${base}/sessions/${parent.id}/fork`, {
-          method: "POST",
-          headers,
-          body: JSON.stringify({}),
-        })
-      ).json()) as { session: { id: string } };
-      expect(side1Again.id).toBe(side1.id);
-
-      // Calling fork with replace: true replaces an empty child (no pileup)
-      const { session: side2 } = (await (
-        await fetch(`${base}/sessions/${parent.id}/fork`, {
-          method: "POST",
-          headers,
-          body: JSON.stringify({ replace: true }),
-        })
-      ).json()) as { session: { id: string; parentSessionId: string | null } };
-      expect(side2.id).not.toBe(side1.id);
-      expect(side2.parentSessionId).toBe(parent.id);
-      expect((await fetch(`${base}/sessions/${side1.id}`, { headers })).status).toBe(404);
-
-      // Once a side chat has messages, replace: true keeps it in history and stacks a fresh fork on top
-      await fetch(`${base}/sessions/${side2.id}/prompt`, {
+      // Sending a first message auto-names the forked session
+      await fetch(`${base}/sessions/${forked.id}/prompt`, {
         method: "POST",
         headers,
         body: JSON.stringify({ text: "Quick tangent question" }),
       });
       for (let i = 0; i < 40; i++) {
-        const res = (await (await fetch(`${base}/sessions/${side2.id}`, { headers })).json()) as {
+        const res = (await (await fetch(`${base}/sessions/${forked.id}`, { headers })).json()) as {
           session: { status: string; title: string };
         };
         if (res.session.status === "idle") {
@@ -1278,41 +1260,23 @@ describe("deferred daemon restart (POST /daemon/restart)", () => {
         }
         await new Promise((r) => setTimeout(r, 25));
       }
-      const { session: side3 } = (await (
-        await fetch(`${base}/sessions/${parent.id}/fork`, {
-          method: "POST",
-          headers,
-          body: JSON.stringify({ replace: true }),
-        })
-      ).json()) as { session: { id: string; parentSessionId: string | null } };
-      expect(side3.id).not.toBe(side2.id);
-      expect((await fetch(`${base}/sessions/${side2.id}`, { headers })).status).toBe(200);
 
-      // Archiving a side chat hides it from getChildSession (so fork falls back to remaining unarchived child)
+      // Deleting the original session leaves the forked session intact
       expect(
-        (
-          await fetch(`${base}/sessions/${side3.id}/archive`, {
-            method: "POST",
-            headers,
-            body: JSON.stringify({ archived: true }),
-          })
-        ).status,
+        (await fetch(`${base}/sessions/${source.id}`, { method: "DELETE", headers })).status,
       ).toBe(200);
-      const { session: sideFallback } = (await (
-        await fetch(`${base}/sessions/${parent.id}/fork`, {
-          method: "POST",
-          headers,
-          body: JSON.stringify({}),
-        })
-      ).json()) as { session: { id: string } };
-      expect(sideFallback.id).toBe(side2.id);
+      expect((await fetch(`${base}/sessions/${forked.id}`, { headers })).status).toBe(200);
 
-      // Deleting the parent session cascades and deletes all its side-chats (including archived ones)
-      expect(
-        (await fetch(`${base}/sessions/${parent.id}`, { method: "DELETE", headers })).status,
-      ).toBe(200);
-      expect((await fetch(`${base}/sessions/${side2.id}`, { headers })).status).toBe(404);
-      expect((await fetch(`${base}/sessions/${side3.id}`, { headers })).status).toBe(404);
+      // Invalid forkFromSessionId returns 404
+      const missingRes = await fetch(`${base}/sessions`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          workspaceId: workspace.id,
+          forkFromSessionId: "does-not-exist",
+        }),
+      });
+      expect(missingRes.status).toBe(404);
     } finally {
       srv.stop();
       rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });

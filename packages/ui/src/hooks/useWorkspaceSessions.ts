@@ -55,9 +55,7 @@ interface UseWorkspaceSessionsOptions {
   platform: PlatformAdapter;
   isCompact: boolean;
   isMobile: boolean;
-  sidePanelOpen: boolean;
   onResetToChat: (closeSidebarIfCompact?: boolean) => void;
-  onOpenSideSession: () => void;
   runWithComposerFocus: (update: () => void) => void;
   focusComposerDelayed: () => void;
   onOpenImportModal: () => void;
@@ -69,9 +67,7 @@ export function useWorkspaceSessions({
   platform,
   isCompact,
   isMobile,
-  sidePanelOpen,
   onResetToChat,
-  onOpenSideSession,
   runWithComposerFocus,
   focusComposerDelayed,
   onOpenImportModal,
@@ -87,19 +83,16 @@ export function useWorkspaceSessions({
   >({});
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
-  const [selectedSideSessionId, setSelectedSideSessionId] = useState<string | null>(null);
-  const [sideDraft, setSideDraft] = useState(false);
-  const [sideDraftConfig, setSideDraftConfig] = useState<Record<string, string>>({});
   const [externalSessions, setExternalSessions] = useState<AcpListedSession[]>([]);
   const [loadingExternal, setLoadingExternal] = useState(false);
   const [draftWorkspaceId, setDraftWorkspaceId] = useState<string | null>(null);
+  const [draftForkSessionId, setDraftForkSessionId] = useState<string | null>(null);
   const [draftConfig, setDraftConfig] = useState<Record<string, string>>({});
   const [draftWorktrees, setDraftWorktrees] = useState<WorkspaceWorktree[]>([]);
   const [draftWorktree, setDraftWorktree] = useState<DraftWorktreeSelection>({ mode: "main" });
 
   const activeSessionIdRef = useRef<string | null>(null);
   activeSessionIdRef.current = activeSessionId;
-  const openSideSessionIdRef = useRef<string | null>(null);
   const onBootErrorRef = useRef(onBootError);
   onBootErrorRef.current = onBootError;
 
@@ -118,15 +111,6 @@ export function useWorkspaceSessions({
       });
   }, [sessions]);
 
-  const visibleSessions = useMemo(() => {
-    const archivedParentIds = new Set(
-      sessions.filter((s) => !s.parentSessionId && s.archived).map((s) => s.id),
-    );
-    return sessions.filter(
-      (s) => !s.parentSessionId || s.archived || !archivedParentIds.has(s.parentSessionId),
-    );
-  }, [sessions]);
-
   const activeSession = useMemo(() => {
     const found = sessions.find((s) => s.id === activeSessionId) ?? null;
     if (found && found.configOptions.length === 0 && fallbackConfigOptions.length > 0) {
@@ -134,86 +118,6 @@ export function useWorkspaceSessions({
     }
     return found;
   }, [sessions, activeSessionId, fallbackConfigOptions]);
-
-  useEffect(() => {
-    setSideDraft(false);
-    setSideDraftConfig({});
-  }, [activeSessionId]);
-
-  const activeSideSessions = useMemo(() => {
-    if (!activeSessionId) {
-      return [];
-    }
-    return sessions.filter((s) => s.parentSessionId === activeSessionId && !s.archived);
-  }, [sessions, activeSessionId]);
-
-  const activeSideSession = useMemo(() => {
-    if (!activeSessionId) {
-      return null;
-    }
-    const selected = selectedSideSessionId
-      ? (sessions.find(
-          (s) => s.id === selectedSideSessionId && s.parentSessionId === activeSessionId,
-        ) ?? null)
-      : null;
-    const found = selected ?? activeSideSessions[0] ?? null;
-    if (found && found.configOptions.length === 0 && fallbackConfigOptions.length > 0) {
-      return { ...found, configOptions: fallbackConfigOptions };
-    }
-    return found;
-  }, [sessions, activeSessionId, activeSideSessions, selectedSideSessionId, fallbackConfigOptions]);
-
-  const openSideSessionId = sidePanelOpen && !sideDraft ? (activeSideSession?.id ?? null) : null;
-  openSideSessionIdRef.current = openSideSessionId;
-
-  useEffect(() => {
-    if (
-      !client ||
-      !openSideSessionId ||
-      document.visibilityState === "hidden" ||
-      !activeSideSession?.unread
-    ) {
-      return;
-    }
-    setSessions((prev) =>
-      prev.map((s) => (s.id === openSideSessionId ? { ...s, unread: false } : s)),
-    );
-    void client.markRead(openSideSessionId);
-  }, [client, openSideSessionId, activeSideSession?.unread]);
-
-  const draftSideSession = useMemo<SessionSummary | null>(() => {
-    if (!activeSession) {
-      return null;
-    }
-    const baseConfig =
-      activeSession.configOptions.length > 0
-        ? activeSession.configOptions.filter((opt) => opt.id !== "mode")
-        : fallbackConfigOptions;
-    return {
-      id: "__side_draft__",
-      workspaceId: activeSession.workspaceId,
-      acpSessionId: null,
-      cwd: activeSession.cwd,
-      parentSessionId: activeSession.id,
-      title: "New side chat",
-      status: "idle",
-      unread: false,
-      archived: false,
-      pinned: false,
-      pinnedOrder: null,
-      resolved: false,
-      queuedCount: 0,
-      configOptions: baseConfig.map((opt) => ({
-        ...opt,
-        currentValue: sideDraftConfig[opt.id] ?? opt.currentValue,
-      })),
-      touchedFiles: [],
-      pendingApproval: null,
-      contextUsage: activeSession.contextUsage,
-      createdAt: 0,
-      updatedAt: 0,
-    };
-  }, [activeSession, fallbackConfigOptions, sideDraftConfig]);
 
   const activeWorkspace = useMemo(
     () =>
@@ -224,22 +128,42 @@ export function useWorkspaceSessions({
     [workspaces, activeSession, draftWorkspaceId],
   );
 
-  const draftConfigOptions = useMemo(
-    () =>
-      fallbackConfigOptions.map((opt) => ({
-        ...opt,
-        currentValue: draftConfig[opt.id] ?? opt.currentValue,
-      })),
-    [fallbackConfigOptions, draftConfig],
+  const generalWorkspaceId = useMemo(
+    () => workspaces.find((w) => w.name === "General")?.id ?? null,
+    [workspaces],
   );
+
+  const draftForkSessions = useMemo(() => {
+    const targetWsId = draftWorkspaceId ?? generalWorkspaceId;
+    if (!targetWsId) {
+      return [];
+    }
+    return sessions.filter((s) => !s.archived && s.workspaceId === targetWsId);
+  }, [sessions, draftWorkspaceId, generalWorkspaceId]);
+
+  const draftForkSession = useMemo(
+    () => (draftForkSessionId ? (sessions.find((s) => s.id === draftForkSessionId) ?? null) : null),
+    [sessions, draftForkSessionId],
+  );
+
+  const draftConfigOptions = useMemo(() => {
+    const base =
+      draftForkSession && draftForkSession.configOptions.length > 0
+        ? draftForkSession.configOptions.filter((opt) => opt.id !== "mode")
+        : fallbackConfigOptions;
+    return base.map((opt) => ({
+      ...opt,
+      currentValue: draftConfig[opt.id] ?? opt.currentValue,
+    }));
+  }, [draftForkSession, fallbackConfigOptions, draftConfig]);
 
   const draftSession = useMemo<SessionSummary>(
     () => ({
       id: "__draft__",
       workspaceId: draftWorkspaceId ?? "",
       acpSessionId: null,
-      cwd: null,
-      title: "New conversation",
+      cwd: draftForkSession?.cwd ?? null,
+      title: draftForkSession ? `Fork: ${draftForkSession.title}` : "New conversation",
       status: "idle",
       unread: false,
       archived: false,
@@ -250,11 +174,11 @@ export function useWorkspaceSessions({
       configOptions: draftConfigOptions,
       touchedFiles: [],
       pendingApproval: null,
-      contextUsage: null,
+      contextUsage: draftForkSession?.contextUsage ?? null,
       createdAt: 0,
       updatedAt: 0,
     }),
-    [draftWorkspaceId, draftConfigOptions],
+    [draftWorkspaceId, draftForkSession, draftConfigOptions],
   );
 
   const hydrateSnapshot = useCallback(async (c: LagrangeClient) => {
@@ -307,8 +231,7 @@ export function useWorkspaceSessions({
         let incoming = msg.session;
         if (
           incoming.unread &&
-          (incoming.id === activeSessionIdRef.current ||
-            incoming.id === openSideSessionIdRef.current) &&
+          incoming.id === activeSessionIdRef.current &&
           document.visibilityState !== "hidden"
         ) {
           incoming = { ...incoming, unread: false };
@@ -316,6 +239,7 @@ export function useWorkspaceSessions({
         }
         setSessions((prev) => upsertSession(prev, incoming));
       } else if (msg.type === "session_deleted") {
+        setDraftForkSessionId((cur) => (cur === msg.sessionId ? null : cur));
         setVcsStatusBySession((prev) => {
           if (!(msg.sessionId in prev)) {
             return prev;
@@ -330,7 +254,7 @@ export function useWorkspaceSessions({
             if (cur !== msg.sessionId) {
               return cur;
             }
-            const next = remaining.find((s) => !s.archived && !s.parentSessionId) ?? null;
+            const next = remaining.find((s) => !s.archived) ?? null;
             return next?.id ?? null;
           });
           return remaining;
@@ -344,14 +268,20 @@ export function useWorkspaceSessions({
         });
       } else if (msg.type === "workspace_deleted") {
         setWorkspaces((prev) => prev.filter((w) => w.id !== msg.workspaceId));
-        setDraftWorkspaceId((cur) => (cur === msg.workspaceId ? null : cur));
+        setDraftWorkspaceId((cur) => {
+          if (cur === msg.workspaceId) {
+            setDraftForkSessionId(null);
+            return null;
+          }
+          return cur;
+        });
         setSessions((prev) => {
           const remaining = prev.filter((s) => s.workspaceId !== msg.workspaceId);
           setActiveSessionId((cur) => {
             if (!cur || remaining.some((s) => s.id === cur)) {
               return cur;
             }
-            const next = remaining.find((s) => !s.archived && !s.parentSessionId) ?? null;
+            const next = remaining.find((s) => !s.archived) ?? null;
             return next?.id ?? null;
           });
           return remaining;
@@ -380,9 +310,8 @@ export function useWorkspaceSessions({
           return;
         }
         const savedSessionId = readStorage(sessionStorage, "lagrange:activeSessionId");
-        const topLevel = sessList.filter((s) => !s.parentSessionId);
-        const restored = savedSessionId ? topLevel.find((s) => s.id === savedSessionId) : undefined;
-        const firstActive = restored ?? topLevel.find((s) => !s.archived) ?? topLevel[0];
+        const restored = savedSessionId ? sessList.find((s) => s.id === savedSessionId) : undefined;
+        const firstActive = restored ?? sessList.find((s) => !s.archived) ?? sessList[0];
         if (firstActive) {
           setActiveSessionId(firstActive.id);
         }
@@ -439,6 +368,7 @@ export function useWorkspaceSessions({
     }
     const ws = await client.addWorkspace(folder);
     setDraftWorkspaceId(ws.id);
+    setDraftForkSessionId(null);
     setActiveSessionId(null);
     onResetToChat(true);
     if (!isCompact) {
@@ -446,23 +376,62 @@ export function useWorkspaceSessions({
     }
   }, [client, platform, isCompact, onResetToChat, focusComposerDelayed]);
 
+  const handleSelectDraftWorkspace = useCallback((workspaceId: string | null) => {
+    setDraftWorkspaceId(workspaceId);
+    setDraftForkSessionId(null);
+  }, []);
+
   const handleNewSession = useCallback(
     async (workspaceId?: string) => {
       if (!client) {
+        return;
+      }
+      if (!workspaceId && activeSessionId === null) {
+        runWithComposerFocus(() => {
+          if (draftForkSessionId !== null) {
+            setDraftForkSessionId(null);
+          }
+          onResetToChat(true);
+        });
         return;
       }
       const targetWs = workspaceId
         ? (workspaces.find((w) => w.id === workspaceId) ?? null)
         : activeWorkspace;
       const nextDraftWsId = targetWs && targetWs.name !== "General" ? targetWs.id : null;
+      const defaultForkId = !workspaceId && activeSession ? activeSession.id : null;
       runWithComposerFocus(() => {
         setDraftWorkspaceId(nextDraftWsId);
+        setDraftForkSessionId(defaultForkId);
+        setDraftConfig({});
         setActiveSessionId(null);
         onResetToChat(true);
       });
     },
-    [client, workspaces, activeWorkspace, onResetToChat, runWithComposerFocus],
+    [
+      client,
+      activeSessionId,
+      activeSession,
+      draftForkSessionId,
+      workspaces,
+      activeWorkspace,
+      onResetToChat,
+      runWithComposerFocus,
+    ],
   );
+
+  const handleNewGeneralSession = useCallback(() => {
+    if (!client) {
+      return;
+    }
+    runWithComposerFocus(() => {
+      setDraftWorkspaceId(null);
+      setDraftForkSessionId(null);
+      setDraftConfig({});
+      setActiveSessionId(null);
+      onResetToChat(true);
+    });
+  }, [client, onResetToChat, runWithComposerFocus]);
 
   const handlePickNewDraftProject = useCallback(async () => {
     if (!client || !platform.pickWorkspaceFolder) {
@@ -474,6 +443,7 @@ export function useWorkspaceSessions({
     }
     const ws = await client.addWorkspace(folder);
     setDraftWorkspaceId(ws.id);
+    setDraftForkSessionId(null);
     if (!isMobile) {
       focusComposerDelayed();
     }
@@ -488,60 +458,59 @@ export function useWorkspaceSessions({
       for (const opt of draftConfigOptions) {
         initialConfig[opt.id] = opt.currentValue;
       }
-      const createOpts =
-        draftWorkspaceId && draftWorktree.mode === "new"
-          ? { createWorktree: true, promptText: payload.text }
-          : draftWorkspaceId && draftWorktree.mode === "existing"
-            ? { cwd: draftWorktree.path }
-            : undefined;
+      const createOpts: {
+        cwd?: string | null;
+        createWorktree?: boolean;
+        promptText?: string;
+        forkFromSessionId?: string;
+      } = {};
+      if (draftWorkspaceId && draftWorktree.mode === "new") {
+        createOpts.createWorktree = true;
+        createOpts.promptText = payload.text;
+      } else if (draftWorkspaceId && draftWorktree.mode === "existing") {
+        createOpts.cwd = draftWorktree.path;
+      }
+      if (draftForkSessionId) {
+        createOpts.forkFromSessionId = draftForkSessionId;
+      }
       const created = await client.createSession(
         draftWorkspaceId,
         undefined,
         initialConfig,
-        createOpts,
+        Object.keys(createOpts).length > 0 ? createOpts : undefined,
       );
       setDraftWorktree({ mode: "main" });
+      setDraftForkSessionId(null);
+      setDraftConfig({});
       setSessions((prev) => upsertSession(prev, created));
       client.subscribeSession(created.id, 0, INITIAL_MESSAGE_LIMIT);
       setActiveSessionId(created.id);
       await client.sendPrompt(created.id, payload);
     },
-    [client, draftWorkspaceId, draftConfigOptions, draftWorktree],
+    [client, draftWorkspaceId, draftConfigOptions, draftWorktree, draftForkSessionId],
   );
 
   const handleSelectSession = useCallback(
     (session: SessionSummary) => {
-      if (session.parentSessionId) {
-        setActiveSessionId(session.parentSessionId);
-        setSelectedSideSessionId(session.id);
-        setSideDraft(false);
-        onOpenSideSession();
-        return;
-      }
       runWithComposerFocus(() => {
         setActiveSessionId(session.id);
-        setSelectedSideSessionId(null);
         onResetToChat(true);
       });
     },
-    [onOpenSideSession, onResetToChat, runWithComposerFocus],
+    [onResetToChat, runWithComposerFocus],
   );
 
   const pickNextActiveSession = useCallback(
     (excludeId: string, preferredWorkspaceId: string): string | null => {
       const next =
-        visibleSessions.find(
-          (s) =>
-            !s.parentSessionId &&
-            s.id !== excludeId &&
-            !s.archived &&
-            s.workspaceId === preferredWorkspaceId,
+        sessions.find(
+          (s) => s.id !== excludeId && !s.archived && s.workspaceId === preferredWorkspaceId,
         ) ??
-        visibleSessions.find((s) => !s.parentSessionId && s.id !== excludeId && !s.archived) ??
+        sessions.find((s) => s.id !== excludeId && !s.archived) ??
         null;
       return next?.id ?? null;
     },
-    [visibleSessions],
+    [sessions],
   );
 
   const handleArchiveSession = useCallback(
@@ -709,14 +678,13 @@ export function useWorkspaceSessions({
             workspaces.filter((w) => w.archived || w.id === workspace.id).map((w) => w.id),
           );
           const next =
-            sessions.find(
-              (s) => !s.parentSessionId && !archivedWsIds.has(s.workspaceId) && !s.archived,
-            ) ?? null;
+            sessions.find((s) => !archivedWsIds.has(s.workspaceId) && !s.archived) ?? null;
           setActiveSessionId(next?.id ?? null);
           onResetToChat(false);
         }
         if (draftWorkspaceId === workspace.id) {
           setDraftWorkspaceId(null);
+          setDraftForkSessionId(null);
         }
       }
     },
@@ -730,14 +698,13 @@ export function useWorkspaceSessions({
       }
       if (activeSession?.workspaceId === workspace.id) {
         const next =
-          sessions.find(
-            (s) => !s.parentSessionId && s.workspaceId !== workspace.id && !s.archived,
-          ) ?? null;
+          sessions.find((s) => s.workspaceId !== workspace.id && !s.archived) ?? null;
         setActiveSessionId(next?.id ?? null);
         onResetToChat(false);
       }
       if (draftWorkspaceId === workspace.id) {
         setDraftWorkspaceId(null);
+        setDraftForkSessionId(null);
       }
       await client.deleteWorkspace(workspace.id);
     },
@@ -835,85 +802,20 @@ export function useWorkspaceSessions({
     [client, activeSessionId],
   );
 
-  const setSideDraftConfigValue = useCallback(async (configId: string, value: string) => {
-    setSideDraftConfig((prev) => ({ ...prev, [configId]: value }));
-  }, []);
-
-  const handleSendSideDraftPrompt = useCallback(
-    async (payload: PromptPayload) => {
-      if (!client || !activeSessionId) {
-        throw new Error("Not connected to Lagrange daemon.");
-      }
-      const forked = await client.forkSession(activeSessionId, true);
-      setSessions((prev) => upsertSession(prev, forked));
-      setSelectedSideSessionId(forked.id);
-      setSideDraft(false);
-      client.subscribeSession(forked.id, 0, INITIAL_MESSAGE_LIMIT);
-      for (const [configId, value] of Object.entries(sideDraftConfig)) {
-        const parentVal = activeSession?.configOptions.find((o) => o.id === configId)?.currentValue;
-        if (value !== parentVal) {
-          await client.setConfigOption(forked.id, configId, value);
-        }
-      }
-      setSideDraftConfig({});
-      await client.sendPrompt(forked.id, payload);
-    },
-    [client, activeSessionId, activeSession, sideDraftConfig],
-  );
-
-  const activeSideSessionId = activeSideSession?.id ?? null;
-
-  const handleSendSidePrompt = useCallback(
-    async (payload: PromptPayload) => {
-      if (client && activeSideSessionId) {
-        await client.sendPrompt(activeSideSessionId, payload);
-      }
-    },
-    [client, activeSideSessionId],
-  );
-
-  const handleCancelSide = useCallback(async () => {
-    if (client && activeSideSessionId) {
-      await client.cancelSession(activeSideSessionId);
-    }
-  }, [client, activeSideSessionId]);
-
-  const handleSetSideConfig = useCallback(
-    async (configId: string, value: string) => {
-      if (client && activeSideSessionId) {
-        await client.setConfigOption(activeSideSessionId, configId, value);
-      }
-    },
-    [client, activeSideSessionId],
-  );
-
-  const handleResolveSidePermission = useCallback(
-    async (requestId: string, optionId: string) => {
-      if (client && activeSideSessionId) {
-        await client.resolvePermission(activeSideSessionId, requestId, optionId);
-      }
-    },
-    [client, activeSideSessionId],
-  );
-
   return {
     workspaces,
     vcsStatusByWs,
     vcsStatusBySession,
     chatBindingsBySession,
-    sessions: visibleSessions,
+    sessions,
     activeSessionId,
     activeSession,
-    activeSideSessions,
-    activeSideSession,
-    setSelectedSideSessionId,
-    sideDraft,
-    setSideDraft,
-    draftSideSession,
-    setSideDraftConfigValue,
     activeWorkspace,
     draftWorkspaceId,
-    setDraftWorkspaceId,
+    setDraftWorkspaceId: handleSelectDraftWorkspace,
+    draftForkSessions,
+    draftForkSessionId,
+    setDraftForkSessionId,
     draftSession,
     draftWorktrees,
     draftWorktree,
@@ -924,6 +826,7 @@ export function useWorkspaceSessions({
     hydrateSnapshot,
     handleAddWorkspace,
     handleNewSession,
+    handleNewGeneralSession,
     handlePickNewDraftProject,
     handleSendDraftPrompt,
     handleSelectSession,
@@ -949,10 +852,5 @@ export function useWorkspaceSessions({
     handleCancelActive,
     handleSetActiveConfig,
     handleResolveActivePermission,
-    handleSendSideDraftPrompt,
-    handleSendSidePrompt,
-    handleCancelSide,
-    handleSetSideConfig,
-    handleResolveSidePermission,
   };
 }

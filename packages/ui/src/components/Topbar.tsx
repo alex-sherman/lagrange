@@ -12,6 +12,7 @@ interface TopbarProps {
   windowControls?: WindowControls;
   onToggleSidebar: () => void;
   onToggleReview: () => void;
+  onNewGeneralSession: () => void;
   onOpenMobilePair: () => void;
   onOpenSettings: () => void;
 }
@@ -25,6 +26,7 @@ export const Topbar = memo(function Topbar({
   windowControls,
   onToggleSidebar,
   onToggleReview,
+  onNewGeneralSession,
   onOpenMobilePair,
   onOpenSettings,
 }: TopbarProps) {
@@ -54,6 +56,20 @@ export const Topbar = memo(function Topbar({
       <div className="topbar-right">
         {isCompact && (
           <div className="topbar-mobile-actions">
+            {hasClient && (
+              <button
+                type="button"
+                className="topbar-nav-btn"
+                aria-label="New conversation"
+                title="New conversation (No project)"
+                onClick={onNewGeneralSession}
+              >
+                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <line x1="8" y1="3" x2="8" y2="13" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+                  <line x1="3" y1="8" x2="13" y2="8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+                </svg>
+              </button>
+            )}
             <button
               type="button"
               aria-pressed={isReviewMode}

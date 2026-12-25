@@ -482,6 +482,62 @@ function WorktreeDropdown({ worktrees, selection, onSelect }: WorktreePickerProp
   );
 }
 
+export interface ForkPickerProps {
+  sessions: SessionSummary[];
+  selectedSessionId: string | null;
+  onSelectSession: (sessionId: string | null) => void;
+}
+
+function ForkDropdown({ sessions, selectedSessionId, onSelectSession }: ForkPickerProps) {
+  const current = selectedSessionId
+    ? (sessions.find((s) => s.id === selectedSessionId) ?? null)
+    : null;
+  const label = current ? `Fork: ${current.title}` : "No fork";
+  const title = current
+    ? `Fork context from "${current.title}" (press Ctrl+N again to disable)`
+    : "Start a fresh conversation without forking";
+
+  return (
+    <Dropdown
+      label={<span className="fork-dropdown-label">{label}</span>}
+      title={title}
+    >
+      {(close) => (
+        <>
+          <button
+            type="button"
+            className={`config-menu-item${selectedSessionId === null ? " active" : ""}`}
+            onClick={() => {
+              onSelectSession(null);
+              close();
+            }}
+          >
+            <span>No fork</span>
+          </button>
+          {sessions.length > 0 && <div className="context-menu-sep" />}
+          {sessions.map((s) => {
+            const active = s.id === selectedSessionId;
+            return (
+              <button
+                key={s.id}
+                type="button"
+                className={`config-menu-item${active ? " active" : ""}`}
+                title={s.title}
+                onClick={() => {
+                  onSelectSession(s.id);
+                  close();
+                }}
+              >
+                <span className="fork-dropdown-item-label">{s.title}</span>
+              </button>
+            );
+          })}
+        </>
+      )}
+    </Dropdown>
+  );
+}
+
 interface ChatViewProps {
   hidden?: boolean;
   session: SessionSummary;
@@ -492,6 +548,7 @@ interface ChatViewProps {
   scrollKeysEnabled?: boolean;
   projectPicker?: ProjectPickerProps;
   worktreePicker?: WorktreePickerProps;
+  forkPicker?: ForkPickerProps;
   reviewComments?: ReviewComment[];
   onRemoveReviewComment?: (id: string) => void;
   onClearReviewComments?: () => void;
@@ -517,6 +574,7 @@ export function ChatView({
   scrollKeysEnabled = true,
   projectPicker,
   worktreePicker,
+  forkPicker,
   reviewComments = [],
   onRemoveReviewComment,
   onClearReviewComments,
@@ -926,6 +984,7 @@ export function ChatView({
               <div className="composer-controls">
                 {projectPicker && <ProjectDropdown {...projectPicker} />}
                 {worktreePicker && <WorktreeDropdown {...worktreePicker} />}
+                {forkPicker && <ForkDropdown {...forkPicker} />}
                 {session.configOptions
                   .filter((opt) => opt.id !== "mode")
                   .map((opt) => (

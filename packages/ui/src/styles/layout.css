@@ -213,10 +213,24 @@
 .chat-review-queue-text,
 .mobile-info-row code,
 .review-toolbar-summary,
-.artifact-dropdown-label {
+.artifact-dropdown-label,
+.fork-dropdown-label,
+.fork-dropdown-item-label {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.fork-dropdown-label {
+  display: inline-block;
+  max-width: 200px;
+  vertical-align: bottom;
+}
+
+.fork-dropdown-item-label {
+  display: inline-block;
+  max-width: 280px;
+  vertical-align: bottom;
 }
 
 .workspace-name {

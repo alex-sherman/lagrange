@@ -85,6 +85,7 @@ export async function handleSessionRoutes(
         cwd?: string | null;
         createWorktree?: boolean;
         promptText?: string;
+        forkFromSessionId?: string;
       };
       let targetWorkspaceId = body.workspaceId ?? null;
       let targetWorkspace: Workspace | null = null;
@@ -122,13 +123,31 @@ export async function handleSessionRoutes(
         }
       }
 
-      const session = sessions.createSession(
-        targetWorkspaceId,
-        sessionTitle,
-        body.initialConfig,
-        sessionCwd,
-        Boolean(body.lockTitle && sessionTitle?.trim()),
-      );
+      let session: SessionSummary | null = null;
+      if (body.forkFromSessionId) {
+        const source = store.getSession(body.forkFromSessionId);
+        if (!source) {
+          return json({ error: "Source session not found" }, 404);
+        }
+        session = await sessions.forkSession(body.forkFromSessionId, {
+          workspaceId: targetWorkspaceId,
+          title: sessionTitle,
+          initialConfig: body.initialConfig,
+          cwd: sessionCwd ?? source.cwd,
+          lockTitle: Boolean(body.lockTitle && sessionTitle?.trim()),
+        });
+        if (!session) {
+          return json({ error: "Source session not found" }, 404);
+        }
+      } else {
+        session = sessions.createSession(
+          targetWorkspaceId,
+          sessionTitle,
+          body.initialConfig,
+          sessionCwd,
+          Boolean(body.lockTitle && sessionTitle?.trim()),
+        );
+      }
       if (!config.mock && ctx.isWorktreeSession(session, targetWorkspace)) {
         void ctx.refreshSessionVcs(session.id);
       }
@@ -276,13 +295,6 @@ export async function handleSessionRoutes(
     }
     const since = Number(url.searchParams.get("since") ?? "0") || 0;
     return json({ events: store.listEvents(sessionId, since), hasMore: false });
-  }
-
-  // /sessions/:id/fork
-  if (parts[2] === "fork" && req.method === "POST") {
-    const body = (await req.json().catch(() => ({}))) as { replace?: boolean };
-    const forked = await sessions.forkSession(sessionId, Boolean(body.replace));
-    return forked ? json({ session: forked }, 201) : json({ error: "Session not found" }, 404);
   }
 
   // /sessions/:id/prompt

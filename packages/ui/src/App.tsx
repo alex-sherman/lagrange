@@ -3,7 +3,6 @@ import type { SessionEvent } from "@lagrange/shared";
 import { ArtifactsView } from "./components/ArtifactsView";
 import { ChatView } from "./components/ChatView";
 import { ConnectionScreen } from "./components/ConnectionScreen";
-import { Dropdown } from "./components/Dropdown";
 import { MobileConnectModal } from "./components/MobileConnectModal";
 import { QuickSwitcher } from "./components/QuickSwitcher";
 import { ReviewView } from "./components/ReviewView";
@@ -76,14 +75,8 @@ function AppInner({ platform }: AppProps) {
   renameRequestRef.current = renameRequest;
 
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
-  const sideComposerRef = useRef<HTMLTextAreaElement | null>(null);
-  const [sideFocused, setSideFocused] = useState(false);
-  const sideFocusedRef = useRef(false);
-  sideFocusedRef.current = sideFocused;
 
   const focusComposer = useCallback((stateUpdate?: () => void) => {
-    sideFocusedRef.current = false;
-    setSideFocused(false);
     stateUpdate?.();
     const el = composerRef.current;
     if (!el) {
@@ -163,31 +156,12 @@ function AppInner({ platform }: AppProps) {
     [daemon.setEditingConnection],
   );
 
-  const focusSideComposer = useCallback(() => {
-    sideFocusedRef.current = true;
-    setSideFocused(true);
-    setTimeout(() => sideComposerRef.current?.focus(), 30);
-  }, []);
-
-  const handleOpenSideSession = useCallback(() => {
-    sideFocusedRef.current = true;
-    setSideFocused(true);
-    setMainMode("chat");
-    artifacts.openFork();
-    if (isCompact) {
-      setSidebarOpen(false);
-    }
-    focusSideComposer();
-  }, [artifacts.openFork, isCompact, focusSideComposer]);
-
   const ws = useWorkspaceSessions({
     client: daemon.client,
     platform,
     isCompact,
     isMobile,
-    sidePanelOpen: artifacts.forkOpen,
     onResetToChat: resetToChat,
-    onOpenSideSession: handleOpenSideSession,
     runWithComposerFocus,
     focusComposerDelayed,
     onOpenImportModal: openImportModal,
@@ -197,8 +171,6 @@ function AppInner({ platform }: AppProps) {
   const stream = useSessionEvents({
     client: daemon.client,
     activeSessionId: ws.activeSessionId,
-    secondarySessionId:
-      artifacts.forkOpen && !ws.sideDraft ? (ws.activeSideSession?.id ?? null) : null,
     onRefresh: ws.hydrateSnapshot,
   });
 
@@ -208,7 +180,7 @@ function AppInner({ platform }: AppProps) {
     isCompact,
     disabled: Boolean(modalMode),
     sidebarOpen,
-    artifactsOpen: artifacts.panelOpen && !reviewVisible,
+    artifactsOpen: artifacts.artifactsOpen && !reviewVisible,
     hasActiveSession: Boolean(ws.activeSessionId),
     onSetSidebarOpen: setSidebarOpen,
     onSetArtifactsOpen: artifacts.setArtifactsOpen,
@@ -278,8 +250,7 @@ function AppInner({ platform }: AppProps) {
       shouldAutoFocusComposer &&
       mainMode === "chat" &&
       !modalMode &&
-      !renameRequestRef.current &&
-      !sideFocusedRef.current
+      !renameRequestRef.current
     ) {
       composerRef.current?.focus();
     }
@@ -303,74 +274,18 @@ function AppInner({ platform }: AppProps) {
     }
   }, [mainMode, runWithComposerFocus]);
 
-  const isSideTarget = Boolean(
-    artifacts.forkOpen && !ws.sideDraft && sideFocused && ws.activeSideSession,
-  );
-  const focusedSession = isSideTarget ? ws.activeSideSession : ws.activeSession;
-
   const handleStartRenameActive = useCallback(() => {
-    if (!focusedSession || focusedSession.archived) {
+    if (!ws.activeSession || ws.activeSession.archived) {
       return;
     }
     setSidebarOpen(true);
-    const sessionId = focusedSession.id;
+    const sessionId = ws.activeSession.id;
     setRenameRequest((prev) => ({ sessionId, seq: (prev?.seq ?? 0) + 1 }));
-  }, [focusedSession]);
+  }, [ws.activeSession]);
 
   const clearRenameRequest = useCallback(() => {
     setRenameRequest(null);
   }, []);
-
-  const handleOpenFork = useCallback(() => {
-    if (!ws.activeSessionId) {
-      return;
-    }
-    ws.setSideDraft(!ws.activeSideSession);
-    artifacts.openFork();
-    focusSideComposer();
-  }, [ws.activeSessionId, ws.activeSideSession, ws.setSideDraft, artifacts.openFork, focusSideComposer]);
-
-  const handleRefork = useCallback(() => {
-    if (!ws.activeSessionId) {
-      return;
-    }
-    ws.setSideDraft(true);
-    artifacts.openFork();
-    focusSideComposer();
-  }, [ws.activeSessionId, ws.setSideDraft, artifacts.openFork, focusSideComposer]);
-
-  const handleArchiveSideChat = useCallback(() => {
-    if (ws.sideDraft) {
-      if (ws.activeSideSessions.length > 0) {
-        ws.setSideDraft(false);
-        focusSideComposer();
-      } else {
-        artifacts.closeArtifacts();
-      }
-      return;
-    }
-    const side = ws.activeSideSession;
-    if (!side) {
-      return;
-    }
-    const hasRemaining = ws.activeSideSessions.some((s) => s.id !== side.id);
-    ws.setSelectedSideSessionId(null);
-    void ws.handleArchiveSession(side);
-    if (hasRemaining) {
-      focusSideComposer();
-    } else {
-      artifacts.closeArtifacts();
-    }
-  }, [
-    ws.sideDraft,
-    ws.setSideDraft,
-    ws.activeSideSession,
-    ws.activeSideSessions,
-    ws.setSelectedSideSessionId,
-    ws.handleArchiveSession,
-    focusSideComposer,
-    artifacts.closeArtifacts,
-  ]);
 
   const handleOpenPanelDropdown = useCallback(() => {
     document
@@ -387,37 +302,32 @@ function AppInner({ platform }: AppProps) {
     );
     if (inRightPanel) {
       focusComposer(() => setMainMode("chat"));
-    } else if (artifacts.forkOpen) {
-      focusSideComposer();
     } else if (artifacts.artifactsOpen) {
       document
         .querySelector<HTMLElement>(".artifacts-view .artifacts-body")
         ?.focus({ preventScroll: true });
     }
-  }, [focusComposer, artifacts.forkOpen, artifacts.artifactsOpen, focusSideComposer]);
+  }, [focusComposer, artifacts.artifactsOpen]);
 
   const handleOpenModelPicker = useCallback(() => {
-    const sideEl = document.querySelector<HTMLElement>(".side-chat-view");
-    const inSide = Boolean(
-      sideEl && document.activeElement && sideEl.contains(document.activeElement),
-    );
-    const scope = inSide ? sideEl : document.querySelector<HTMLElement>(".main-pane .chat-view");
-    scope?.querySelector<HTMLButtonElement>('.config-trigger[data-dropdown="model"]')?.click();
+    document
+      .querySelector<HTMLButtonElement>('.main-pane .chat-view .config-trigger[data-dropdown="model"]')
+      ?.click();
   }, []);
 
   const commands = useAppShortcuts({
     modalMode,
     setModalMode,
     activeSessionId: ws.activeSessionId,
-    activeSessionArchived: Boolean(focusedSession?.archived),
-    activeSessionResolved: Boolean(focusedSession?.resolved),
+    activeSessionArchived: Boolean(ws.activeSession?.archived),
+    activeSessionResolved: Boolean(ws.activeSession?.resolved),
     sidebarMode,
     artifactsOpen: artifacts.artifactsOpen,
-    forkOpen: artifacts.forkOpen,
     isMobile,
     isCompact,
     canPickWorkspaceFolder: Boolean(platform.pickWorkspaceFolder),
     onNewSession: useCallback(() => void ws.handleNewSession(), [ws.handleNewSession]),
+    onNewGeneralSession: ws.handleNewGeneralSession,
     onAddWorkspace: useCallback(() => void ws.handleAddWorkspace(), [ws.handleAddWorkspace]),
     onOpenImport: useCallback(() => void ws.handleOpenImport(), [ws.handleOpenImport]),
     onToggleReview: toggleReviewMode,
@@ -426,11 +336,6 @@ function AppInner({ platform }: AppProps) {
       [artifacts.setArtifactsOpen],
     ),
     onCloseArtifacts: artifacts.closeArtifacts,
-    onOpenFork: handleOpenFork,
-    onRefork: handleRefork,
-    onCloseFork: artifacts.closeArtifacts,
-    onFocusForkComposer: focusSideComposer,
-    onArchiveSideChat: handleArchiveSideChat,
     onSwapPanelFocus: handleSwapPanelFocus,
     onOpenPanelDropdown: handleOpenPanelDropdown,
     onOpenModelPicker: handleOpenModelPicker,
@@ -456,22 +361,14 @@ function AppInner({ platform }: AppProps) {
       () => void ws.handleToggleArchiveActive(),
       [ws.handleToggleArchiveActive],
     ),
-    onToggleResolveActive: useCallback(() => {
-      if (isSideTarget && ws.activeSideSession) {
-        if (!ws.activeSideSession.archived) {
-          void ws.handleToggleResolveSession(ws.activeSideSession);
-        }
-      } else {
-        void ws.handleToggleResolveActive();
-      }
-    }, [isSideTarget, ws.activeSideSession, ws.handleToggleResolveSession, ws.handleToggleResolveActive]),
-    onCancelActiveSession: useCallback(() => {
-      if (isSideTarget) {
-        void ws.handleCancelSide();
-      } else {
-        void ws.handleCancelActive();
-      }
-    }, [isSideTarget, ws.handleCancelSide, ws.handleCancelActive]),
+    onToggleResolveActive: useCallback(
+      () => void ws.handleToggleResolveActive(),
+      [ws.handleToggleResolveActive],
+    ),
+    onCancelActiveSession: useCallback(
+      () => void ws.handleCancelActive(),
+      [ws.handleCancelActive],
+    ),
     onSetTheme: setTheme,
     onCycleTheme: cycleTheme,
     onSetMinimalFont: setMinimalFont,
@@ -495,24 +392,6 @@ function AppInner({ platform }: AppProps) {
           )
         : src,
     [daemon.client, ws.activeSessionId],
-  );
-
-  const resolveSideChatImageSrc = useCallback(
-    (src: string) =>
-      daemon.client && ws.activeSideSession
-        ? resolveSessionAssetSrc(
-            (sid, name) => daemon.client!.getArtifactFileUrl(sid, name),
-            ws.activeSideSession.id,
-            src,
-          )
-        : src,
-    [daemon.client, ws.activeSideSession],
-  );
-
-  const handleLoadOlderSide = useCallback(
-    () =>
-      ws.activeSideSession ? stream.handleLoadOlder(ws.activeSideSession.id) : Promise.resolve(),
-    [stream.handleLoadOlder, ws.activeSideSession],
   );
 
   const handleSidebarNewSession = useCallback(
@@ -580,6 +459,17 @@ function AppInner({ platform }: AppProps) {
         : undefined,
     [ws.draftWorkspaceId, ws.draftWorktrees, ws.draftWorktree, ws.setDraftWorktree],
   );
+  const draftForkPicker = useMemo(
+    () =>
+      ws.draftForkSessions.length > 0
+        ? {
+            sessions: ws.draftForkSessions,
+            selectedSessionId: ws.draftForkSessionId,
+            onSelectSession: ws.setDraftForkSessionId,
+          }
+        : undefined,
+    [ws.draftForkSessions, ws.draftForkSessionId, ws.setDraftForkSessionId],
+  );
 
   const sessionMeta = useMemo(
     () => ({
@@ -630,7 +520,7 @@ function AppInner({ platform }: AppProps) {
       vcsStatusByWs={ws.vcsStatusByWs}
       sessionMeta={sessionMeta}
       sessions={ws.sessions}
-      activeSessionId={focusedSession?.id ?? ws.activeSessionId}
+      activeSessionId={ws.activeSessionId}
       activeWorkspaceId={activeWorkspaceId}
       onSelectSession={ws.handleSelectSession}
       onNewSession={handleSidebarNewSession}
@@ -653,116 +543,7 @@ function AppInner({ platform }: AppProps) {
     />
   );
 
-  const showingSideDraft = ws.sideDraft || !ws.activeSideSession;
-  const sideChatFocused = artifacts.forkOpen && sideFocused && !reviewVisible;
-  const scrollKeysBase = !modalMode && shouldAutoFocusComposer && !reviewVisible;
-  const showSideDropdown =
-    ws.activeSideSessions.length > 1 || (showingSideDraft && ws.activeSideSessions.length > 0);
-  const sideChatTitle = showingSideDraft
-    ? "New side chat"
-    : (ws.activeSideSession?.title || "Side chat");
-
-  const sideChatNode =
-    daemon.client && ws.activeSession ? (
-      <div
-        className="artifacts-view side-chat-view"
-        onFocusCapture={() => setSideFocused(true)}
-        onMouseDownCapture={() => setSideFocused(true)}
-      >
-        <div className="review-toolbar">
-          <div className="artifacts-selector">
-            {showSideDropdown ? (
-              <Dropdown
-                label={<span className="artifact-dropdown-label">{sideChatTitle}</span>}
-                title={sideChatTitle}
-                triggerClassName="artifact-dropdown-trigger"
-                dropdownId="panel-top"
-                menuDown
-                resetOn={artifacts.forkOpen}
-              >
-                {(close) =>
-                  ws.activeSideSessions.map((side) => (
-                    <button
-                      key={side.id}
-                      type="button"
-                      className={`config-menu-item${!showingSideDraft && ws.activeSideSession?.id === side.id ? " active" : ""}`}
-                      title={side.title}
-                      onClick={() => {
-                        ws.setSideDraft(false);
-                        ws.setSelectedSideSessionId(side.id);
-                        close();
-                        focusSideComposer();
-                      }}
-                    >
-                      <span>{side.title}</span>
-                    </button>
-                  ))
-                }
-              </Dropdown>
-            ) : (
-              <span className="review-toolbar-summary">{sideChatTitle}</span>
-            )}
-          </div>
-          <div className="review-toolbar-actions">
-            <button
-              type="button"
-              className="secondary-btn"
-              disabled={showingSideDraft}
-              onClick={handleRefork}
-              title="Fork a fresh side chat from the parent conversation"
-            >
-              Re-fork
-            </button>
-            <button
-              type="button"
-              className="secondary-btn"
-              onClick={isCompact ? closeArtifactsCompact : artifacts.closeArtifacts}
-            >
-              Close
-            </button>
-          </div>
-        </div>
-        {showingSideDraft && ws.draftSideSession ? (
-          <ChatView
-            session={ws.draftSideSession}
-            events={EMPTY_EVENTS}
-            composerRef={sideComposerRef}
-            scrollKeysEnabled={scrollKeysBase && sideChatFocused}
-            onSendPrompt={ws.handleSendSideDraftPrompt}
-            onCancel={NOOP_ASYNC}
-            onSetConfig={ws.setSideDraftConfigValue}
-            onResolvePermission={NOOP_ASYNC}
-            onToggleArchive={NOOP_ASYNC}
-            onOpenArtifact={artifacts.openArtifact}
-            onFetchQuota={handleFetchQuota}
-            contextSoftLimit={contextSoftLimit}
-          />
-        ) : ws.activeSideSession ? (
-          <ChatView
-            session={ws.activeSideSession}
-            events={stream.eventsBySession[ws.activeSideSession.id] ?? EMPTY_EVENTS}
-            hasMore={Boolean(stream.hasMoreBySession[ws.activeSideSession.id])}
-            loadingOlder={Boolean(stream.loadingOlderBySession[ws.activeSideSession.id])}
-            composerRef={sideComposerRef}
-            scrollKeysEnabled={scrollKeysBase && sideChatFocused}
-            onLoadOlder={handleLoadOlderSide}
-            onSendPrompt={ws.handleSendSidePrompt}
-            onCancel={ws.handleCancelSide}
-            onSetConfig={ws.handleSetSideConfig}
-            onResolvePermission={ws.handleResolveSidePermission}
-            onToggleArchive={async () => {
-              if (ws.activeSideSession) {
-                await ws.handleArchiveSession(ws.activeSideSession);
-              }
-            }}
-            onOpenArtifact={artifacts.openArtifact}
-            onFetchQuota={handleFetchQuota}
-            contextSoftLimit={contextSoftLimit}
-            resolveImageSrc={resolveSideChatImageSrc}
-          />
-        ) : null}
-      </div>
-    ) : null;
+  const scrollKeysEnabled = !modalMode && shouldAutoFocusComposer && !reviewVisible;
 
   return (
     <div
@@ -777,6 +558,7 @@ function AppInner({ platform }: AppProps) {
         windowControls={platform.windowControls}
         onToggleSidebar={toggleSidebar}
         onToggleReview={toggleReviewMode}
+        onNewGeneralSession={ws.handleNewGeneralSession}
         onOpenMobilePair={openMobilePairModal}
         onOpenSettings={openSettingsModal}
       />
@@ -788,7 +570,7 @@ function AppInner({ platform }: AppProps) {
         onTouchEnd={drawers.handleTouchEnd}
         onTouchCancel={drawers.handleTouchEnd}
       >
-        {isCompact && (sidebarOpen || (artifacts.panelOpen && !reviewVisible) || drawers.anyDrawerDragging) && (
+        {isCompact && (sidebarOpen || (artifacts.artifactsOpen && !reviewVisible) || drawers.anyDrawerDragging) && (
           <div
             className={`sidebar-backdrop${drawers.anyDrawerDragging ? " dragging" : ""}`}
             style={{ opacity: drawers.backdropOpacity }}
@@ -814,11 +596,7 @@ function AppInner({ platform }: AppProps) {
           sidebarOpen && sidebarNode
         )}
 
-        <main
-          className="main-pane"
-          onFocusCapture={() => setSideFocused(false)}
-          onMouseDownCapture={() => setSideFocused(false)}
-        >
+        <main className="main-pane">
           {reviewMounted && daemon.client && ws.activeWorkspace && (
             <ReviewView
               client={daemon.client}
@@ -838,7 +616,7 @@ function AppInner({ platform }: AppProps) {
               hasMore={Boolean(stream.hasMoreBySession[ws.activeSession.id])}
               loadingOlder={Boolean(stream.loadingOlderBySession[ws.activeSession.id])}
               composerRef={composerRef}
-              scrollKeysEnabled={scrollKeysBase && !sideChatFocused}
+              scrollKeysEnabled={scrollKeysEnabled}
               reviewComments={reviewComments.activeComments}
               onRemoveReviewComment={reviewComments.removeActiveComment}
               onClearReviewComments={reviewComments.clearActiveComments}
@@ -859,25 +637,27 @@ function AppInner({ platform }: AppProps) {
               session={ws.draftSession}
               events={EMPTY_EVENTS}
               composerRef={composerRef}
-              scrollKeysEnabled={scrollKeysBase && !sideChatFocused}
+              scrollKeysEnabled={scrollKeysEnabled}
               reviewComments={reviewComments.draftComments}
               onRemoveReviewComment={reviewComments.removeDraftComment}
               onClearReviewComments={reviewComments.clearDraftComments}
               projectPicker={draftProjectPicker}
               worktreePicker={draftWorktreePicker}
+              forkPicker={draftForkPicker}
               onSendPrompt={ws.handleSendDraftPrompt}
               onCancel={NOOP_ASYNC}
               onSetConfig={ws.setDraftConfigValue}
               onResolvePermission={NOOP_ASYNC}
               onToggleArchive={NOOP_ASYNC}
               onFetchQuota={handleFetchQuota}
+              contextSoftLimit={contextSoftLimit}
             />
           ) : null}
         </main>
 
         {daemon.client && ws.activeSession && isCompact ? (
           <div
-            className={`artifacts-drawer${artifacts.panelOpen && !reviewVisible ? " open" : ""}${drawers.artifactsDragPx !== null ? " dragging" : ""}`}
+            className={`artifacts-drawer${artifacts.artifactsOpen && !reviewVisible ? " open" : ""}${drawers.artifactsDragPx !== null ? " dragging" : ""}`}
             style={
               drawers.artifactsDragPx !== null
                 ? {
@@ -886,22 +666,18 @@ function AppInner({ platform }: AppProps) {
                 : undefined
             }
           >
-            {artifacts.forkOpen ? (
-              sideChatNode
-            ) : (
-              <ArtifactsView
-                client={daemon.client}
-                sessionId={ws.activeSession.id}
-                initialArtifactName={artifacts.selectedArtifactName}
-                open={artifacts.artifactsOpen}
-                onClose={closeArtifactsCompact}
-              />
-            )}
+            <ArtifactsView
+              client={daemon.client}
+              sessionId={ws.activeSession.id}
+              initialArtifactName={artifacts.selectedArtifactName}
+              open={artifacts.artifactsOpen}
+              onClose={closeArtifactsCompact}
+            />
           </div>
         ) : (
           daemon.client &&
           ws.activeSession &&
-          artifacts.panelOpen && (
+          artifacts.artifactsOpen && (
             <aside
               className="artifacts-panel"
               style={{
@@ -915,20 +691,16 @@ function AppInner({ platform }: AppProps) {
                 onDoubleClick={artifacts.resetWidth}
                 role="separator"
                 aria-orientation="vertical"
-                aria-label="Resize side panel"
+                aria-label="Resize artifacts panel"
                 title="Drag to resize (double-click to reset)"
               />
-              {artifacts.forkOpen ? (
-                sideChatNode
-              ) : (
-                <ArtifactsView
-                  client={daemon.client}
-                  sessionId={ws.activeSession.id}
-                  initialArtifactName={artifacts.selectedArtifactName}
-                  open={artifacts.artifactsOpen}
-                  onClose={artifacts.closeArtifacts}
-                />
-              )}
+              <ArtifactsView
+                client={daemon.client}
+                sessionId={ws.activeSession.id}
+                initialArtifactName={artifacts.selectedArtifactName}
+                open={artifacts.artifactsOpen}
+                onClose={artifacts.closeArtifacts}
+              />
             </aside>
           )
         )}
@@ -940,7 +712,7 @@ function AppInner({ platform }: AppProps) {
           workspaces={ws.workspaces}
           vcsStatusByWs={ws.vcsStatusByWs}
           sessions={ws.sessions}
-          activeSessionId={focusedSession?.id ?? ws.activeSessionId}
+          activeSessionId={ws.activeSessionId}
           sessionMeta={sessionMeta}
           externalSessions={ws.externalSessions}
           loadingExternal={ws.loadingExternal}

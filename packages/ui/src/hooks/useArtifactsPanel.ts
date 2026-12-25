@@ -16,14 +16,12 @@ interface UseArtifactsPanelOptions {
   runWithComposerFocus: (update: () => void) => void;
 }
 
-export type RightPanelMode = "closed" | "artifacts" | "fork";
-
 export function useArtifactsPanel({
   isCompact,
   onCloseSidebar,
   runWithComposerFocus,
 }: UseArtifactsPanelOptions) {
-  const [panelMode, setPanelMode] = useState<RightPanelMode>("closed");
+  const [artifactsOpen, setArtifactsOpen] = useState(false);
   const [selectedArtifactName, setSelectedArtifactName] = useState<string | null>(null);
   const [artifactsPanelWidth, setArtifactsPanelWidth] = useState<number>(() => {
     const fallback = typeof window !== "undefined" ? Math.round(window.innerWidth * 0.5) : 640;
@@ -32,25 +30,10 @@ export function useArtifactsPanel({
   });
   const [resizingArtifacts, setResizingArtifacts] = useState(false);
 
-  const artifactsOpen = panelMode === "artifacts";
-  const forkOpen = panelMode === "fork";
-  const panelOpen = panelMode !== "closed";
-
-  const setArtifactsOpen = useCallback((open: boolean) => {
-    setPanelMode(open ? "artifacts" : "closed");
-  }, []);
-
-  const openFork = useCallback(() => {
-    setPanelMode("fork");
-    if (isCompact) {
-      onCloseSidebar();
-    }
-  }, [isCompact, onCloseSidebar]);
-
   const openArtifact = useCallback(
     (name: string) => {
       setSelectedArtifactName(name);
-      setPanelMode("artifacts");
+      setArtifactsOpen(true);
       if (isCompact) {
         onCloseSidebar();
       }
@@ -59,7 +42,7 @@ export function useArtifactsPanel({
   );
 
   const closeArtifacts = useCallback(() => {
-    runWithComposerFocus(() => setPanelMode("closed"));
+    runWithComposerFocus(() => setArtifactsOpen(false));
   }, [runWithComposerFocus]);
 
   const handleResizeStart = useCallback(
@@ -97,12 +80,8 @@ export function useArtifactsPanel({
   }, []);
 
   return {
-    panelMode,
-    panelOpen,
     artifactsOpen,
-    forkOpen,
     setArtifactsOpen,
-    openFork,
     selectedArtifactName,
     clampedWidth: clampArtifactsWidth(artifactsPanelWidth),
     resizingArtifacts,

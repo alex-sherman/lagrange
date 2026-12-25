@@ -274,53 +274,59 @@ export class SessionManager {
     return created;
   }
 
-  async forkSession(parentSessionId: string, replace = false): Promise<SessionSummary | null> {
-    const parent = this.store.getSession(parentSessionId);
-    if (!parent) {
+  async forkSession(
+    sourceSessionId: string,
+    opts?: {
+      workspaceId?: string;
+      title?: string;
+      initialConfig?: Record<string, string>;
+      cwd?: string | null;
+      lockTitle?: boolean;
+    },
+  ): Promise<SessionSummary | null> {
+    const source = this.store.getSession(sourceSessionId);
+    if (!source) {
       return null;
     }
-    const existing = this.store.getChildSession(parentSessionId);
-    if (existing) {
-      if (!replace) {
-        return this.hydrateSummary(existing);
-      }
-      if (this.store.listEvents(existing.id, 1).length === 0) {
-        this.deleteSession(existing.id, true);
-      }
-    }
 
-    const initialConfig: Record<string, string> = {};
-    for (const opt of parent.configOptions) {
+    const mergedConfig: Record<string, string> = {};
+    for (const opt of source.configOptions) {
       if (opt.id !== "mode") {
-        initialConfig[opt.id] = opt.currentValue;
+        mergedConfig[opt.id] = opt.currentValue;
       }
     }
+    if (opts?.initialConfig) {
+      Object.assign(mergedConfig, opts.initialConfig);
+    }
 
+    const targetWorkspaceId = opts?.workspaceId ?? source.workspaceId;
+    const targetCwd = opts?.cwd !== undefined ? opts.cwd : source.cwd;
     let created = this.store.createSession(
-      parent.workspaceId,
-      "New session",
-      parent.cwd,
-      false,
-      parent.id,
+      targetWorkspaceId,
+      opts?.title || "New session",
+      targetCwd,
+      Boolean(opts?.lockTitle),
     );
     const initialPatch: Parameters<Store["updateSession"]>[1] = {};
-    if (parent.configOptions.length > 0) {
-      initialPatch.configOptions = parent.configOptions;
+    if (source.configOptions.length > 0) {
+      initialPatch.configOptions = source.configOptions.map((opt) =>
+        opt.id in mergedConfig ? { ...opt, currentValue: mergedConfig[opt.id]! } : opt,
+      );
     }
-    if (parent.contextUsage) {
-      initialPatch.contextUsage = parent.contextUsage;
+    if (source.contextUsage) {
+      initialPatch.contextUsage = source.contextUsage;
     }
     if (Object.keys(initialPatch).length > 0) {
       created = this.store.updateSession(created.id, initialPatch) ?? created;
     }
-    if (Object.keys(initialConfig).length > 0) {
-      this.getLive(created.id).pendingConfig = initialConfig;
+    if (Object.keys(mergedConfig).length > 0) {
+      this.getLive(created.id).pendingConfig = mergedConfig;
     }
     this.broadcastSession(created);
 
-    if (parent.acpSessionId || this.config.mock) {
+    if (source.acpSessionId || this.config.mock) {
       try {
-        await this.ensureHandle(created.id, false, parent.acpSessionId);
+        await this.ensureHandle(created.id, false, source.acpSessionId);
       } catch (err) {
         this.deleteSession(created.id, false);
         throw err;
@@ -440,7 +446,7 @@ export class SessionManager {
         continue;
       }
       let shouldPrune = hiddenIds.has(acpId);
-      if (!shouldPrune && !existing.parentSessionId && existingConvProjects !== null) {
+      if (!shouldPrune && existingConvProjects !== null) {
         if (!existingConvProjects.has(acpId)) {
           shouldPrune = true;
         } else {
@@ -582,7 +588,7 @@ export class SessionManager {
 
   ensureHydrated(sessionId: string): void {
     const session = this.store.getSession(sessionId);
-    if (!session?.acpSessionId || session.parentSessionId || this.config.mock) {
+    if (!session?.acpSessionId || this.config.mock) {
       return;
     }
     const live = this.live.get(sessionId);
@@ -715,9 +721,6 @@ export class SessionManager {
   }
 
   deleteSession(sessionId: string, rememberDeletedAcp = true): boolean {
-    for (const child of this.store.listChildSessions(sessionId)) {
-      this.deleteSession(child.id, rememberDeletedAcp);
-    }
     const existing = this.store.getSession(sessionId);
     const live = this.live.get(sessionId);
     if (live) {
@@ -731,7 +734,7 @@ export class SessionManager {
         if (existing?.acpSessionId) {
           cleanAgyConversation(this.config.agyPath, existing.acpSessionId);
         }
-        if (existing?.cwd && !existing.parentSessionId) {
+        if (existing?.cwd) {
           const workspace = this.store.getWorkspace(existing.workspaceId);
           const cwdKey = pathKey(existing.cwd);
           const sharedByAnother = this.store

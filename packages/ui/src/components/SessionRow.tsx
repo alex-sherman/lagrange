@@ -139,28 +139,7 @@ export const SessionRow = forwardRef<HTMLButtonElement, SessionRowProps>(functio
       onMouseMove={onMouseMove}
     >
       <div className="session-item-main">
-        {session.parentSessionId ? (
-          <span
-            className="worktree-indicator"
-            title="Side chat"
-            aria-label="Side chat"
-          >
-            <svg
-              width="12"
-              height="12"
-              viewBox="0 0 16 16"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.6"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-            >
-              <path d="M4.5 2.5v6.5a1.5 1.5 0 0 0 1.5 1.5h6.5" />
-              <path d="M9.5 7.5 12.5 10.5 9.5 13.5" />
-            </svg>
-          </span>
-        ) : isWorktree ? (
+        {isWorktree && (
           <span
             className="worktree-indicator"
             title={session.cwd ? `Worktree: ${session.cwd}` : "Worktree"}
@@ -184,7 +163,7 @@ export const SessionRow = forwardRef<HTMLButtonElement, SessionRowProps>(functio
               <path d="M11.5 8.25c0 2-1.5 2.75-4.5 2.75H6.75" />
             </svg>
           </span>
-        ) : null}
+        )}
         <span className="session-item-title" title={session.title}>
           {session.title}
         </span>

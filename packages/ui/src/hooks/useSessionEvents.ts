@@ -60,14 +60,12 @@ export function appendMissedEvents(
 interface UseSessionEventsOptions {
   client: LagrangeClient | null;
   activeSessionId: string | null;
-  secondarySessionId?: string | null;
   onRefresh: (client: LagrangeClient) => Promise<unknown>;
 }
 
 export function useSessionEvents({
   client,
   activeSessionId,
-  secondarySessionId = null,
   onRefresh,
 }: UseSessionEventsOptions) {
   const [eventsBySession, setEventsBySession] = useState<Record<string, SessionEvent[]>>({});
@@ -81,8 +79,6 @@ export function useSessionEvents({
   const loadingOlderRef = useRef<Set<string>>(new Set());
   const activeSessionIdRef = useRef<string | null>(null);
   activeSessionIdRef.current = activeSessionId;
-  const secondarySessionIdRef = useRef<string | null>(null);
-  secondarySessionIdRef.current = secondarySessionId;
   const onRefreshRef = useRef(onRefresh);
   onRefreshRef.current = onRefresh;
 
@@ -161,19 +157,6 @@ export function useSessionEvents({
     };
   }, [client, activeSessionId, subscribeWithLastSeq]);
 
-  // Subscribe to optional secondary (side-panel fork) session's event stream
-  useEffect(() => {
-    if (!client || !secondarySessionId || secondarySessionId === activeSessionId) {
-      return;
-    }
-    client.ensureConnected();
-    subscribeWithLastSeq(client, secondarySessionId);
-    void client.markRead(secondarySessionId);
-    return () => {
-      client.unsubscribeSession(secondarySessionId);
-    };
-  }, [client, secondarySessionId, activeSessionId, subscribeWithLastSeq]);
-
   // Refresh daemon state and replay missed events when resuming from background or reconnecting
   useEffect(() => {
     if (!client) {
@@ -205,10 +188,10 @@ export function useSessionEvents({
     };
 
     const replayMissed = async () => {
-      const ids = [activeSessionIdRef.current, secondarySessionIdRef.current].filter(
-        (id, idx, arr): id is string => Boolean(id) && arr.indexOf(id) === idx,
-      );
-      await Promise.all(ids.map((id) => replayForSession(id)));
+      const id = activeSessionIdRef.current;
+      if (id) {
+        await replayForSession(id);
+      }
     };
 
     const refreshAll = () => {
@@ -224,10 +207,6 @@ export function useSessionEvents({
       const activeId = activeSessionIdRef.current;
       if (activeId) {
         subscribeWithLastSeq(client, activeId);
-      }
-      const secondaryId = secondarySessionIdRef.current;
-      if (secondaryId && secondaryId !== activeId) {
-        subscribeWithLastSeq(client, secondaryId);
       }
       refreshAll();
     };
