@@ -6,11 +6,14 @@ export function resolveSessionVcsStatus(
   vcsStatusBySession?: Record<string, SessionVcsStatus>,
   vcsStatusByWs?: Record<string, WorkspaceVcsStatus>,
 ): VcsStatusFlags | undefined {
-  if (sessionId && vcsStatusBySession?.[sessionId]) {
-    return vcsStatusBySession[sessionId];
-  }
+  const sessionStatus = sessionId ? vcsStatusBySession?.[sessionId] : undefined;
   const wsStatus = workspaceId ? vcsStatusByWs?.[workspaceId] : undefined;
-  return wsStatus?.vcs === "jj" ? undefined : wsStatus;
+  if (wsStatus?.vcs === "jj") {
+    const hasUncommitted = Boolean(sessionStatus?.hasUncommitted);
+    const hasUnpushed = Boolean(sessionStatus?.hasUnpushed || wsStatus.hasUnpushed);
+    return hasUncommitted || hasUnpushed ? { hasUncommitted, hasUnpushed } : undefined;
+  }
+  return sessionStatus ?? wsStatus;
 }
 
 export function VcsIndicators({ status }: { status?: VcsStatusFlags }) {

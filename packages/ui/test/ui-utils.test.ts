@@ -15,6 +15,7 @@ import {
   formatReviewPrompt,
   toUnifiedLines,
 } from "../src/components/review-utils";
+import { resolveSessionVcsStatus } from "../src/components/VcsIndicators";
 import { resolveSessionAssetSrc } from "../src/utils";
 
 describe("chat-timeline", () => {
@@ -358,5 +359,40 @@ describe("computeCommitGraph", () => {
     const baseIn = layout.rows[3]!.edges.filter((e) => e.kind === "top-in");
     expect(baseIn).toHaveLength(1);
     expect(baseIn[0]).toMatchObject({ fromLane: 0, toLane: 0 });
+  });
+});
+
+describe("resolveSessionVcsStatus", () => {
+  test("inherits workspace hasUnpushed for jj sessions while keeping hasUncommitted per-session", () => {
+    const wsById = {
+      ws1: { workspaceId: "ws1", hasUncommitted: true, hasUnpushed: true, vcs: "jj" as const },
+    };
+    expect(resolveSessionVcsStatus("s1", "ws1", {}, wsById)).toEqual({
+      hasUncommitted: false,
+      hasUnpushed: true,
+    });
+    expect(
+      resolveSessionVcsStatus(
+        "s1",
+        "ws1",
+        { s1: { sessionId: "s1", hasUncommitted: true, hasUnpushed: false } },
+        wsById,
+      ),
+    ).toEqual({
+      hasUncommitted: true,
+      hasUnpushed: true,
+    });
+    expect(
+      resolveSessionVcsStatus("s1", "ws1", {}, {
+        ws1: { workspaceId: "ws1", hasUncommitted: true, hasUnpushed: false, vcs: "jj" as const },
+      }),
+    ).toBeUndefined();
+  });
+
+  test("falls back to full workspace status for git sessions", () => {
+    const wsById = {
+      ws1: { workspaceId: "ws1", hasUncommitted: true, hasUnpushed: false, vcs: "git" as const },
+    };
+    expect(resolveSessionVcsStatus("s1", "ws1", {}, wsById)).toEqual(wsById.ws1);
   });
 });
