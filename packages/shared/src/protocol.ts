@@ -173,6 +173,19 @@ export interface GitFileEntry {
   touchedBySession?: boolean;
 }
 
+export interface GitCommitSummary {
+  changeId: string;
+  commitId: string;
+  description: string;
+  author: string;
+  timestamp: string;
+  bookmarks: string[];
+  isWorkingCopy: boolean;
+  isEmpty: boolean;
+  isMutable: boolean;
+  parentIds: string[];
+}
+
 export interface GitRepoSummary {
   id: string;
   name: string;
@@ -182,6 +195,7 @@ export interface GitRepoSummary {
   branch: string;
   baseBranch?: string;
   baseRev?: string;
+  rev?: string;
   isSubmodule: boolean;
   isDirty: boolean;
   changedCount: number;

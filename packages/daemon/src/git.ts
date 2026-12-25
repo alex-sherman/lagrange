@@ -4,6 +4,7 @@ import {
   buildUntrackedSideBySide,
   isLikelyBinaryPath,
   parseUnifiedDiffToSideBySide,
+  type GitCommitSummary,
   type GitFileDiff,
   type GitFileEntry,
   type GitFileSection,
@@ -458,12 +459,96 @@ async function resolveJjBaseBranch(
   return { baseBranch, baseRev };
 }
 
+export function parseJjLogOutput(raw: string): GitCommitSummary[] {
+  const commits: GitCommitSummary[] = [];
+  for (const record of raw.split("\x1e")) {
+    const trimmed = record.replace(/^\r?\n/, "");
+    if (!trimmed) {
+      continue;
+    }
+    const fields = trimmed.split("\x1f");
+    if (fields.length < 10) {
+      continue;
+    }
+    const [
+      changeId = "",
+      commitId = "",
+      description = "",
+      author = "",
+      timestamp = "",
+      bookmarksRaw = "",
+      isWorkingCopyRaw = "",
+      isEmptyRaw = "",
+      isMutableRaw = "",
+      parentsRaw = "",
+    ] = fields;
+    if (!commitId.trim()) {
+      continue;
+    }
+    commits.push({
+      changeId: changeId.trim(),
+      commitId: commitId.trim(),
+      description: description.trim(),
+      author: author.trim(),
+      timestamp: timestamp.trim(),
+      bookmarks: bookmarksRaw
+        .split(",")
+        .map((b) => b.trim())
+        .filter(Boolean),
+      isWorkingCopy: isWorkingCopyRaw.trim() === "true",
+      isEmpty: isEmptyRaw.trim() === "true",
+      isMutable: isMutableRaw.trim() === "true",
+      parentIds: parentsRaw
+        .split(",")
+        .map((p) => p.trim())
+        .filter(Boolean),
+    });
+  }
+  return commits;
+}
+
+export async function getRepoLog(
+  repoPath: string,
+  options?: { scope?: "stack" | "history"; limit?: number; offset?: number },
+): Promise<{ vcs: VcsKind; commits: GitCommitSummary[]; hasMore: boolean }> {
+  const absRepo = path.resolve(repoPath);
+  if (!hasMarker(absRepo, ".jj")) {
+    return { vcs: "git", commits: [], hasMore: false };
+  }
+  const scope = options?.scope ?? "stack";
+  const limit = Math.max(1, Math.min(200, options?.limit ?? 40));
+  const offset = Math.max(0, options?.offset ?? 0);
+  const revset = scope === "history" ? "all()" : "ancestors(mutable(), 2)";
+  const fetchLimit = offset + limit + 1;
+  const template =
+    'change_id.shortest(8) ++ "\\x1f" ++ commit_id ++ "\\x1f" ++ description.first_line() ++ "\\x1f" ++ author.name() ++ "\\x1f" ++ committer.timestamp() ++ "\\x1f" ++ local_bookmarks.map(|b| b.name()).join(",") ++ "\\x1f" ++ current_working_copy ++ "\\x1f" ++ empty ++ "\\x1f" ++ !immutable ++ "\\x1f" ++ parents.map(|p| p.commit_id()).join(",") ++ "\\x1e"';
+  const res = await runJj(absRepo, [
+    "log",
+    "--ignore-working-copy",
+    "--no-graph",
+    "-r",
+    revset,
+    "--limit",
+    String(fetchLimit),
+    "-T",
+    template,
+  ]);
+  if (res.code !== 0) {
+    return { vcs: "jj", commits: [], hasMore: false };
+  }
+  const all = parseJjLogOutput(res.stdout);
+  const commits = all.slice(offset, offset + limit);
+  const hasMore = all.length > offset + limit;
+  return { vcs: "jj", commits, hasMore };
+}
+
 function buildRepoSummary(
   repo: DiscoveredRepo,
   vcs: VcsKind,
   branch: string,
   baseInfo: { baseBranch: string; baseRev: string } | null,
   files: GitFileEntry[],
+  rev?: string,
 ): GitRepoSummary {
   return {
     id: pathKey(repo.absPath),
@@ -473,6 +558,7 @@ function buildRepoSummary(
     vcs,
     branch,
     ...(baseInfo ? { baseBranch: baseInfo.baseBranch, baseRev: baseInfo.baseRev } : {}),
+    ...(rev ? { rev } : {}),
     isSubmodule: repo.isSubmodule,
     isDirty: files.length > 0,
     changedCount: new Set(files.map((f) => f.path)).size,
@@ -518,7 +604,30 @@ async function getJjRepoSummary(
   repo: DiscoveredRepo,
   touchedSet: Set<string>,
   uncommittedOnly = false,
+  rev?: string,
 ): Promise<GitRepoSummary> {
+  if (rev) {
+    const [summaryRes, metaRes] = await Promise.all([
+      runJj(repo.absPath, ["diff", "--summary", "--ignore-working-copy", "-r", rev]),
+      runJj(repo.absPath, [
+        "log",
+        "--ignore-working-copy",
+        "--no-graph",
+        "-r",
+        rev,
+        "-T",
+        'separate(" ", bookmarks, change_id.shortest(8)) ++ "\\n"',
+      ]),
+    ]);
+    if (summaryRes.notFound && hasMarker(repo.absPath, ".git")) {
+      return getGitRepoSummary(repo, touchedSet, uncommittedOnly);
+    }
+    const label = metaRes.code === 0 ? metaRes.stdout.trim() || rev.slice(0, 8) : rev.slice(0, 8);
+    const files =
+      summaryRes.code === 0 ? parseJjSummary(summaryRes.stdout, repo.absPath, touchedSet) : [];
+    return buildRepoSummary(repo, "jj", label, null, files, rev);
+  }
+
   // Run diff --summary (snapshots working copy) and log --ignore-working-copy in parallel
   // since --ignore-working-copy doesn't lock the working copy and @/@- metadata doesn't depend on the snapshot.
   const [workingRes, logRes] = await Promise.all([
@@ -623,6 +732,7 @@ export async function getWorkspaceGitRepos(
   maxDepth = 3,
   forceRefresh = false,
   uncommittedOnly = false,
+  rev?: string,
 ): Promise<GitRepoSummary[]> {
   const { primaryRoot, repos: discovered } = await discoverAcrossRoots(
     workspacePath,
@@ -635,7 +745,7 @@ export async function getWorkspaceGitRepos(
   const summaries = await Promise.all(
     discovered.map((repo) =>
       repo.vcs === "jj"
-        ? getJjRepoSummary(repo, touchedSet, uncommittedOnly)
+        ? getJjRepoSummary(repo, touchedSet, uncommittedOnly, rev)
         : getGitRepoSummary(repo, touchedSet, uncommittedOnly),
     ),
   );
@@ -725,6 +835,7 @@ export async function getGitFileDiff(
   section: GitFileSection = "unstaged",
   oldPath?: string,
   baseRev?: string,
+  rev?: string,
 ): Promise<GitFileDiff> {
   const absRepo = path.resolve(repoPath);
   const absFile = path.resolve(absRepo, filePath);
@@ -748,9 +859,11 @@ export async function getGitFileDiff(
       oldPath && oldPath !== filePath
         ? [formatJjFileset(oldPath), formatJjFileset(filePath)]
         : [formatJjFileset(filePath)];
-    const jjArgs = baseRev
-      ? ["diff", "--git", "--context=3", "--from", baseRev, "--to", "@", ...filesets]
-      : ["diff", "--git", "--context=3", ...filesets];
+    const jjArgs = rev
+      ? ["diff", "--git", "--context=3", "--ignore-working-copy", "-r", rev, ...filesets]
+      : baseRev
+        ? ["diff", "--git", "--context=3", "--from", baseRev, "--to", "@", ...filesets]
+        : ["diff", "--git", "--context=3", ...filesets];
     const res = await runJj(absRepo, jjArgs);
     if (!res.notFound || !hasMarker(absRepo, ".git")) {
       const parsed = parseUnifiedDiffToSideBySide(res.stdout);
@@ -954,4 +1067,109 @@ export async function removeWorkspaceWorktree(
   await runJj(root, ["workspace", "forget", match.name]);
   rmSync(match.path, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
   return !existsSync(match.path);
+}
+
+export async function commitJjToMain(
+  repoPath: string,
+  rev?: string,
+): Promise<{ ok: true; baseBranch: string; changeId: string } | { ok: false; error: string }> {
+  const absRepo = path.resolve(repoPath);
+  if (!hasMarker(absRepo, ".jj")) {
+    return { ok: false, error: "Not a jj repository" };
+  }
+
+  const bmRes = await runJj(absRepo, [
+    "bookmark",
+    "list",
+    "--ignore-working-copy",
+    "-T",
+    'if(!remote, name ++ "\\n")',
+  ]);
+  if (bmRes.code !== 0) {
+    return { ok: false, error: bmRes.stderr.trim() || "Failed to list jj bookmarks" };
+  }
+  const bookmarks = splitNonEmptyLines(bmRes.stdout);
+  const baseBranch = DEFAULT_BASE_BRANCHES.find((b) => bookmarks.has(b));
+  if (!baseBranch) {
+    return { ok: false, error: "No local main/master bookmark found" };
+  }
+
+  const targetRef = rev?.trim() || "@";
+  const metaRes = await runJj(absRepo, [
+    "log",
+    "--no-graph",
+    "-r",
+    targetRef,
+    "-T",
+    'change_id.shortest(8) ++ "\\x1f" ++ commit_id ++ "\\x1f" ++ empty ++ "\\x1f" ++ !immutable ++ "\\x1f" ++ current_working_copy ++ "\\x1f" ++ local_bookmarks.map(|b| b.name()).join(",") ++ "\\n"',
+  ]);
+  if (metaRes.code !== 0) {
+    return { ok: false, error: metaRes.stderr.trim() || `Revision not found: ${targetRef}` };
+  }
+  const metaLine = metaRes.stdout.trim().split(/\r?\n/)[0] ?? "";
+  const [changeId = "", , isEmptyRaw = "", isMutableRaw = "", isWcRaw = "", localBmsRaw = ""] =
+    metaLine.split("\x1f");
+  if (!changeId) {
+    return { ok: false, error: `Revision not found: ${targetRef}` };
+  }
+  if (isMutableRaw !== "true") {
+    return { ok: false, error: "Cannot commit an immutable revision" };
+  }
+  if (isEmptyRaw === "true") {
+    return { ok: false, error: "Nothing to commit: revision is empty" };
+  }
+  const localBms = new Set(
+    localBmsRaw
+      .split(",")
+      .map((b) => b.trim())
+      .filter(Boolean),
+  );
+  if (localBms.has(baseBranch)) {
+    return { ok: false, error: `Revision is already on ${baseBranch}` };
+  }
+
+  // Rebase onto baseBranch if baseBranch is not already an ancestor of target.
+  const ancRes = await runJj(absRepo, [
+    "log",
+    "--ignore-working-copy",
+    "--no-graph",
+    "-r",
+    `${baseBranch} & ::${changeId}`,
+    "-T",
+    'commit_id ++ "\\n"',
+  ]);
+  const alreadyBased = ancRes.code === 0 && ancRes.stdout.trim().length > 0;
+  if (!alreadyBased) {
+    const rebaseRes = await runJj(absRepo, ["rebase", "-r", changeId, "-d", baseBranch]);
+    if (rebaseRes.code !== 0) {
+      return { ok: false, error: rebaseRes.stderr.trim() || `jj rebase onto ${baseBranch} failed` };
+    }
+    const conflictRes = await runJj(absRepo, [
+      "log",
+      "--ignore-working-copy",
+      "--no-graph",
+      "-r",
+      changeId,
+      "-T",
+      "conflict",
+    ]);
+    if (conflictRes.code === 0 && conflictRes.stdout.trim() === "true") {
+      await runJj(absRepo, ["undo"]);
+      return { ok: false, error: `Rebase onto ${baseBranch} produced conflicts (reverted)` };
+    }
+  }
+
+  const setRes = await runJj(absRepo, ["bookmark", "set", baseBranch, "-r", changeId]);
+  if (setRes.code !== 0) {
+    return { ok: false, error: setRes.stderr.trim() || `Failed to move ${baseBranch} bookmark` };
+  }
+
+  if (isWcRaw === "true") {
+    const newRes = await runJj(absRepo, ["new", baseBranch]);
+    if (newRes.code !== 0) {
+      return { ok: false, error: newRes.stderr.trim() || `Failed to run jj new ${baseBranch}` };
+    }
+  }
+
+  return { ok: true, baseBranch, changeId };
 }

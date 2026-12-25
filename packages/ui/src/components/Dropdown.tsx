@@ -13,6 +13,7 @@ interface DropdownProps {
   label: ReactNode;
   title?: string;
   triggerClassName?: string;
+  menuClassName?: string;
   dropdownId?: string;
   menuDown?: boolean;
   /** Optional external close signal (e.g. parent panel closed). */
@@ -25,6 +26,7 @@ export function Dropdown({
   label,
   title,
   triggerClassName,
+  menuClassName,
   dropdownId,
   menuDown,
   resetOn,
@@ -142,7 +144,7 @@ export function Dropdown({
       {open && (
         <div
           ref={menuRef}
-          className={`config-menu${menuDown ? " down" : ""}`}
+          className={`config-menu${menuDown ? " down" : ""}${menuClassName ? ` ${menuClassName}` : ""}`}
           onKeyDown={handleMenuKeyDown}
         >
           {children(close)}

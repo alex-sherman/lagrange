@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { GitRepoSummary, SessionEvent } from "@lagrange/shared";
+import type { GitCommitSummary, GitRepoSummary, SessionEvent } from "@lagrange/shared";
 import { buildTimeline, formatToolDuration } from "../src/components/chat-timeline";
 import {
   clearComposerDraft,
@@ -10,6 +10,7 @@ import {
 import { buildHtmlPreviewSrcDoc } from "../src/components/HtmlPreviewBlock";
 import {
   buildRepoFileTree,
+  computeCommitGraph,
   formatReviewLineTag,
   formatReviewPrompt,
   toUnifiedLines,
@@ -307,5 +308,55 @@ describe("buildHtmlPreviewSrcDoc", () => {
     expect(injected).toContain("lagrange-html-preview-height");
     expect(injected.endsWith("</body></html>")).toBe(true);
     expect(buildHtmlPreviewSrcDoc(doc)).toBe(doc);
+  });
+});
+
+describe("computeCommitGraph", () => {
+  const makeCommit = (
+    commitId: string,
+    parentIds: string[],
+    extra?: Partial<GitCommitSummary>,
+  ): GitCommitSummary => ({
+    changeId: commitId.slice(0, 8),
+    commitId,
+    description: `commit ${commitId}`,
+    author: "Dev",
+    timestamp: "2026-12-24 00:00:00",
+    bookmarks: [],
+    isWorkingCopy: false,
+    isEmpty: false,
+    isMutable: true,
+    parentIds,
+    ...extra,
+  });
+
+  test("assigns lanes for linear, sibling branch, and multi-parent merge commits", () => {
+    const commits = [
+      makeCommit("merge", ["featA", "featB"], { isWorkingCopy: true }),
+      makeCommit("featA", ["base"]),
+      makeCommit("featB", ["base"]),
+      makeCommit("base", [], { isMutable: false, bookmarks: ["main"] }),
+    ];
+
+    const layout = computeCommitGraph(commits);
+    expect(layout.laneCount).toBe(2);
+    expect(layout.rows.map((r) => ({ id: r.commit.commitId, lane: r.lane }))).toEqual([
+      { id: "merge", lane: 0 },
+      { id: "featA", lane: 0 },
+      { id: "featB", lane: 1 },
+      { id: "base", lane: 0 },
+    ]);
+
+    const mergeOut = layout.rows[0]!.edges.filter((e) => e.kind === "bottom-out");
+    expect(mergeOut).toHaveLength(2);
+    expect(mergeOut.map((e) => e.toLane)).toEqual([0, 1]);
+
+    const featBOut = layout.rows[2]!.edges.filter((e) => e.kind === "bottom-out");
+    expect(featBOut).toHaveLength(1);
+    expect(featBOut[0]).toMatchObject({ fromLane: 1, toLane: 0 });
+
+    const baseIn = layout.rows[3]!.edges.filter((e) => e.kind === "top-in");
+    expect(baseIn).toHaveLength(1);
+    expect(baseIn[0]).toMatchObject({ fromLane: 0, toLane: 0 });
   });
 });

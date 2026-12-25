@@ -5,6 +5,7 @@ import type {
   ChatPlatform,
   ConfigOption,
   EditableDaemonConfig,
+  GitCommitSummary,
   GitFileDiff,
   GitFileSection,
   GitRepoSummary,
@@ -581,6 +582,7 @@ export class LagrangeClient {
     sessionId?: string,
     forceRefresh = false,
     uncommittedOnly = false,
+    rev?: string,
   ): Promise<GitRepoSummary[]> {
     const q = new URLSearchParams();
     if (sessionId) {
@@ -592,11 +594,32 @@ export class LagrangeClient {
     if (uncommittedOnly) {
       q.set("uncommittedOnly", "1");
     }
+    if (rev) {
+      q.set("rev", rev);
+    }
     const qs = q.toString();
     const res = await this.request<{ repos: GitRepoSummary[] }>(
       `/workspaces/${workspaceId}/git/repos${qs ? `?${qs}` : ""}`,
     );
     return res.repos;
+  }
+
+  async getGitLog(
+    workspaceId: string,
+    repoPath: string,
+    scope: "stack" | "history" = "stack",
+    limit = 40,
+    offset = 0,
+  ): Promise<{ vcs: "git" | "jj"; commits: GitCommitSummary[]; hasMore: boolean }> {
+    const q = new URLSearchParams({
+      repo: repoPath,
+      scope,
+      limit: String(limit),
+      offset: String(offset),
+    });
+    return this.request<{ vcs: "git" | "jj"; commits: GitCommitSummary[]; hasMore: boolean }>(
+      `/workspaces/${workspaceId}/git/log?${q.toString()}`,
+    );
   }
 
   async getGitDiff(
@@ -606,6 +629,7 @@ export class LagrangeClient {
     section: GitFileSection,
     oldPath?: string,
     baseRev?: string,
+    rev?: string,
   ): Promise<GitFileDiff> {
     const q = new URLSearchParams({ repo: repoPath, file: filePath, section });
     if (oldPath) {
@@ -614,9 +638,26 @@ export class LagrangeClient {
     if (baseRev) {
       q.set("baseRev", baseRev);
     }
+    if (rev) {
+      q.set("rev", rev);
+    }
     const res = await this.request<{ diff: GitFileDiff }>(
       `/workspaces/${workspaceId}/git/diff?${q.toString()}`,
     );
     return res.diff;
+  }
+
+  async commitJjToMain(
+    workspaceId: string,
+    repoPath: string,
+    rev?: string,
+  ): Promise<{ ok: true; baseBranch: string; changeId: string }> {
+    return this.request<{ ok: true; baseBranch: string; changeId: string }>(
+      `/workspaces/${workspaceId}/git/commit`,
+      {
+        method: "POST",
+        body: JSON.stringify({ repo: repoPath, ...(rev ? { rev } : {}) }),
+      },
+    );
   }
 }

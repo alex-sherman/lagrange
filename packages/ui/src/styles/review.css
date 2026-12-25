@@ -349,6 +349,50 @@
   color: var(--green-text);
 }
 
+/* SVG DAG primitives */
+
+.rev-graph-svg {
+  flex-shrink: 0;
+  display: block;
+}
+
+.rev-graph-change {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+  width: 60px;
+}
+
+.rev-graph-row.active .rev-graph-change {
+  color: var(--green-text);
+}
+
+.rev-graph-desc {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+
+.rev-graph-desc.empty {
+  color: var(--text-muted);
+  font-style: italic;
+}
+
+.rev-graph-bookmark {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  background: var(--bg-canvas);
+}
+
 .review-body {
   flex: 1;
   min-width: 0;
@@ -363,12 +407,150 @@
   flex-shrink: 0;
   border-right: 1px solid var(--border-hairline);
   background: var(--bg-canvas);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.review-tree.has-commits {
+  width: 290px;
+}
+
+.review-tree-files {
+  flex: 1;
+  min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 8px 6px 20px;
+  padding: 8px 6px 12px;
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+
+.review-tree-empty {
+  padding: 10px 8px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.review-commit-panel {
+  flex: 1;
+  min-height: 160px;
+  border-top: 1px solid var(--border-hairline);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.review-commit-head {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.review-commit-title {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+.review-commit-modes {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.review-commit-mode {
+  border: 1px solid var(--border-hairline);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-family: var(--font-mono);
+  padding: 1px 6px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.review-commit-mode:hover {
+  color: var(--text-heading);
+  border-color: var(--border-strong);
+}
+
+.review-commit-mode.active {
+  color: var(--green-text);
+  border-color: var(--accent-ring);
+  background: var(--accent-soft);
+}
+
+.review-commit-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.review-commit-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 6px 0 2px;
+  min-height: 28px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-body);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+}
+
+.review-commit-row:hover {
+  background: var(--bg-hover);
+  color: var(--text-heading);
+}
+
+.review-commit-row.active {
+  background: var(--accent-soft);
+  color: var(--text-heading);
+}
+
+.review-commit-row.active .rev-graph-change {
+  color: var(--green-text);
+}
+
+.review-commit-footer {
+  width: 100%;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  padding: 6px 8px;
+  margin-top: 2px;
+  text-align: center;
+  cursor: pointer;
+}
+
+.review-commit-footer:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-heading);
+}
+
+.review-commit-footer:disabled {
+  opacity: 0.6;
+  cursor: default;
 }
 
 .review-view.compact .review-tree {

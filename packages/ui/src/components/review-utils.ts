@@ -1,5 +1,6 @@
 import type {
   DiffLineKind,
+  GitCommitSummary,
   GitFileDiff,
   GitFileEntry,
   GitRepoSummary,
@@ -197,4 +198,114 @@ export function statusClass(status: string): string {
 export function statusLetter(status: string): string {
   if (status === "??") return "U";
   return status.slice(0, 1);
+}
+
+export interface CommitGraphEdge {
+  fromLane: number;
+  toLane: number;
+  kind: "through" | "top-in" | "bottom-out";
+  lane: number;
+}
+
+export interface CommitGraphRow {
+  commit: GitCommitSummary;
+  lane: number;
+  edges: CommitGraphEdge[];
+}
+
+export interface CommitGraphLayout {
+  laneCount: number;
+  rows: CommitGraphRow[];
+}
+
+/**
+ * Assigns vertical lane columns and edge segments for a topologically ordered
+ * commit list (newest first) so multi-parent merges and sibling branches render
+ * cleanly as an SVG DAG.
+ */
+export function computeCommitGraph(commits: GitCommitSummary[]): CommitGraphLayout {
+  const lanes: Array<string | null> = [];
+  const rows: CommitGraphRow[] = [];
+  let maxLanes = 1;
+
+  const findOrAllocLane = (commitId: string, startAfter = -1): number => {
+    for (let i = startAfter + 1; i < lanes.length; i++) {
+      if (lanes[i] === commitId) {
+        return i;
+      }
+    }
+    for (let i = 0; i < lanes.length; i++) {
+      if (lanes[i] === null) {
+        lanes[i] = commitId;
+        return i;
+      }
+    }
+    lanes.push(commitId);
+    return lanes.length - 1;
+  };
+
+  for (const commit of commits) {
+    const edges: CommitGraphEdge[] = [];
+
+    // Locate all lanes currently waiting on this commit
+    const matching: number[] = [];
+    for (let i = 0; i < lanes.length; i++) {
+      if (lanes[i] === commit.commitId) {
+        matching.push(i);
+      }
+    }
+
+    let lane: number;
+    if (matching.length > 0) {
+      lane = matching[0]!;
+      // Any other lanes waiting on this commit merge into `lane` from above
+      for (let i = 1; i < matching.length; i++) {
+        const extra = matching[i]!;
+        edges.push({ fromLane: extra, toLane: lane, kind: "top-in", lane: extra });
+        lanes[extra] = null;
+      }
+      edges.push({ fromLane: lane, toLane: lane, kind: "top-in", lane });
+    } else {
+      lane = findOrAllocLane(commit.commitId);
+    }
+
+    // Draw pass-through edges for all other occupied lanes
+    for (let i = 0; i < lanes.length; i++) {
+      if (i !== lane && lanes[i] !== null) {
+        edges.push({ fromLane: i, toLane: i, kind: "through", lane: i });
+      }
+    }
+
+    // Reserve `lane` temporarily so secondary parents don't steal it before we finish
+    lanes[lane] = null;
+
+    if (commit.parentIds.length > 0) {
+      const firstParent = commit.parentIds[0]!;
+      const existingFirst = lanes.indexOf(firstParent);
+      if (existingFirst !== -1) {
+        edges.push({ fromLane: lane, toLane: existingFirst, kind: "bottom-out", lane: existingFirst });
+      } else {
+        lanes[lane] = firstParent;
+        edges.push({ fromLane: lane, toLane: lane, kind: "bottom-out", lane });
+      }
+
+      for (let p = 1; p < commit.parentIds.length; p++) {
+        const parentId = commit.parentIds[p]!;
+        const pLane = findOrAllocLane(parentId);
+        edges.push({ fromLane: lane, toLane: pLane, kind: "bottom-out", lane: pLane });
+      }
+    }
+
+    while (lanes.length > 0 && lanes[lanes.length - 1] === null) {
+      lanes.pop();
+    }
+    maxLanes = Math.max(maxLanes, lane + 1, lanes.length);
+    for (const e of edges) {
+      maxLanes = Math.max(maxLanes, e.fromLane + 1, e.toLane + 1);
+    }
+
+    rows.push({ commit, lane, edges });
+  }
+
+  return { laneCount: maxLanes, rows };
 }

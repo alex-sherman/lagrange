@@ -1,6 +1,11 @@
 import type React from "react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { errorMessage, type GitRepoSummary, type Workspace } from "@lagrange/shared";
+import {
+  errorMessage,
+  type GitCommitSummary,
+  type GitRepoSummary,
+  type Workspace,
+} from "@lagrange/shared";
 import type { LagrangeClient } from "../api";
 import { usePlatform } from "../platform";
 import { handleScrollKey, isTypingTarget } from "../utils";
@@ -8,6 +13,7 @@ import { ReviewFileCard } from "./ReviewFileCard";
 import { ReviewFileTree } from "./ReviewFileTree";
 import {
   buildRepoFileTree,
+  computeCommitGraph,
   formatReviewLineTag,
   formatReviewPrompt,
   type CommentDraftTarget,
@@ -52,6 +58,12 @@ export const ReviewView = memo(function ReviewView({
   const [treeOpen, setTreeOpen] = useState(!compact);
   const [collapsedDirs, setCollapsedDirs] = useState<Record<string, boolean>>({});
   const [uncommittedOnly, setUncommittedOnly] = useState(false);
+  const [selectedRev, setSelectedRev] = useState<string | null>(null);
+  const [logScope, setLogScope] = useState<"stack" | "history">("stack");
+  const [logCommits, setLogCommits] = useState<GitCommitSummary[]>([]);
+  const [logHasMore, setLogHasMore] = useState(false);
+  const [loadingLog, setLoadingLog] = useState(false);
+  const [committing, setCommitting] = useState(false);
   const [draftTarget, setDraftTarget] = useState<CommentDraftTarget | null>(null);
   const [editingCommentId, setEditingCommentId] = useState<string | null>(null);
 
@@ -73,6 +85,32 @@ export const ReviewView = memo(function ReviewView({
   const collapsedKeysRef = useRef<Record<string, boolean>>(collapsedKeys);
   collapsedKeysRef.current = collapsedKeys;
 
+  const logReqIdRef = useRef(0);
+
+  const loadLog = useCallback(
+    async (repoPath: string, scope: "stack" | "history", offset = 0) => {
+      const reqId = ++logReqIdRef.current;
+      setLoadingLog(true);
+      try {
+        const res = await client.getGitLog(workspace.id, repoPath, scope, 40, offset);
+        if (reqId === logReqIdRef.current) {
+          setLogCommits((prev) => (offset > 0 ? [...prev, ...res.commits] : res.commits));
+          setLogHasMore(res.hasMore);
+        }
+      } catch {
+        if (reqId === logReqIdRef.current && offset === 0) {
+          setLogCommits([]);
+          setLogHasMore(false);
+        }
+      } finally {
+        if (reqId === logReqIdRef.current) {
+          setLoadingLog(false);
+        }
+      }
+    },
+    [client, workspace.id],
+  );
+
   const loadRepos = useCallback(
     async (forceRefresh = false) => {
       const reqId = ++reqIdRef.current;
@@ -84,6 +122,7 @@ export const ReviewView = memo(function ReviewView({
           activeSessionId ?? undefined,
           forceRefresh,
           uncommittedOnly,
+          selectedRev ?? undefined,
         );
         if (reqId === reqIdRef.current) {
           setRepos(data);
@@ -99,12 +138,73 @@ export const ReviewView = memo(function ReviewView({
         }
       }
     },
-    [client, workspace.id, activeSessionId, uncommittedOnly],
+    [client, workspace.id, activeSessionId, uncommittedOnly, selectedRev],
   );
+
+  useEffect(() => {
+    setSelectedRev(null);
+    setLogScope("stack");
+    setLogCommits([]);
+    setLogHasMore(false);
+  }, [workspace.id, activeSessionId]);
 
   useEffect(() => {
     void loadRepos();
   }, [loadRepos]);
+
+  const primaryJjRepo = useMemo(
+    () => repos.find((r) => r.vcs === "jj") ?? null,
+    [repos],
+  );
+
+  useEffect(() => {
+    if (!primaryJjRepo) {
+      return;
+    }
+    void loadLog(primaryJjRepo.absPath, logScope, 0);
+  }, [primaryJjRepo?.absPath, logScope, loadLog]);
+
+  const graphLayout = useMemo(() => computeCommitGraph(logCommits), [logCommits]);
+  const selectedCommit = useMemo(
+    () => (selectedRev ? logCommits.find((c) => c.commitId === selectedRev) ?? null : null),
+    [selectedRev, logCommits],
+  );
+
+  const canCommitJj = useMemo(() => {
+    if (!primaryJjRepo) {
+      return false;
+    }
+    if (selectedCommit) {
+      return (
+        selectedCommit.isMutable &&
+        !selectedCommit.isEmpty &&
+        !selectedCommit.bookmarks.includes("main") &&
+        !selectedCommit.bookmarks.includes("master")
+      );
+    }
+    return primaryJjRepo.isDirty;
+  }, [primaryJjRepo, selectedCommit]);
+
+  const handleCommitToMain = useCallback(async () => {
+    if (!primaryJjRepo || committing) {
+      return;
+    }
+    setCommitting(true);
+    setErrorMsg(null);
+    try {
+      await client.commitJjToMain(workspace.id, primaryJjRepo.absPath, selectedRev ?? undefined);
+      setSelectedRev(null);
+      setUncommittedOnly(false);
+      void loadRepos(true);
+      void loadLog(primaryJjRepo.absPath, logScope, 0);
+    } catch (err) {
+      setErrorMsg(errorMessage(err));
+      void loadRepos(true);
+      void loadLog(primaryJjRepo.absPath, logScope, 0);
+    } finally {
+      setCommitting(false);
+    }
+  }, [primaryJjRepo, committing, client, workspace.id, selectedRev, loadRepos, loadLog, logScope]);
 
   const visibleRepos = useMemo(() => repos.filter((r) => r.isDirty), [repos]);
 
@@ -207,6 +307,7 @@ export const ReviewView = memo(function ReviewView({
             item.file.section,
             item.file.oldPath,
             item.repo.baseRev,
+            item.repo.rev,
           );
           if (epoch === diffEpochRef.current) {
             setDiffsByKey((prev) => ({
@@ -580,9 +681,24 @@ export const ReviewView = memo(function ReviewView({
       } else if (e.key === "r") {
         e.preventDefault();
         void loadRepos(true);
+        if (primaryJjRepo) {
+          void loadLog(primaryJjRepo.absPath, logScope, 0);
+        }
       } else if (e.key === "u") {
         e.preventDefault();
+        setSelectedRev(null);
         setUncommittedOnly((v) => !v);
+      } else if ((e.key === "[" || e.key === "]") && logCommits.length > 0) {
+        e.preventDefault();
+        const curIdx = selectedRev ? logCommits.findIndex((c) => c.commitId === selectedRev) : -1;
+        if (e.key === "]") {
+          const nextIdx = curIdx < 0 ? 0 : Math.min(logCommits.length - 1, curIdx + 1);
+          setSelectedRev(logCommits[nextIdx]?.commitId ?? null);
+        } else if (curIdx > 0) {
+          setSelectedRev(logCommits[curIdx - 1]?.commitId ?? null);
+        } else {
+          setSelectedRev(null);
+        }
       } else if (e.key === "f") {
         if (flatFiles.length > 0) {
           e.preventDefault();
@@ -612,9 +728,17 @@ export const ReviewView = memo(function ReviewView({
     toggleCollapse,
     toggleAllCollapsed,
     loadRepos,
+    loadLog,
+    primaryJjRepo,
+    logScope,
+    logCommits,
+    selectedRev,
     platform,
     diffsByKey,
   ]);
+
+  const hasCommitLog = Boolean(primaryJjRepo && logCommits.length > 0);
+  const canShowSidebar = flatFiles.length > 0 || hasCommitLog;
 
   return (
     <div
@@ -625,29 +749,35 @@ export const ReviewView = memo(function ReviewView({
         <div className="review-toolbar-summary">
           {loadingRepos
             ? "Scanning repositories..."
-            : flatFiles.length === 0
-              ? "Working tree clean"
-              : `${flatFiles.length} changed ${flatFiles.length === 1 ? "file" : "files"} across ${visibleRepos.length} ${visibleRepos.length === 1 ? "repo" : "repos"}`}
+            : selectedCommit
+              ? `${selectedCommit.changeId}: ${flatFiles.length} changed ${flatFiles.length === 1 ? "file" : "files"}`
+              : flatFiles.length === 0
+                ? "Working tree clean"
+                : `${flatFiles.length} changed ${flatFiles.length === 1 ? "file" : "files"} across ${visibleRepos.length} ${visibleRepos.length === 1 ? "repo" : "repos"}`}
         </div>
         <div className="review-toolbar-actions">
-          <button
-            type="button"
-            className="secondary-btn"
-            title="Toggle uncommitted changes only vs branch diff against main (u)"
-            onClick={() => setUncommittedOnly((v) => !v)}
-          >
-            {uncommittedOnly ? "Diff: Uncommitted" : "Diff: vs Main"}
-          </button>
+          {!hasCommitLog && (
+            <button
+              type="button"
+              className="secondary-btn"
+              title="Toggle uncommitted changes only vs branch diff against main (u)"
+              onClick={() => setUncommittedOnly((v) => !v)}
+            >
+              {uncommittedOnly ? "Diff: Uncommitted" : "Diff: vs Main"}
+            </button>
+          )}
+          {canShowSidebar && (
+            <button
+              type="button"
+              className={`secondary-btn${treeOpen ? " active" : ""}`}
+              title="Toggle file tree (f)"
+              onClick={() => setTreeOpen((v) => !v)}
+            >
+              Files
+            </button>
+          )}
           {flatFiles.length > 0 && (
             <>
-              <button
-                type="button"
-                className={`secondary-btn${treeOpen ? " active" : ""}`}
-                title="Toggle file tree (f)"
-                onClick={() => setTreeOpen((v) => !v)}
-              >
-                Files
-              </button>
               <button
                 type="button"
                 className="secondary-btn"
@@ -664,6 +794,17 @@ export const ReviewView = memo(function ReviewView({
               </button>
             </>
           )}
+          {primaryJjRepo && canCommitJj && (
+            <button
+              type="button"
+              className="secondary-btn"
+              title={`Rebase ${selectedCommit ? selectedCommit.changeId : "@"} onto ${primaryJjRepo.baseBranch ?? "main"}, move bookmark, and update`}
+              onClick={() => void handleCommitToMain()}
+              disabled={committing || loadingRepos}
+            >
+              {committing ? "Committing..." : `Commit to ${primaryJjRepo.baseBranch ?? "main"}`}
+            </button>
+          )}
           <button
             type="button"
             className="secondary-btn"
@@ -676,7 +817,7 @@ export const ReviewView = memo(function ReviewView({
       </div>
 
       <div className="review-body">
-        {treeOpen && flatFiles.length > 0 && (
+        {treeOpen && canShowSidebar && (
           <ReviewFileTree
             repoTrees={repoTrees}
             focusedIdx={focusedIdx}
@@ -686,6 +827,33 @@ export const ReviewView = memo(function ReviewView({
               setCollapsedDirs((prev) => ({ ...prev, [dirId]: !prev[dirId] }))
             }
             onSelectFile={jumpToFile}
+            commitLog={
+              primaryJjRepo && logCommits.length > 0
+                ? {
+                    rows: graphLayout.rows,
+                    laneCount: graphLayout.laneCount,
+                    selectedRev,
+                    uncommittedOnly,
+                    scope: logScope,
+                    hasMore: logHasMore,
+                    loading: loadingLog,
+                    onSelectVsMain: () => {
+                      setSelectedRev(null);
+                      setUncommittedOnly(false);
+                    },
+                    onSelectWorkingCopy: () => {
+                      setSelectedRev(null);
+                      setUncommittedOnly(true);
+                    },
+                    onSelectCommit: (commitId) => {
+                      setSelectedRev(commitId);
+                    },
+                    onSetScope: setLogScope,
+                    onLoadMore: () =>
+                      void loadLog(primaryJjRepo.absPath, "history", logCommits.length),
+                  }
+                : undefined
+            }
           />
         )}
 

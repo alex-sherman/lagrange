@@ -6,8 +6,10 @@ import {
   discoverGitRepos,
   formatJjFileset,
   getGitFileDiff,
+  getRepoLog,
   getWorkspaceGitRepos,
   listWorkspaceWorktrees,
+  parseJjLogOutput,
   parseJjSummary,
   removeWorkspaceWorktree,
 } from "../src/git";
@@ -198,6 +200,41 @@ describe("jj repository discovery & parsing", () => {
   test("formats jj root-file filesets safely", () => {
     expect(formatJjFileset("src\\foo bar.ts")).toBe('root-file:"src/foo bar.ts"');
     expect(formatJjFileset('weird"name.txt')).toBe('root-file:"weird\\"name.txt"');
+  });
+
+  test("parses jj log records with multi-parent IDs and bookmarks", () => {
+    const raw = [
+      ["abcd1234", "c1", "merge feature", "Dev", "2026-12-24 10:00:00", "main,topic", "true", "false", "true", "p1,p2"].join("\x1f"),
+      ["efgh5678", "p1", "", "Dev", "2026-12-24 09:00:00", "", "false", "true", "false", "p0"].join("\x1f"),
+    ].join("\x1e") + "\x1e";
+
+    const parsed = parseJjLogOutput(raw);
+    expect(parsed).toEqual([
+      {
+        changeId: "abcd1234",
+        commitId: "c1",
+        description: "merge feature",
+        author: "Dev",
+        timestamp: "2026-12-24 10:00:00",
+        bookmarks: ["main", "topic"],
+        isWorkingCopy: true,
+        isEmpty: false,
+        isMutable: true,
+        parentIds: ["p1", "p2"],
+      },
+      {
+        changeId: "efgh5678",
+        commitId: "p1",
+        description: "",
+        author: "Dev",
+        timestamp: "2026-12-24 09:00:00",
+        bookmarks: [],
+        isWorkingCopy: false,
+        isEmpty: true,
+        isMutable: false,
+        parentIds: ["p0"],
+      },
+    ]);
   });
 });
 

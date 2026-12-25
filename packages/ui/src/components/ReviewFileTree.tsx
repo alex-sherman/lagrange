@@ -3,9 +3,85 @@ import type { GitRepoSummary } from "@lagrange/shared";
 import {
   statusClass,
   statusLetter,
+  type CommitGraphRow,
   type DiffTreeNode,
   type ReviewComment,
 } from "./review-utils";
+
+const LANE_WIDTH = 14;
+const ROW_HEIGHT = 28;
+const MID_Y = ROW_HEIGHT / 2;
+
+function laneX(lane: number): number {
+  return 8 + lane * LANE_WIDTH;
+}
+
+function CommitGraphSvg({ row, laneCount }: { row: CommitGraphRow; laneCount: number }) {
+  const width = Math.max(18, laneCount * LANE_WIDTH + 6);
+  const { commit, lane, edges } = row;
+  const cx = laneX(lane);
+  const lineColor = "var(--border-strong)";
+  const nodeColor = commit.isWorkingCopy
+    ? "var(--green-neon)"
+    : commit.isMutable
+      ? "var(--text-primary)"
+      : "var(--text-muted)";
+
+  return (
+    <svg
+      className="rev-graph-svg"
+      width={width}
+      height={ROW_HEIGHT}
+      viewBox={`0 0 ${width} ${ROW_HEIGHT}`}
+      aria-hidden="true"
+    >
+      {edges.map((e, idx) => {
+        const x1 = laneX(e.fromLane);
+        const x2 = laneX(e.toLane);
+        if (e.kind === "through") {
+          return <line key={idx} x1={x1} y1={0} x2={x2} y2={ROW_HEIGHT} stroke={lineColor} strokeWidth={1.3} />;
+        }
+        if (e.kind === "top-in") {
+          if (x1 === x2) {
+            return <line key={idx} x1={x1} y1={0} x2={x2} y2={MID_Y} stroke={lineColor} strokeWidth={1.3} />;
+          }
+          return (
+            <path
+              key={idx}
+              d={`M ${x1} 0 C ${x1} ${MID_Y * 0.6}, ${x2} ${MID_Y * 0.4}, ${x2} ${MID_Y}`}
+              fill="none"
+              stroke={lineColor}
+              strokeWidth={1.3}
+            />
+          );
+        }
+        if (x1 === x2) {
+          return <line key={idx} x1={x1} y1={MID_Y} x2={x2} y2={ROW_HEIGHT} stroke={lineColor} strokeWidth={1.3} />;
+        }
+        return (
+          <path
+            key={idx}
+            d={`M ${x1} ${MID_Y} C ${x1} ${MID_Y + (ROW_HEIGHT - MID_Y) * 0.45}, ${x2} ${MID_Y + (ROW_HEIGHT - MID_Y) * 0.55}, ${x2} ${ROW_HEIGHT}`}
+            fill="none"
+            stroke={lineColor}
+            strokeWidth={1.3}
+          />
+        );
+      })}
+      {commit.isWorkingCopy && (
+        <circle cx={cx} cy={MID_Y} r={5.5} fill="none" stroke={nodeColor} strokeWidth={1.3} />
+      )}
+      <circle
+        cx={cx}
+        cy={MID_Y}
+        r={commit.isEmpty ? 3 : 3.3}
+        fill={commit.isEmpty ? "var(--bg-elevated)" : nodeColor}
+        stroke={nodeColor}
+        strokeWidth={1.4}
+      />
+    </svg>
+  );
+}
 
 interface ReviewFileTreeProps {
   repoTrees: Array<{ repo: GitRepoSummary; nodes: DiffTreeNode[] }>;
@@ -14,6 +90,20 @@ interface ReviewFileTreeProps {
   commentsByFile: Map<string, ReviewComment[]>;
   onToggleDir: (dirId: string) => void;
   onSelectFile: (key: string, fileIdx: number) => void;
+  commitLog?: {
+    rows: CommitGraphRow[];
+    laneCount: number;
+    selectedRev: string | null;
+    uncommittedOnly: boolean;
+    scope: "stack" | "history";
+    hasMore: boolean;
+    loading: boolean;
+    onSelectVsMain: () => void;
+    onSelectWorkingCopy: () => void;
+    onSelectCommit: (commitId: string) => void;
+    onSetScope: (scope: "stack" | "history") => void;
+    onLoadMore: () => void;
+  };
 }
 
 export function ReviewFileTree({
@@ -23,6 +113,7 @@ export function ReviewFileTree({
   commentsByFile,
   onToggleDir,
   onSelectFile,
+  commitLog,
 }: ReviewFileTreeProps) {
   const renderNodes = (list: DiffTreeNode[], depth: number): React.ReactNode =>
     list.map((node) => {
@@ -65,20 +156,109 @@ export function ReviewFileTree({
     });
 
   return (
-    <aside className="review-tree" aria-label="Changed files">
-      {repoTrees.map(({ repo, nodes }) => (
-        <div key={repo.id} className="review-tree-repo">
-          {repoTrees.length > 1 && (
-            <div className="review-tree-repo-head" title={repo.absPath}>
-              <span className="review-tree-name">
-                {repo.relPath === "." ? repo.name : repo.relPath}
-              </span>
-              <span className="review-tree-count">{repo.changedCount}</span>
+    <aside
+      className={`review-tree${commitLog ? " has-commits" : ""}`}
+      aria-label="Changed files"
+    >
+      <div className="review-tree-files">
+        {repoTrees.length === 0 ? (
+          <div className="review-tree-empty">No changed files</div>
+        ) : (
+          repoTrees.map(({ repo, nodes }) => (
+            <div key={repo.id} className="review-tree-repo">
+              {repoTrees.length > 1 && (
+                <div className="review-tree-repo-head" title={repo.absPath}>
+                  <span className="review-tree-name">
+                    {repo.relPath === "." ? repo.name : repo.relPath}
+                  </span>
+                  <span className="review-tree-count">{repo.changedCount}</span>
+                </div>
+              )}
+              {renderNodes(nodes, 0)}
             </div>
-          )}
-          {renderNodes(nodes, 0)}
-        </div>
-      ))}
+          ))
+        )}
+      </div>
+
+      {commitLog && (
+        <section className="review-commit-panel" aria-label="Commit log">
+          <div className="review-commit-head">
+            <span className="review-commit-title">Commits</span>
+            <div className="review-commit-modes">
+              <button
+                type="button"
+                className={`review-commit-mode${!commitLog.selectedRev && !commitLog.uncommittedOnly ? " active" : ""}`}
+                onClick={commitLog.onSelectVsMain}
+                title="Diff working copy against main"
+              >
+                vs Main
+              </button>
+              <button
+                type="button"
+                className={`review-commit-mode${!commitLog.selectedRev && commitLog.uncommittedOnly ? " active" : ""}`}
+                onClick={commitLog.onSelectWorkingCopy}
+                title="Working copy (@)"
+              >
+                @
+              </button>
+            </div>
+          </div>
+
+          <div className="review-commit-list">
+            {commitLog.rows.map((row) => {
+              const c = row.commit;
+              const isActive = commitLog.selectedRev === c.commitId;
+              return (
+                <button
+                  key={c.commitId}
+                  type="button"
+                  className={`review-commit-row${isActive ? " active" : ""}`}
+                  title={`${c.changeId} (${c.commitId.slice(0, 8)}): ${c.description || "(no description)"}`}
+                  onClick={() => commitLog.onSelectCommit(c.commitId)}
+                >
+                  <CommitGraphSvg row={row} laneCount={commitLog.laneCount} />
+                  <span className="rev-graph-change">{c.changeId}</span>
+                  <span className={`rev-graph-desc${c.description ? "" : " empty"}`}>
+                    {c.description || (c.isEmpty ? "(empty)" : "(no description)")}
+                  </span>
+                  {c.bookmarks.map((bm) => (
+                    <span key={bm} className="rev-graph-bookmark">
+                      {bm}
+                    </span>
+                  ))}
+                </button>
+              );
+            })}
+            {commitLog.scope === "stack" ? (
+              <button
+                type="button"
+                className="review-commit-footer"
+                disabled={commitLog.loading}
+                onClick={() => commitLog.onSetScope("history")}
+              >
+                {commitLog.loading ? "Loading..." : "Show history..."}
+              </button>
+            ) : commitLog.hasMore ? (
+              <button
+                type="button"
+                className="review-commit-footer"
+                disabled={commitLog.loading}
+                onClick={commitLog.onLoadMore}
+              >
+                {commitLog.loading ? "Loading..." : "Load more commits"}
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="review-commit-footer"
+                onClick={() => commitLog.onSetScope("stack")}
+              >
+                Back to current stack
+              </button>
+            )}
+          </div>
+        </section>
+      )}
     </aside>
   );
 }

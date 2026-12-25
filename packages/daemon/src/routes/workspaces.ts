@@ -1,7 +1,9 @@
 import type { GitFileSection, Workspace } from "@lagrange/shared";
 import { saveConfigPatch } from "../config";
 import {
+  commitJjToMain,
   getGitFileDiff,
+  getRepoLog,
   getWorkspaceGitRepos,
   invalidateRepoDiscoveryCache,
   listWorkspaceWorktrees,
@@ -169,6 +171,7 @@ export async function handleWorkspaceRoutes(
     const sessionId = url.searchParams.get("sessionId");
     const forceRefresh = url.searchParams.get("refresh") === "1";
     const uncommittedOnly = url.searchParams.get("uncommittedOnly") === "1";
+    const rev = url.searchParams.get("rev") ?? undefined;
     const session = sessionId ? store.getSession(sessionId) : null;
     const touched = session?.touchedFiles ?? [];
     const scanRoots = ctx.resolveWorkspaceScanRoots(workspace.path, session?.cwd);
@@ -178,6 +181,7 @@ export async function handleWorkspaceRoutes(
       config.scanDepth,
       forceRefresh,
       uncommittedOnly,
+      rev,
     );
     if (!config.mock) {
       if (session && ctx.isWorktreeSession(session, workspace)) {
@@ -187,6 +191,43 @@ export async function handleWorkspaceRoutes(
       }
     }
     return json({ repos });
+  }
+
+  // /workspaces/:id/git/log
+  if (parts[2] === "git" && parts[3] === "log" && req.method === "GET") {
+    const workspace = store.getWorkspace(parts[1]!);
+    if (!workspace) {
+      return json({ error: "Workspace not found" }, 404);
+    }
+    const repoPath = url.searchParams.get("repo") ?? workspace.path;
+    const scope = url.searchParams.get("scope") === "history" ? "history" : "stack";
+    const limit = Number(url.searchParams.get("limit") ?? "40");
+    const offset = Number(url.searchParams.get("offset") ?? "0");
+    const result = await getRepoLog(repoPath, {
+      scope,
+      limit: Number.isFinite(limit) ? limit : 40,
+      offset: Number.isFinite(offset) ? offset : 0,
+    });
+    return json(result);
+  }
+
+  // /workspaces/:id/git/commit
+  if (parts[2] === "git" && parts[3] === "commit" && req.method === "POST") {
+    const workspace = store.getWorkspace(parts[1]!);
+    if (!workspace) {
+      return json({ error: "Workspace not found" }, 404);
+    }
+    const body = (await req.json().catch(() => ({}))) as { repo?: string; rev?: string };
+    const repoPath = body.repo?.trim() || workspace.path;
+    const result = await commitJjToMain(repoPath, body.rev);
+    if (!result.ok) {
+      return json({ error: result.error }, 409);
+    }
+    broadcast({ type: "git_dirty", workspaceId: workspace.id });
+    if (!config.mock) {
+      void ctx.refreshWorkspaceVcs(workspace.id);
+    }
+    return json(result);
   }
 
   // /workspaces/:id/git/diff
@@ -203,7 +244,8 @@ export async function handleWorkspaceRoutes(
     const section = (url.searchParams.get("section") ?? "unstaged") as GitFileSection;
     const oldPath = url.searchParams.get("oldPath") ?? undefined;
     const baseRev = url.searchParams.get("baseRev") ?? undefined;
-    const diff = await getGitFileDiff(repoPath, filePath, section, oldPath, baseRev);
+    const rev = url.searchParams.get("rev") ?? undefined;
+    const diff = await getGitFileDiff(repoPath, filePath, section, oldPath, baseRev, rev);
     return json({ diff });
   }
 
