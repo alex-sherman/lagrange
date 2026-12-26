@@ -8,11 +8,12 @@ interface TopbarProps {
   isMobile: boolean;
   hasClient: boolean;
   isReviewMode: boolean;
+  activeTitle?: string;
   activeVcsStatus: VcsStatusFlags | undefined;
   windowControls?: WindowControls;
   onToggleSidebar: () => void;
   onToggleReview: () => void;
-  onNewGeneralSession: () => void;
+  onNewSession: () => void;
   onOpenMobilePair: () => void;
   onOpenSchedules: () => void;
   onOpenSettings: () => void;
@@ -37,15 +38,17 @@ export const Topbar = memo(function Topbar({
   isMobile,
   hasClient,
   isReviewMode,
+  activeTitle,
   activeVcsStatus,
   windowControls,
   onToggleSidebar,
   onToggleReview,
-  onNewGeneralSession,
+  onNewSession,
   onOpenMobilePair,
   onOpenSchedules,
   onOpenSettings,
 }: TopbarProps) {
+  const displayTitle = activeTitle || "Lagrange";
   return (
     <header
       className="topbar"
@@ -66,26 +69,26 @@ export const Topbar = memo(function Topbar({
             </svg>
           </button>
         )}
-        <span className="brand-badge">Lagrange</span>
+        {hasClient && (
+          <button
+            type="button"
+            className={isCompact ? "topbar-nav-btn" : "icon-btn topbar-new-btn"}
+            aria-label="New conversation"
+            title="New conversation (Ctrl+N)"
+            onClick={onNewSession}
+          >
+            <svg width={isCompact ? "15" : "14"} height={isCompact ? "15" : "14"} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <line x1="8" y1="3" x2="8" y2="13" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+              <line x1="3" y1="8" x2="13" y2="8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+            </svg>
+          </button>
+        )}
+        <span className="brand-badge" title={displayTitle}>{displayTitle}</span>
       </div>
 
       <div className="topbar-right">
         {isCompact && (
           <div className="topbar-mobile-actions">
-            {hasClient && (
-              <button
-                type="button"
-                className="topbar-nav-btn"
-                aria-label="New conversation"
-                title="New conversation (No project)"
-                onClick={onNewGeneralSession}
-              >
-                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                  <line x1="8" y1="3" x2="8" y2="13" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-                  <line x1="3" y1="8" x2="13" y2="8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-                </svg>
-              </button>
-            )}
             <button
               type="button"
               aria-pressed={isReviewMode}

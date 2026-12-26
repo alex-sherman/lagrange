@@ -317,6 +317,8 @@ function AppInner({ platform }: AppProps) {
       ?.click();
   }, []);
 
+  const handleNewSession = useCallback(() => void ws.handleNewSession(), [ws.handleNewSession]);
+
   const commands = useAppShortcuts({
     modalMode,
     setModalMode,
@@ -328,7 +330,7 @@ function AppInner({ platform }: AppProps) {
     isMobile,
     isCompact,
     canPickWorkspaceFolder: Boolean(platform.pickWorkspaceFolder),
-    onNewSession: useCallback(() => void ws.handleNewSession(), [ws.handleNewSession]),
+    onNewSession: handleNewSession,
     onNewGeneralSession: ws.handleNewGeneralSession,
     onAddWorkspace: ws.handleAddWorkspace,
     onOpenImport: ws.handleOpenImport,
@@ -543,11 +545,12 @@ function AppInner({ platform }: AppProps) {
         isMobile={isMobile}
         hasClient={Boolean(daemon.client)}
         isReviewMode={mainMode === "review"}
+        activeTitle={daemon.client ? (ws.activeSession?.title ?? ws.draftSession.title) : undefined}
         activeVcsStatus={activeVcsStatus}
         windowControls={platform.windowControls}
         onToggleSidebar={toggleSidebar}
         onToggleReview={toggleReviewMode}
-        onNewGeneralSession={ws.handleNewGeneralSession}
+        onNewSession={handleNewSession}
         onOpenMobilePair={openMobilePairModal}
         onOpenSchedules={openSchedulesModal}
         onOpenSettings={openSettingsModal}

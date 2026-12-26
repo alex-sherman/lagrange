@@ -24,15 +24,29 @@
   align-items: center;
   gap: 8px;
   min-width: 0;
+  flex: 1;
+  padding-right: 12px;
+}
+
+.topbar-new-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  flex-shrink: 0;
+  -webkit-app-region: no-drag;
 }
 
 .brand-badge {
-  display: inline-flex;
-  align-items: center;
+  display: block;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-family: var(--font-mono);
-  font-weight: 700;
   font-size: 13px;
-  letter-spacing: 0.04em;
   color: var(--text-heading);
 }
 
@@ -623,6 +637,7 @@
   display: flex;
   align-items: center;
   height: 100%;
+  flex-shrink: 0;
   -webkit-app-region: no-drag;
 }
 
