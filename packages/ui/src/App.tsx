@@ -6,8 +6,7 @@ import { ConnectionScreen } from "./components/ConnectionScreen";
 import { MobileConnectModal } from "./components/MobileConnectModal";
 import { QuickSwitcher } from "./components/QuickSwitcher";
 import { ReviewView } from "./components/ReviewView";
-import { SchedulesModal } from "./components/SchedulesModal";
-import { SettingsModal } from "./components/SettingsModal";
+import { SettingsModal, type SettingsTab } from "./components/SettingsModal";
 import { Sidebar, type SidebarMode } from "./components/Sidebar";
 import { Topbar } from "./components/Topbar";
 import { resolveSessionVcsStatus } from "./components/VcsIndicators";
@@ -70,6 +69,7 @@ function AppInner({ platform }: AppProps) {
   );
   const [reviewMounted, setReviewMounted] = useState(mainMode === "review");
   const [modalMode, setModalMode] = useState<ModalMode>(null);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("general");
   const [renameRequest, setRenameRequest] = useState<{ sessionId: string; seq: number } | null>(
     null,
   );
@@ -153,6 +153,14 @@ function AppInner({ platform }: AppProps) {
 
   const openImportModal = useCallback(() => setModalMode("import"), []);
   const openMobilePairModal = useCallback(() => setModalMode("mobile-info"), []);
+  const openSettingsModal = useCallback(() => {
+    setSettingsTab("general");
+    setModalMode("settings");
+  }, []);
+  const openSchedulesModal = useCallback(() => {
+    setSettingsTab("schedules");
+    setModalMode("settings");
+  }, []);
   const openConnectionEditor = useCallback(
     () => daemon.setEditingConnection(true),
     [daemon.setEditingConnection],
@@ -334,6 +342,7 @@ function AppInner({ platform }: AppProps) {
     onNewGeneralSession: ws.handleNewGeneralSession,
     onAddWorkspace: ws.handleAddWorkspace,
     onOpenImport: ws.handleOpenImport,
+    onOpenSchedules: openSchedulesModal,
     onToggleReview: toggleReviewMode,
     onOpenArtifacts: useCallback(
       () => artifacts.setArtifactsOpen(true),
@@ -396,12 +405,6 @@ function AppInner({ platform }: AppProps) {
     () => artifacts.setArtifactsOpen(false),
     [artifacts.setArtifactsOpen],
   );
-  const openSettingsModal = useCallback(() => {
-    setModalMode("settings");
-  }, []);
-  const openSchedulesModal = useCallback(() => {
-    setModalMode("schedules");
-  }, []);
   const handleOpenScheduledSession = useCallback(
     (sessionId: string) => {
       const target = ws.sessions.find((s) => s.id === sessionId);
@@ -553,11 +556,9 @@ function AppInner({ platform }: AppProps) {
         activeTitle={daemon.client ? (ws.activeSession?.title ?? ws.draftSession.title) : undefined}
         activeVcsStatus={activeVcsStatus}
         windowControls={platform.windowControls}
-        onToggleSidebar={toggleSidebar}
         onToggleReview={toggleReviewMode}
         onNewSession={handleNewSession}
         onOpenMobilePair={openMobilePairModal}
-        onOpenSchedules={openSchedulesModal}
         onOpenSettings={openSettingsModal}
       />
 
@@ -706,8 +707,7 @@ function AppInner({ platform }: AppProps) {
 
       {modalMode &&
         modalMode !== "mobile-info" &&
-        modalMode !== "settings" &&
-        modalMode !== "schedules" && (
+        modalMode !== "settings" && (
         <QuickSwitcher
           mode={modalMode}
           workspaces={ws.workspaces}
@@ -729,21 +729,13 @@ function AppInner({ platform }: AppProps) {
         <MobileConnectModal client={daemon.client} onClose={() => setModalMode(null)} />
       )}
 
-      {modalMode === "schedules" && daemon.client && (
-        <SchedulesModal
+      {modalMode === "settings" && daemon.client && (
+        <SettingsModal
           client={daemon.client}
           workspaces={ws.workspaces}
           sessions={ws.sessions}
           activeWorkspaceId={ws.activeWorkspace?.id ?? null}
-          onOpenSession={handleOpenScheduledSession}
-          onClose={() => setModalMode(null)}
-        />
-      )}
-
-      {modalMode === "settings" && daemon.client && (
-        <SettingsModal
-          client={daemon.client}
-          activeWorkspaceId={ws.activeWorkspace?.id ?? null}
+          initialTab={settingsTab}
           theme={theme}
           onChangeTheme={setTheme}
           accent={accent}
@@ -752,9 +744,13 @@ function AppInner({ platform }: AppProps) {
           onChangeMinimalFont={setMinimalFont}
           inboxMode={sidebarMode === "inbox"}
           onChangeInboxMode={handleChangeInboxMode}
+          onOpenSession={handleOpenScheduledSession}
           onEditConnection={canEditConnection ? openConnectionEditor : undefined}
           onConfigSaved={applyDaemonConfig}
-          onClose={() => setModalMode(null)}
+          onClose={() => {
+            setSettingsTab("general");
+            setModalMode(null);
+          }}
         />
       )}
     </div>

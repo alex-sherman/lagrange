@@ -6,6 +6,8 @@ import {
   type EditableSlackConfig,
   type McpServerInfo,
   type ProjectsSettingsResponse,
+  type SessionSummary,
+  type Workspace,
 } from "@lagrange/shared";
 import type { LagrangeClient } from "../api";
 import { usePlatform } from "../platform";
@@ -17,10 +19,16 @@ import {
   type MinimalFontId,
   type ThemeId,
 } from "../theme";
+import { SchedulesModal } from "./SchedulesModal";
+
+export type SettingsTab = "general" | "projects" | "schedules" | "discord" | "slack";
 
 interface SettingsModalProps {
   client: LagrangeClient;
+  workspaces: Workspace[];
+  sessions: SessionSummary[];
   activeWorkspaceId?: string | null;
+  initialTab?: SettingsTab;
   theme: ThemeId;
   onChangeTheme: (theme: ThemeId) => void;
   accent: string;
@@ -29,12 +37,11 @@ interface SettingsModalProps {
   onChangeMinimalFont: (font: MinimalFontId) => void;
   inboxMode: boolean;
   onChangeInboxMode: (enabled: boolean) => void;
+  onOpenSession: (sessionId: string) => void;
   onEditConnection?: () => void;
   onConfigSaved?: (config: EditableDaemonConfig) => void;
   onClose: () => void;
 }
-
-type SettingsTab = "general" | "projects" | "discord" | "slack";
 
 const SCOPE_LABELS: Record<McpServerInfo["scope"], string> = {
   builtin: "built-in",
@@ -143,7 +150,10 @@ const EMPTY_SLACK: EditableSlackConfig = {
 
 export function SettingsModal({
   client,
+  workspaces,
+  sessions,
   activeWorkspaceId = null,
+  initialTab = "general",
   theme,
   onChangeTheme,
   accent,
@@ -152,12 +162,13 @@ export function SettingsModal({
   onChangeMinimalFont,
   inboxMode,
   onChangeInboxMode,
+  onOpenSession,
   onEditConnection,
   onConfigSaved,
   onClose,
 }: SettingsModalProps) {
   const platform = usePlatform();
-  const [tab, setTab] = useState<SettingsTab>("general");
+  const [tab, setTab] = useState<SettingsTab>(initialTab);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [restarting, setRestarting] = useState(false);
@@ -317,7 +328,7 @@ export function SettingsModal({
         </div>
 
         <div className="settings-tabs">
-          {(["general", "projects", "discord", "slack"] as const).map((t) => (
+          {(["general", "projects", "schedules", "discord", "slack"] as const).map((t) => (
             <button
               key={t}
               type="button"
@@ -328,15 +339,28 @@ export function SettingsModal({
                 ? "General"
                 : t === "projects"
                   ? "Projects & MCP"
-                  : t === "discord"
-                    ? "Discord"
-                    : "Slack"}
+                  : t === "schedules"
+                    ? "Schedules"
+                    : t === "discord"
+                      ? "Discord"
+                      : "Slack"}
             </button>
           ))}
         </div>
 
         <div className="settings-body">
-          {loading && <div className="settings-hint">Loading config...</div>}
+          {tab === "schedules" && (
+            <SchedulesModal
+              client={client}
+              workspaces={workspaces}
+              sessions={sessions}
+              activeWorkspaceId={activeWorkspaceId}
+              onOpenSession={onOpenSession}
+              onClose={onClose}
+            />
+          )}
+
+          {loading && tab !== "schedules" && <div className="settings-hint">Loading config...</div>}
 
           {!loading && tab === "general" && (
             <div className="settings-form">
@@ -804,7 +828,7 @@ export function SettingsModal({
             <button type="button" className="secondary-btn" onClick={onClose}>
               Close
             </button>
-            {tab !== "projects" && (
+            {tab !== "projects" && tab !== "schedules" && (
               <button
                 type="button"
                 className="primary-btn"

@@ -7,7 +7,7 @@ import {
   type ThemeId,
 } from "../theme";
 
-export type ModalMode = null | "sessions" | "commands" | "import" | "mobile-info" | "settings" | "schedules";
+export type ModalMode = null | "sessions" | "commands" | "import" | "mobile-info" | "settings";
 
 interface AppCommand extends PaletteCommand {
   hotkey?: { key: string; shift?: boolean; alt?: boolean };
@@ -29,6 +29,7 @@ interface UseAppShortcutsOptions {
   onNewGeneralSession: () => void;
   onAddWorkspace: () => void;
   onOpenImport: () => void;
+  onOpenSchedules: () => void;
   onToggleReview: () => void;
   onOpenArtifacts: () => void;
   onCloseArtifacts: () => void;
@@ -70,6 +71,7 @@ export function useAppShortcuts({
   onNewGeneralSession,
   onAddWorkspace,
   onOpenImport,
+  onOpenSchedules,
   onToggleReview,
   onOpenArtifacts,
   onCloseArtifacts,
@@ -113,7 +115,7 @@ export function useAppShortcuts({
       {
         id: "open-schedules",
         label: "Manage Recurring Schedules",
-        run: () => setModalMode("schedules"),
+        run: onOpenSchedules,
       },
       {
         id: "toggle-review",
@@ -366,6 +368,7 @@ export function useAppShortcuts({
     onNewGeneralSession,
     onAddWorkspace,
     onOpenImport,
+    onOpenSchedules,
     onToggleReview,
     onOpenArtifacts,
     onCloseArtifacts,

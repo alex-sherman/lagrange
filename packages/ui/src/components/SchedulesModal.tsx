@@ -196,19 +196,19 @@ export function SchedulesModal({
   }, [expandedId, schedules, loadRuns]);
 
   useEffect(() => {
+    if (!editing) {
+      return;
+    }
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        if (editing) {
-          setEditing(null);
-          setError(null);
-        } else {
-          onClose();
-        }
+        e.stopPropagation();
+        setEditing(null);
+        setError(null);
       }
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [editing, onClose]);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [editing]);
 
   const openCreateForm = () => {
     const defaultWs =
@@ -335,40 +335,26 @@ export function SchedulesModal({
   };
 
   return (
-    <div
-      className="modal-backdrop"
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) {
-          onClose();
-        }
-      }}
-    >
-      <div className="modal-card settings-modal schedules-modal" role="dialog" aria-label="Schedules">
-        <div className="mobile-info-head">
-          <div className="mobile-info-title">
-            {editing ? (editing.id ? "Edit Schedule" : "New Schedule") : "Schedules"}
-          </div>
-          <div className="schedules-header-actions">
-            {!editing && (
-              <button
-                type="button"
-                className="primary-btn schedules-new-btn"
-                onClick={openCreateForm}
-                disabled={selectableWorkspaces.length === 0}
-              >
-                + New
-              </button>
-            )}
-            <button type="button" className="icon-btn" onClick={onClose} aria-label="Close">
-              ×
-            </button>
-          </div>
-        </div>
+    <div className="settings-form schedules-panel">
+      <div className="schedules-toolbar">
+        <span className="settings-section-title">
+          {editing ? (editing.id ? "Edit Schedule" : "New Schedule") : "Recurring Schedules"}
+        </span>
+        {!editing && (
+          <button
+            type="button"
+            className="primary-btn schedules-new-btn"
+            onClick={openCreateForm}
+            disabled={selectableWorkspaces.length === 0}
+          >
+            + New
+          </button>
+        )}
+      </div>
 
-        <div className="settings-body">
-          {error && <div className="schedules-error">{error}</div>}
+      {error && <div className="schedules-error">{error}</div>}
 
-          {editing ? (
+      {editing ? (
             <div className="settings-form">
               <div className="settings-row">
                 <label className="settings-field">
@@ -651,31 +637,28 @@ export function SchedulesModal({
               })}
             </div>
           )}
+      {editing && (
+        <div className="schedules-form-actions">
+          <button
+            type="button"
+            className="secondary-btn"
+            onClick={() => {
+              setEditing(null);
+              setError(null);
+            }}
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            className="primary-btn"
+            disabled={saving || Boolean(cronError)}
+            onClick={() => void handleSave()}
+          >
+            {saving ? "Saving..." : editing.id ? "Save changes" : "Create schedule"}
+          </button>
         </div>
-
-        {editing && (
-          <div className="settings-footer">
-            <button
-              type="button"
-              className="secondary-btn"
-              onClick={() => {
-                setEditing(null);
-                setError(null);
-              }}
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              className="primary-btn"
-              disabled={saving || Boolean(cronError)}
-              onClick={() => void handleSave()}
-            >
-              {saving ? "Saving..." : editing.id ? "Save changes" : "Create schedule"}
-            </button>
-          </div>
-        )}
-      </div>
+      )}
     </div>
   );
 }
