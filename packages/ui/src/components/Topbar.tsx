@@ -8,6 +8,7 @@ interface TopbarProps {
   isMobile: boolean;
   hasClient: boolean;
   isReviewMode: boolean;
+  activeProject?: string;
   activeTitle?: string;
   activeVcsStatus: VcsStatusFlags | undefined;
   windowControls?: WindowControls;
@@ -38,6 +39,7 @@ export const Topbar = memo(function Topbar({
   isMobile,
   hasClient,
   isReviewMode,
+  activeProject,
   activeTitle,
   activeVcsStatus,
   windowControls,
@@ -83,7 +85,17 @@ export const Topbar = memo(function Topbar({
             </svg>
           </button>
         )}
-        <span className="brand-badge" title={displayTitle}>{displayTitle}</span>
+        <div className="topbar-title">
+          {activeProject && (
+            <>
+              <span className="topbar-project" title={activeProject}>
+                {activeProject}
+              </span>
+              <span className="topbar-sep" aria-hidden="true">/</span>
+            </>
+          )}
+          <span className="brand-badge" title={displayTitle}>{displayTitle}</span>
+        </div>
       </div>
 
       <div className="topbar-right">

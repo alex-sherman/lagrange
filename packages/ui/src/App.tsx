@@ -545,6 +545,11 @@ function AppInner({ platform }: AppProps) {
         isMobile={isMobile}
         hasClient={Boolean(daemon.client)}
         isReviewMode={mainMode === "review"}
+        activeProject={
+          daemon.client && (ws.activeSession || ws.draftWorkspaceId)
+            ? ws.activeWorkspace?.name
+            : undefined
+        }
         activeTitle={daemon.client ? (ws.activeSession?.title ?? ws.draftSession.title) : undefined}
         activeVcsStatus={activeVcsStatus}
         windowControls={platform.windowControls}

@@ -208,7 +208,9 @@
   color: var(--btn-primary-fg);
 }
 
-:root[data-theme^="minimal-"] .brand-badge {
+:root[data-theme^="minimal-"] .brand-badge,
+:root[data-theme^="minimal-"] .topbar-project,
+:root[data-theme^="minimal-"] .topbar-sep {
   font-family: var(--font-sans);
   font-size: 15px;
 }
