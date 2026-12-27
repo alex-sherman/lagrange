@@ -63,12 +63,21 @@ function MarkdownCarousel({
         <div className="md-carousel-bar">
           <button
             type="button"
-            className="icon-btn"
+            className="icon-btn md-carousel-nav"
             disabled={safeIdx <= 0}
+            aria-label="Previous slide"
             title="Previous slide"
             onClick={() => setIdx((i) => Math.max(0, i - 1))}
           >
-            ‹
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path
+                d="M10 3.5L5.5 8L10 12.5"
+                stroke="currentColor"
+                strokeWidth="1.75"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
           </button>
           <div className="md-carousel-dots">
             {slides.map((_, sIdx) => (
@@ -86,12 +95,21 @@ function MarkdownCarousel({
           </span>
           <button
             type="button"
-            className="icon-btn"
+            className="icon-btn md-carousel-nav"
             disabled={safeIdx >= slides.length - 1}
+            aria-label="Next slide"
             title="Next slide"
             onClick={() => setIdx((i) => Math.min(slides.length - 1, i + 1))}
           >
-            ›
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path
+                d="M6 3.5L10.5 8L6 12.5"
+                stroke="currentColor"
+                strokeWidth="1.75"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
           </button>
         </div>
       )}

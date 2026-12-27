@@ -460,6 +460,21 @@
   border-top: 1px solid var(--border-hairline);
 }
 
+.md-carousel-nav {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  color: var(--text-heading);
+}
+
+.md-carousel-nav:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
 .md-carousel-dots {
   display: flex;
   align-items: center;
@@ -482,6 +497,7 @@
 .md-carousel-count {
   font-family: var(--font-mono);
   font-size: 11px;
+  line-height: 1;
   font-variant-numeric: tabular-nums;
   color: var(--text-muted);
 }
