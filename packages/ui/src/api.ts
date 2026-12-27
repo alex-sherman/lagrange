@@ -697,6 +697,35 @@ export class LagrangeClient {
     );
   }
 
+  async checkoutJjCommit(
+    workspaceId: string,
+    repoPath: string,
+    rev: string,
+  ): Promise<{ ok: true; rev: string }> {
+    return this.request<{ ok: true; rev: string }>(
+      `/workspaces/${workspaceId}/git/checkout`,
+      {
+        method: "POST",
+        body: JSON.stringify({ repo: repoPath, rev }),
+      },
+    );
+  }
+
+  async rebaseJjCommit(
+    workspaceId: string,
+    repoPath: string,
+    sourceRev: string,
+    destRev: string,
+  ): Promise<{ ok: true; sourceRev: string; destRev: string }> {
+    return this.request<{ ok: true; sourceRev: string; destRev: string }>(
+      `/workspaces/${workspaceId}/git/rebase`,
+      {
+        method: "POST",
+        body: JSON.stringify({ repo: repoPath, sourceRev, destRev }),
+      },
+    );
+  }
+
   async listSchedules(workspaceId?: string): Promise<Schedule[]> {
     const q = workspaceId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : "";
     const res = await this.request<{ schedules: Schedule[] }>(`/schedules${q}`);

@@ -1,12 +1,14 @@
 import type { GitFileSection, Workspace } from "@lagrange/shared";
 import { saveConfigPatch } from "../config";
 import {
+  checkoutJjCommit,
   commitJjToMain,
   getGitFileDiff,
   getRepoLog,
   getWorkspaceGitRepos,
   invalidateRepoDiscoveryCache,
   listWorkspaceWorktrees,
+  rebaseJjCommit,
 } from "../git";
 import { json } from "../http-helpers";
 import { pathKey } from "../utils";
@@ -182,6 +184,49 @@ export async function handleWorkspaceRoutes(
     const body = (await req.json().catch(() => ({}))) as { repo?: string; rev?: string };
     const repoPath = body.repo?.trim() || workspace.path;
     const result = await commitJjToMain(repoPath, body.rev);
+    if (!result.ok) {
+      return json({ error: result.error }, 409);
+    }
+    broadcast({ type: "git_dirty", workspaceId: workspace.id });
+    if (!config.mock) {
+      void ctx.refreshWorkspaceVcs(workspace.id);
+    }
+    return json(result);
+  }
+
+  // /workspaces/:id/git/checkout
+  if (parts[2] === "git" && parts[3] === "checkout" && req.method === "POST") {
+    const body = (await req.json().catch(() => ({}))) as { repo?: string; rev?: string };
+    const repoPath = body.repo?.trim() || workspace.path;
+    const rev = body.rev?.trim();
+    if (!rev) {
+      return json({ error: "rev is required" }, 400);
+    }
+    const result = await checkoutJjCommit(repoPath, rev);
+    if (!result.ok) {
+      return json({ error: result.error }, 409);
+    }
+    broadcast({ type: "git_dirty", workspaceId: workspace.id });
+    if (!config.mock) {
+      void ctx.refreshWorkspaceVcs(workspace.id);
+    }
+    return json(result);
+  }
+
+  // /workspaces/:id/git/rebase
+  if (parts[2] === "git" && parts[3] === "rebase" && req.method === "POST") {
+    const body = (await req.json().catch(() => ({}))) as {
+      repo?: string;
+      sourceRev?: string;
+      destRev?: string;
+    };
+    const repoPath = body.repo?.trim() || workspace.path;
+    const sourceRev = body.sourceRev?.trim();
+    const destRev = body.destRev?.trim();
+    if (!sourceRev || !destRev) {
+      return json({ error: "sourceRev and destRev are required" }, 400);
+    }
+    const result = await rebaseJjCommit(repoPath, sourceRev, destRev);
     if (!result.ok) {
       return json({ error: result.error }, 409);
     }

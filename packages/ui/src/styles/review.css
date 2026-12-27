@@ -526,6 +526,16 @@
   color: var(--green-text);
 }
 
+.review-commit-row.dragging {
+  opacity: 0.45;
+}
+
+.review-commit-row.drop-target {
+  outline: 1px solid var(--green-neon);
+  outline-offset: -1px;
+  background: var(--accent-soft);
+}
+
 .review-commit-footer {
   width: 100%;
   border: none;

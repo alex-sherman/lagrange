@@ -1,4 +1,5 @@
 import type React from "react";
+import { useState } from "react";
 import type { GitRepoSummary } from "@lagrange/shared";
 import {
   statusClass,
@@ -104,6 +105,8 @@ interface ReviewFileTreeProps {
     onSelectVsMain: () => void;
     onSelectWorkingCopy: () => void;
     onSelectCommit: (commitId: string) => void;
+    onCheckoutCommit?: (commitId: string) => void;
+    onRebaseCommit?: (sourceCommitId: string, destCommitId: string) => void;
     onSetScope: (scope: "stack" | "history") => void;
     onLoadMore: () => void;
   };
@@ -121,6 +124,9 @@ export function ReviewFileTree({
   onSelectFile,
   commitLog,
 }: ReviewFileTreeProps) {
+  const [dragSourceId, setDragSourceId] = useState<string | null>(null);
+  const [dropTargetId, setDropTargetId] = useState<string | null>(null);
+
   const renderNodes = (list: DiffTreeNode[], depth: number): React.ReactNode =>
     list.map((node) => {
       if (node.kind === "dir") {
@@ -216,13 +222,59 @@ export function ReviewFileTree({
             {commitLog.rows.map((row) => {
               const c = row.commit;
               const isActive = commitLog.selectedRev === c.commitId;
+              const isDragging = dragSourceId === c.commitId;
+              const isDropTarget = dropTargetId === c.commitId && dragSourceId !== c.commitId;
+              const canDrag = Boolean(commitLog.onRebaseCommit && c.isMutable);
+              const canCheckout = Boolean(commitLog.onCheckoutCommit && c.isMutable && !c.isWorkingCopy);
               return (
                 <button
                   key={c.commitId}
                   type="button"
-                  className={`review-commit-row${isActive ? " active" : ""}`}
-                  title={`${c.changeId} (${c.commitId.slice(0, 8)}): ${c.description || "(no description)"}`}
+                  draggable={canDrag}
+                  className={`review-commit-row${isActive ? " active" : ""}${isDragging ? " dragging" : ""}${isDropTarget ? " drop-target" : ""}`}
+                  title={`${c.changeId} (${c.commitId.slice(0, 8)}): ${c.description || "(no description)"}${canCheckout ? " — double-click to checkout" : ""}`}
                   onClick={() => commitLog.onSelectCommit(c.commitId)}
+                  onDoubleClick={() => {
+                    if (canCheckout) {
+                      commitLog.onCheckoutCommit?.(c.commitId);
+                    }
+                  }}
+                  onDragStart={(e) => {
+                    if (!canDrag) {
+                      return;
+                    }
+                    setDragSourceId(c.commitId);
+                    e.dataTransfer.effectAllowed = "move";
+                    e.dataTransfer.setData("text/plain", c.commitId);
+                  }}
+                  onDragOver={(e) => {
+                    if (!dragSourceId || dragSourceId === c.commitId) {
+                      return;
+                    }
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = "move";
+                    if (dropTargetId !== c.commitId) {
+                      setDropTargetId(c.commitId);
+                    }
+                  }}
+                  onDragLeave={() => {
+                    if (dropTargetId === c.commitId) {
+                      setDropTargetId(null);
+                    }
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    const sourceId = dragSourceId || e.dataTransfer.getData("text/plain");
+                    setDragSourceId(null);
+                    setDropTargetId(null);
+                    if (sourceId && sourceId !== c.commitId) {
+                      commitLog.onRebaseCommit?.(sourceId, c.commitId);
+                    }
+                  }}
+                  onDragEnd={() => {
+                    setDragSourceId(null);
+                    setDropTargetId(null);
+                  }}
                 >
                   <CommitGraphSvg row={row} laneCount={commitLog.laneCount} />
                   <span className="rev-graph-change">{c.changeId}</span>

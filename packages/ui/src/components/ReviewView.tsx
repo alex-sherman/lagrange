@@ -207,6 +207,55 @@ export const ReviewView = memo(function ReviewView({
     }
   }, [primaryJjRepo, committing, client, workspace.id, selectedRev, loadRepos, loadLog, logScope]);
 
+  const handleCheckoutCommit = useCallback(
+    async (commitId: string) => {
+      if (!primaryJjRepo || committing) {
+        return;
+      }
+      setCommitting(true);
+      setErrorMsg(null);
+      try {
+        await client.checkoutJjCommit(workspace.id, primaryJjRepo.absPath, commitId);
+        setSelectedRev(null);
+        setUncommittedOnly(false);
+        void loadRepos(true);
+        void loadLog(primaryJjRepo.absPath, logScope, 0);
+      } catch (err) {
+        setErrorMsg(errorMessage(err));
+      } finally {
+        setCommitting(false);
+      }
+    },
+    [primaryJjRepo, committing, client, workspace.id, loadRepos, loadLog, logScope],
+  );
+
+  const handleRebaseCommit = useCallback(
+    async (sourceCommitId: string, destCommitId: string) => {
+      if (!primaryJjRepo || committing) {
+        return;
+      }
+      setCommitting(true);
+      setErrorMsg(null);
+      try {
+        await client.rebaseJjCommit(
+          workspace.id,
+          primaryJjRepo.absPath,
+          sourceCommitId,
+          destCommitId,
+        );
+        void loadRepos(true);
+        void loadLog(primaryJjRepo.absPath, logScope, 0);
+      } catch (err) {
+        setErrorMsg(errorMessage(err));
+        void loadRepos(true);
+        void loadLog(primaryJjRepo.absPath, logScope, 0);
+      } finally {
+        setCommitting(false);
+      }
+    },
+    [primaryJjRepo, committing, client, workspace.id, loadRepos, loadLog, logScope],
+  );
+
   const visibleRepos = useMemo(() => repos.filter((r) => r.isDirty), [repos]);
 
   const { repoTrees, flatFiles } = useMemo(() => {
@@ -893,6 +942,12 @@ export const ReviewView = memo(function ReviewView({
                     },
                     onSelectCommit: (commitId) => {
                       setSelectedRev(commitId);
+                    },
+                    onCheckoutCommit: (commitId) => {
+                      void handleCheckoutCommit(commitId);
+                    },
+                    onRebaseCommit: (sourceCommitId, destCommitId) => {
+                      void handleRebaseCommit(sourceCommitId, destCommitId);
                     },
                     onSetScope: setLogScope,
                     onLoadMore: () =>
