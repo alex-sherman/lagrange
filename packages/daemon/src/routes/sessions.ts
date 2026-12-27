@@ -14,7 +14,7 @@ import {
 } from "../http-helpers";
 import { generateTitleForPrompt, toWorktreeSlug } from "../title-generator";
 import { truncateTitle } from "../utils";
-import { handleSessionShareRoutes } from "./shares";
+import { handleSessionShareRoutes, resolveArtifactInBrain } from "./shares";
 import type { RouteContext } from "./types";
 
 function sessionOrNotFound(session: SessionSummary | null): Response {
@@ -203,17 +203,50 @@ export async function handleSessionRoutes(
     if (!session) {
       return json({ error: "Session not found" }, 404);
     }
-    const etag = session.acpSessionId
+    const titles = store.getArtifactTitles(sessionId);
+    const baseEtag = session.acpSessionId
       ? computeArtifactsEtag(config.appDataDir, session.acpSessionId)
       : "empty";
+    const titlesSig = [...titles.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([k, v]) => `${k}=${v}`)
+      .join("|");
+    const etag = titlesSig ? `${baseEtag}#${titlesSig}` : baseEtag;
     const clientEtag = url.searchParams.get("etag");
     if (clientEtag && clientEtag === etag) {
       return json({ unchanged: true, etag });
     }
     const artifacts = session.acpSessionId
-      ? listSessionArtifactsOnDisk(config.appDataDir, session.acpSessionId)
+      ? listSessionArtifactsOnDisk(config.appDataDir, session.acpSessionId).map((art) => {
+          const customTitle = titles.get(art.name);
+          return customTitle ? { ...art, title: customTitle } : art;
+        })
       : [];
     return json({ artifacts, etag });
+  }
+
+  // POST /sessions/:id/artifacts/title
+  if (parts[2] === "artifacts" && parts[3] === "title" && parts.length === 4 && req.method === "POST") {
+    const session = store.getSession(sessionId);
+    if (!session) {
+      return json({ error: "Session not found" }, 404);
+    }
+    if (!session.acpSessionId) {
+      return json({ error: "Session has no artifacts directory" }, 404);
+    }
+    const body = (await req.json().catch(() => ({}))) as { name?: unknown; title?: unknown };
+    const name = typeof body.name === "string" ? body.name.trim() : "";
+    if (!name) {
+      return json({ error: "name is required" }, 400);
+    }
+    if (typeof body.title !== "string") {
+      return json({ error: "title must be a string" }, 400);
+    }
+    if (!resolveArtifactInBrain(config.appDataDir, session.acpSessionId, name)) {
+      return json({ error: "Artifact not found" }, 404);
+    }
+    const title = store.setArtifactTitle(sessionId, name, body.title);
+    return json({ name, title });
   }
 
   const shareRouteRes = await handleSessionShareRoutes(req, url, parts, ctx, sessionId);

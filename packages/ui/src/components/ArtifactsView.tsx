@@ -19,6 +19,10 @@ function formatArtifactTitle(name: string): string {
   return name.replace(/\.(?:md|html?)$/i, "").replace(/[_-]+/g, " ");
 }
 
+function displayArtifactTitle(art: SessionArtifact): string {
+  return art.title || formatArtifactTitle(art.name);
+}
+
 export const ArtifactsView = memo(function ArtifactsView({
   client,
   sessionId,
@@ -33,6 +37,9 @@ export const ArtifactsView = memo(function ArtifactsView({
   const [selectedName, setSelectedName] = useState<string | null>(initialArtifactName ?? null);
   const [sharesByName, setSharesByName] = useState<Record<string, ArtifactShare>>({});
   const [shareCopied, setShareCopied] = useState(false);
+  const [renaming, setRenaming] = useState(false);
+  const [renameDraft, setRenameDraft] = useState("");
+  const renameInputRef = useRef<HTMLInputElement | null>(null);
   const shareTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const reqIdRef = useRef(0);
@@ -42,6 +49,7 @@ export const ArtifactsView = memo(function ArtifactsView({
     etagRef.current = null;
     setArtifacts([]);
     setSharesByName({});
+    setRenaming(false);
   }, [sessionId]);
 
   const loadShares = useCallback(async () => {
@@ -145,6 +153,7 @@ export const ArtifactsView = memo(function ArtifactsView({
 
   useEffect(() => {
     setShareCopied(false);
+    setRenaming(false);
     return () => {
       if (shareTimerRef.current) {
         clearTimeout(shareTimerRef.current);
@@ -152,6 +161,57 @@ export const ArtifactsView = memo(function ArtifactsView({
       }
     };
   }, [sessionId, activeArtifact?.name]);
+
+  useEffect(() => {
+    if (renaming) {
+      renameInputRef.current?.focus();
+      renameInputRef.current?.select();
+    }
+  }, [renaming]);
+
+  const startRename = useCallback(() => {
+    if (!activeArtifact) {
+      return;
+    }
+    setRenameDraft(displayArtifactTitle(activeArtifact));
+    setRenaming(true);
+  }, [activeArtifact]);
+
+  const cancelRename = useCallback(() => {
+    setRenaming(false);
+    scrollRef.current?.focus({ preventScroll: true });
+  }, []);
+
+  const commitRename = useCallback(async () => {
+    if (!activeArtifact) {
+      setRenaming(false);
+      return;
+    }
+    const trimmed = renameDraft.trim();
+    const defaultTitle = formatArtifactTitle(activeArtifact.name);
+    const nextTitle = trimmed === defaultTitle ? "" : trimmed;
+    const prevTitle = activeArtifact.title ?? "";
+    setRenaming(false);
+    if (nextTitle === prevTitle) {
+      scrollRef.current?.focus({ preventScroll: true });
+      return;
+    }
+    try {
+      const res = await client.setArtifactTitle(sessionId, activeArtifact.name, nextTitle);
+      etagRef.current = null;
+      setArtifacts((prev) =>
+        prev.map((a) =>
+          a.name === activeArtifact.name
+            ? { ...a, title: res.title ?? undefined }
+            : a,
+        ),
+      );
+    } catch (err) {
+      setErrorMsg(errorMessage(err));
+    } finally {
+      scrollRef.current?.focus({ preventScroll: true });
+    }
+  }, [activeArtifact, client, renameDraft, sessionId]);
 
   const activeShare = activeArtifact ? sharesByName[activeArtifact.name] ?? null : null;
 
@@ -242,48 +302,92 @@ export const ArtifactsView = memo(function ArtifactsView({
     <div className="artifacts-view">
       <div className="review-toolbar">
         <div className="artifacts-selector">
-          {artifacts.length > 1 && activeArtifact ? (
-            <Dropdown
-              label={
-                <span className="artifact-dropdown-label">
-                  {formatArtifactTitle(activeArtifact.name)}
-                </span>
-              }
-              title={activeArtifact.name}
-              triggerClassName="artifact-dropdown-trigger"
-              dropdownId="panel-top"
-              menuDown
-              resetOn={open}
-            >
-              {(close) =>
-                artifacts.map((art) => (
-                  <button
-                    key={art.name}
-                    type="button"
-                    className={`config-menu-item${activeArtifact.name === art.name ? " active" : ""}`}
-                    title={art.name}
-                    onClick={() => {
-                      setSelectedName(art.name);
-                      close();
-                      if (scrollRef.current) {
-                        scrollRef.current.scrollTop = 0;
-                        scrollRef.current.focus({ preventScroll: true });
-                      }
-                    }}
-                  >
-                    <span>{formatArtifactTitle(art.name)}</span>
-                  </button>
-                ))
-              }
-            </Dropdown>
+          {renaming && activeArtifact ? (
+            <input
+              ref={renameInputRef}
+              type="text"
+              className="session-rename-input artifact-rename-input"
+              value={renameDraft}
+              placeholder={formatArtifactTitle(activeArtifact.name)}
+              aria-label="Artifact title"
+              onChange={(e) => setRenameDraft(e.target.value)}
+              onBlur={() => void commitRename()}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  void commitRename();
+                } else if (e.key === "Escape") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  cancelRename();
+                }
+              }}
+            />
           ) : (
-            <span className="review-toolbar-summary">
-              {loading
-                ? "Loading artifacts..."
-                : activeArtifact
-                  ? formatArtifactTitle(activeArtifact.name)
-                  : "Artifacts"}
-            </span>
+            <>
+              {artifacts.length > 1 && activeArtifact ? (
+                <Dropdown
+                  label={
+                    <span className="artifact-dropdown-label">
+                      {displayArtifactTitle(activeArtifact)}
+                    </span>
+                  }
+                  title={activeArtifact.name}
+                  triggerClassName="artifact-dropdown-trigger"
+                  dropdownId="panel-top"
+                  menuDown
+                  resetOn={open}
+                >
+                  {(close) =>
+                    artifacts.map((art) => (
+                      <button
+                        key={art.name}
+                        type="button"
+                        className={`config-menu-item${activeArtifact.name === art.name ? " active" : ""}`}
+                        title={art.name}
+                        onClick={() => {
+                          setSelectedName(art.name);
+                          close();
+                          if (scrollRef.current) {
+                            scrollRef.current.scrollTop = 0;
+                            scrollRef.current.focus({ preventScroll: true });
+                          }
+                        }}
+                      >
+                        <span>{displayArtifactTitle(art)}</span>
+                      </button>
+                    ))
+                  }
+                </Dropdown>
+              ) : (
+                <span className="review-toolbar-summary" title={activeArtifact?.name}>
+                  {loading
+                    ? "Loading artifacts..."
+                    : activeArtifact
+                      ? displayArtifactTitle(activeArtifact)
+                      : "Artifacts"}
+                </span>
+              )}
+              {activeArtifact && (
+                <button
+                  type="button"
+                  className="icon-btn"
+                  aria-label="Rename artifact"
+                  title="Rename artifact"
+                  onClick={startRename}
+                >
+                  <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                    <path
+                      d="M11.5 2.5L13.5 4.5L5.25 12.75L2.5 13.5L3.25 10.75L11.5 2.5Z"
+                      stroke="currentColor"
+                      strokeWidth="1.4"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
+                </button>
+              )}
+            </>
           )}
         </div>
         {activeArtifact && (

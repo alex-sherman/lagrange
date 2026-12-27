@@ -599,6 +599,20 @@ export class LagrangeClient {
     });
   }
 
+  async setArtifactTitle(
+    sessionId: string,
+    name: string,
+    title: string,
+  ): Promise<{ name: string; title: string | null }> {
+    return this.request<{ name: string; title: string | null }>(
+      `/sessions/${sessionId}/artifacts/title`,
+      {
+        method: "POST",
+        body: JSON.stringify({ name, title }),
+      },
+    );
+  }
+
   async getGitRepos(
     workspaceId: string,
     sessionId?: string,

@@ -44,6 +44,7 @@ export interface ContextUsage {
 export interface SessionArtifact {
   name: string;
   absPath: string;
+  title?: string;
   summary?: string;
   updatedAt: number;
   size: number;

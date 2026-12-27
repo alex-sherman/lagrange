@@ -326,8 +326,16 @@
 .artifacts-selector {
   display: flex;
   align-items: center;
+  gap: 4px;
   min-width: 0;
   flex: 1;
+}
+
+.artifact-rename-input {
+  max-width: 280px;
+  min-width: 120px;
+  padding: 3px 7px;
+  font-size: 13px;
 }
 
 .artifact-dropdown-trigger {

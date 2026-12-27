@@ -194,4 +194,70 @@ describe("read-only artifact sharing", () => {
     const dataAfterRevoke = await fetch(`${baseUrl}${sharePath}/data`);
     expect(dataAfterRevoke.status).toBe(404);
   });
+
+  test("supports custom artifact titles reflected in listing, etag, and shared pages", async () => {
+    // Reject traversal / missing artifact
+    const badRes = await fetch(`${baseUrl}/sessions/${sessionId}/artifacts/title`, {
+      method: "POST",
+      headers: authHeaders(),
+      body: JSON.stringify({ name: "../secret.md", title: "Nope" }),
+    });
+    expect(badRes.status).toBe(404);
+
+    // Get baseline etag
+    const beforeRes = await fetch(`${baseUrl}/sessions/${sessionId}/artifacts`, {
+      headers: authHeaders(),
+    });
+    const before = (await beforeRes.json()) as {
+      artifacts: Array<{ name: string; title?: string }>;
+      etag: string;
+    };
+    expect(before.artifacts.find((a) => a.name === "design_doc.md")?.title).toBeUndefined();
+
+    // Set custom title
+    const setRes = await fetch(`${baseUrl}/sessions/${sessionId}/artifacts/title`, {
+      method: "POST",
+      headers: authHeaders(),
+      body: JSON.stringify({ name: "design_doc.md", title: "  Architecture Spec  " }),
+    });
+    expect(setRes.status).toBe(200);
+    expect(await setRes.json()).toEqual({ name: "design_doc.md", title: "Architecture Spec" });
+
+    // Listing invalidates etag and includes custom title
+    const afterRes = await fetch(
+      `${baseUrl}/sessions/${sessionId}/artifacts?etag=${encodeURIComponent(before.etag)}`,
+      { headers: authHeaders() },
+    );
+    const after = (await afterRes.json()) as {
+      unchanged?: boolean;
+      artifacts: Array<{ name: string; title?: string }>;
+    };
+    expect(after.unchanged).toBeUndefined();
+    expect(after.artifacts.find((a) => a.name === "design_doc.md")?.title).toBe("Architecture Spec");
+
+    // Shared page & data reflect custom title
+    const shareRes = await fetch(`${baseUrl}/sessions/${sessionId}/artifacts/share`, {
+      method: "POST",
+      headers: authHeaders(),
+      body: JSON.stringify({ name: "design_doc.md" }),
+    });
+    const { path: sharePath } = (await shareRes.json()) as ArtifactShareResponse;
+    const html = await (await fetch(`${baseUrl}${sharePath}`)).text();
+    expect(html).toContain("<title>Architecture Spec</title>");
+    const data = (await (await fetch(`${baseUrl}${sharePath}/data`)).json()) as { title: string };
+    expect(data.title).toBe("Architecture Spec");
+
+    // Clearing title reverts to filename-derived title
+    const clearRes = await fetch(`${baseUrl}/sessions/${sessionId}/artifacts/title`, {
+      method: "POST",
+      headers: authHeaders(),
+      body: JSON.stringify({ name: "design_doc.md", title: "   " }),
+    });
+    expect(clearRes.status).toBe(200);
+    expect(await clearRes.json()).toEqual({ name: "design_doc.md", title: null });
+    const clearedData = (await (await fetch(`${baseUrl}${sharePath}/data`)).json()) as {
+      title: string;
+    };
+    expect(clearedData.title).toBe("design doc");
+  });
 });

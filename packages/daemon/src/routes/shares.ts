@@ -28,7 +28,7 @@ function formatArtifactTitle(name: string): string {
   return name.replace(/\.(?:md|html?)$/i, "").replace(/[_-]+/g, " ");
 }
 
-function resolveArtifactInBrain(
+export function resolveArtifactInBrain(
   appDataDir: string,
   acpSessionId: string,
   artifactName: string,
@@ -69,7 +69,7 @@ function notFoundResponse(): Response {
   });
 }
 
-function renderSharedAppShell(artifactName: string): Response {
+function renderSharedAppShell(title: string): Response {
   const distDir = resolveWebDistDir();
   const indexPath = path.join(distDir, "index.html");
   if (!existsSync(indexPath)) {
@@ -78,7 +78,6 @@ function renderSharedAppShell(artifactName: string): Response {
       headers: { "Content-Type": "text/plain; charset=utf-8", ...NOINDEX_HEADERS },
     });
   }
-  const title = formatArtifactTitle(artifactName);
   const html = readFileSync(indexPath, "utf8")
     .replace(/<title>.*?<\/title>/i, `<title>${escapeHtml(title)}</title>\n    <meta name="robots" content="noindex, nofollow" />`)
     .replace(/(href|src)="\.\//gi, '$1="/s/_app/');
@@ -166,13 +165,17 @@ export function handlePublicShareRoutes(
     return notFoundResponse();
   }
 
+  const title =
+    ctx.store.getArtifactTitle(share.sessionId, share.artifactName) ??
+    formatArtifactTitle(share.artifactName);
+
   // GET /s/:shareId/data
   if (parts.length === 3 && parts[2] === "data") {
     const content = readFileSync(resolved, "utf8");
     const updatedAt = statSync(resolved).mtimeMs;
     return json({
       name: share.artifactName,
-      title: formatArtifactTitle(share.artifactName),
+      title,
       content,
       updatedAt,
     });
@@ -187,7 +190,7 @@ export function handlePublicShareRoutes(
     return staticResponse(Bun.file(resolved), "text/html; charset=utf-8", NOINDEX_HEADERS);
   }
 
-  return renderSharedAppShell(share.artifactName);
+  return renderSharedAppShell(title);
 }
 
 /**

@@ -190,6 +190,14 @@ export class Store {
       );
 
       CREATE INDEX IF NOT EXISTS idx_artifact_shares_session ON artifact_shares(session_id);
+
+      CREATE TABLE IF NOT EXISTS artifact_titles (
+        session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+        artifact_name TEXT NOT NULL,
+        title TEXT NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (session_id, artifact_name)
+      );
     `);
 
     // Migrate existing databases to add per-workspace columns.
@@ -1130,5 +1138,40 @@ export class Store {
   deleteArtifactShare(shareId: string): boolean {
     const res = this.db.query("DELETE FROM artifact_shares WHERE id = ?").run(shareId);
     return res.changes > 0;
+  }
+
+  setArtifactTitle(sessionId: string, artifactName: string, title: string | null): string | null {
+    const trimmed = title?.trim() ?? "";
+    if (!trimmed) {
+      this.db
+        .query("DELETE FROM artifact_titles WHERE session_id = ? AND artifact_name = ?")
+        .run(sessionId, artifactName);
+      return null;
+    }
+    this.db.run(
+      `INSERT INTO artifact_titles (session_id, artifact_name, title, updated_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(session_id, artifact_name) DO UPDATE SET title = excluded.title, updated_at = excluded.updated_at`,
+      [sessionId, artifactName, trimmed, Date.now()],
+    );
+    return trimmed;
+  }
+
+  getArtifactTitle(sessionId: string, artifactName: string): string | null {
+    const row = this.db
+      .query<{ title: string }, [string, string]>(
+        "SELECT title FROM artifact_titles WHERE session_id = ? AND artifact_name = ?",
+      )
+      .get(sessionId, artifactName);
+    return row?.title ?? null;
+  }
+
+  getArtifactTitles(sessionId: string): Map<string, string> {
+    const rows = this.db
+      .query<{ artifact_name: string; title: string }, [string]>(
+        "SELECT artifact_name, title FROM artifact_titles WHERE session_id = ?",
+      )
+      .all(sessionId);
+    return new Map(rows.map((r) => [r.artifact_name, r.title]));
   }
 }
