@@ -431,7 +431,7 @@ if (process.platform === "win32") {
 }
 
 app.whenReady().then(() => {
-  // Strip default Reload / Force Reload menu accelerators so Ctrl+R reaches the renderer.
+  // Strip default Reload / Force Reload and Minimize (Ctrl+M) menu accelerators so they reach the renderer.
   Menu.setApplicationMenu(
     Menu.buildFromTemplate([
       ...(process.platform === "darwin" ? [{ role: "appMenu" as const }] : []),
@@ -448,7 +448,18 @@ app.whenReady().then(() => {
           { role: "togglefullscreen" },
         ],
       },
-      { role: "windowMenu" },
+      {
+        label: "Window",
+        submenu: [
+          {
+            label: "Minimize",
+            click: (_item, win) => {
+              (win as BrowserWindow | undefined)?.minimize();
+            },
+          },
+          { role: "close" },
+        ],
+      },
     ]),
   );
   void createWindow();

@@ -626,13 +626,22 @@ export const ReviewView = memo(function ReviewView({
   );
 
   // Keyboard navigation in Review mode:
-  // j/k (or ←/→) next/prev file, ↑/↓ & PgUp/PgDn scroll feed, Enter collapse file, Ctrl+Enter collapse all, o open focused file, r refresh
+  // j/k (or ←/→) next/prev file, ↑/↓ & PgUp/PgDn scroll feed, Enter collapse file, Ctrl+Enter collapse all, Ctrl+Alt+M merge, o open focused file, r refresh
   useEffect(() => {
     if (hidden) {
       return;
     }
     const onKeyDown = (e: KeyboardEvent) => {
       if (isTypingTarget(e.target)) {
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && e.altKey && !e.shiftKey && e.key.toLowerCase() === "m") {
+        if (!primaryJjRepo || !canCommitJj || committing || loadingRepos) {
+          return;
+        }
+        e.preventDefault();
+        void handleCommitToMain();
         return;
       }
 
@@ -730,6 +739,10 @@ export const ReviewView = memo(function ReviewView({
     loadRepos,
     loadLog,
     primaryJjRepo,
+    canCommitJj,
+    committing,
+    loadingRepos,
+    handleCommitToMain,
     logScope,
     logCommits,
     selectedRev,
@@ -798,7 +811,7 @@ export const ReviewView = memo(function ReviewView({
             <button
               type="button"
               className="secondary-btn"
-              title={`Rebase ${selectedCommit ? selectedCommit.changeId : "@"} onto ${primaryJjRepo.baseBranch ?? "main"}, move bookmark, push, and update`}
+              title={`Rebase ${selectedCommit ? selectedCommit.changeId : "@"} onto ${primaryJjRepo.baseBranch ?? "main"}, move bookmark, push, and update (Ctrl+Alt+M)`}
               onClick={() => void handleCommitToMain()}
               disabled={committing || loadingRepos}
             >
