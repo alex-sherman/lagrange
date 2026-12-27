@@ -134,7 +134,7 @@ export async function handleSessionRoutes(
           workspaceId: targetWorkspaceId,
           title: sessionTitle,
           initialConfig: body.initialConfig,
-          cwd: sessionCwd ?? source.cwd,
+          cwd: sessionCwd ?? (source.workspaceId === targetWorkspaceId ? source.cwd : null),
           lockTitle: Boolean(body.lockTitle && sessionTitle?.trim()),
         });
         if (!session) {

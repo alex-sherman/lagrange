@@ -133,18 +133,21 @@ export function useWorkspaceSessions({
     [workspaces],
   );
 
-  const draftForkSessions = useMemo(() => {
-    const targetWsId = draftWorkspaceId ?? generalWorkspaceId;
-    if (!targetWsId) {
-      return [];
-    }
-    return sessions.filter((s) => !s.archived && s.workspaceId === targetWsId);
-  }, [sessions, draftWorkspaceId, generalWorkspaceId]);
-
   const draftForkSession = useMemo(
     () => (draftForkSessionId ? (sessions.find((s) => s.id === draftForkSessionId) ?? null) : null),
     [sessions, draftForkSessionId],
   );
+
+  const draftForkSessions = useMemo(() => {
+    const targetWsId = draftWorkspaceId ?? generalWorkspaceId;
+    const scoped = targetWsId
+      ? sessions.filter((s) => !s.archived && s.workspaceId === targetWsId)
+      : [];
+    if (draftForkSession && !scoped.some((s) => s.id === draftForkSession.id)) {
+      return [draftForkSession, ...scoped];
+    }
+    return scoped;
+  }, [sessions, draftWorkspaceId, generalWorkspaceId, draftForkSession]);
 
   const draftConfigOptions = useMemo(() => {
     const base =
@@ -378,7 +381,6 @@ export function useWorkspaceSessions({
 
   const handleSelectDraftWorkspace = useCallback((workspaceId: string | null) => {
     setDraftWorkspaceId(workspaceId);
-    setDraftForkSessionId(null);
   }, []);
 
   const handleNewSession = useCallback(
