@@ -31,16 +31,19 @@ interface MarkdownProps {
   text: string;
   onOpenArtifact?: (artifactName: string) => void;
   resolveImageSrc?: (src: string) => string;
+  resolveLinkHref?: (href: string) => string | null;
 }
 
 function MarkdownCarousel({
   slides,
   onOpenArtifact,
   resolveImageSrc,
+  resolveLinkHref,
 }: {
   slides: string[];
   onOpenArtifact?: (artifactName: string) => void;
   resolveImageSrc?: (src: string) => string;
+  resolveLinkHref?: (href: string) => string | null;
 }) {
   const [idx, setIdx] = useState(0);
   const safeIdx = Math.min(idx, Math.max(0, slides.length - 1));
@@ -54,6 +57,7 @@ function MarkdownCarousel({
           text={current}
           onOpenArtifact={onOpenArtifact}
           resolveImageSrc={resolveImageSrc}
+          resolveLinkHref={resolveLinkHref}
         />
         {imgCaptionMatch?.[1] && (
           <div className="md-carousel-caption">{imgCaptionMatch[1]}</div>
@@ -121,12 +125,15 @@ export const Markdown = React.memo(function Markdown({
   text,
   onOpenArtifact,
   resolveImageSrc,
+  resolveLinkHref,
 }: MarkdownProps) {
   const platform = usePlatform();
   const onOpenArtifactRef = useRef(onOpenArtifact);
   onOpenArtifactRef.current = onOpenArtifact;
   const resolveImageSrcRef = useRef(resolveImageSrc);
   resolveImageSrcRef.current = resolveImageSrc;
+  const resolveLinkHrefRef = useRef(resolveLinkHref);
+  resolveLinkHrefRef.current = resolveLinkHref;
 
   const components = useMemo<Components>(
     () => ({
@@ -135,6 +142,24 @@ export const Markdown = React.memo(function Markdown({
           const decoded = decodeURIComponent(href.replace(/^file:\/\//i, ""));
           const [withoutHash, hash] = decoded.split("#");
           let filePath = (withoutHash ?? "").replace(/^\/+([A-Za-z]:\/)/, "$1");
+          const resolvedHref = resolveLinkHrefRef.current
+            ? resolveLinkHrefRef.current(href)
+            : null;
+          if (resolvedHref) {
+            const fileName = filePath.split(/[\\/]/).pop();
+            const isDownload = /\.stl$/i.test(filePath);
+            return (
+              <a
+                href={resolvedHref}
+                className="md-link"
+                target="_blank"
+                rel="noreferrer"
+                download={isDownload && fileName ? fileName : undefined}
+              >
+                {children}
+              </a>
+            );
+          }
           let lineNum: number | undefined;
           if (hash) {
             const hashMatch = /^L?(\d+)/i.exec(hash);
@@ -231,6 +256,9 @@ export const Markdown = React.memo(function Markdown({
                 onOpenArtifact={(name) => onOpenArtifactRef.current?.(name)}
                 resolveImageSrc={(src) =>
                   resolveImageSrcRef.current ? resolveImageSrcRef.current(src) : src
+                }
+                resolveLinkHref={(href) =>
+                  resolveLinkHrefRef.current ? resolveLinkHrefRef.current(href) : null
                 }
               />
             );

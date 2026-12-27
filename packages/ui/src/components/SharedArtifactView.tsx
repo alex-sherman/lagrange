@@ -6,6 +6,8 @@ import { resolveSessionAssetSrc } from "../utils";
 import { HtmlPreviewBlock } from "./HtmlPreviewBlock";
 import { Markdown } from "./Markdown";
 
+const SHAREABLE_ASSET_EXT_RE = /\.(?:png|jpe?g|webp|gif|svg|stl)$/i;
+
 interface SharedArtifactData {
   name: string;
   title: string;
@@ -45,17 +47,40 @@ function SharedArtifactInner({ shareId }: { shareId: string }) {
     };
   }, [shareId]);
 
+  const buildAssetUrl = useCallback(
+    (name: string): string =>
+      `/s/${encodeURIComponent(shareId)}/asset?name=${encodeURIComponent(name)}${
+        data?.updatedAt ? `&v=${data.updatedAt}` : ""
+      }`,
+    [shareId, data?.updatedAt],
+  );
+
   const resolveImageSrc = useCallback(
     (src: string): string =>
-      resolveSessionAssetSrc(
-        (_sid, name) =>
-          `/s/${encodeURIComponent(shareId)}/asset?name=${encodeURIComponent(name)}${
-            data?.updatedAt ? `&v=${data.updatedAt}` : ""
-          }`,
-        shareId,
-        src,
-      ),
-    [shareId, data?.updatedAt],
+      resolveSessionAssetSrc((_sid, name) => buildAssetUrl(name), shareId, src),
+    [buildAssetUrl, shareId],
+  );
+
+  const resolveLinkHref = useCallback(
+    (href: string): string | null => {
+      const normalized = href
+        .trim()
+        .replace(/^file:\/\//i, "")
+        .replace(/\\/g, "/")
+        .replace(/^\/+([A-Za-z]:\/)/, "$1");
+      const brainMatch = /\/brain\/[^/]+\/([^?#]+)/i.exec(normalized);
+      if (!brainMatch) {
+        return null;
+      }
+      let rel = brainMatch[1]!;
+      try {
+        rel = decodeURIComponent(rel);
+      } catch {
+        // Keep raw path when not percent-encoded
+      }
+      return SHAREABLE_ASSET_EXT_RE.test(rel) ? buildAssetUrl(rel) : null;
+    },
+    [buildAssetUrl],
   );
 
   if (errorMsg) {
@@ -88,7 +113,11 @@ function SharedArtifactInner({ shareId }: { shareId: string }) {
       }}
     >
       <article className="artifact-article" style={{ maxWidth: 860, margin: "0 auto" }}>
-        <Markdown text={data.content} resolveImageSrc={resolveImageSrc} />
+        <Markdown
+          text={data.content}
+          resolveImageSrc={resolveImageSrc}
+          resolveLinkHref={resolveLinkHref}
+        />
       </article>
     </div>
   );
