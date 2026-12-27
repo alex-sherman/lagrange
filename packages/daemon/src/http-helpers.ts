@@ -7,7 +7,7 @@ const WEB_DIST_DIR = path.resolve(import.meta.dir, "../../web/dist");
 const MOBILE_DIST_DIR = path.resolve(import.meta.dir, "../../mobile/dist");
 const FAVICON_ICO_PATH = path.resolve(import.meta.dir, "../../../assets/lagrange-icon.ico");
 
-function resolveWebDistDir(): string {
+export function resolveWebDistDir(): string {
   return existsSync(path.join(WEB_DIST_DIR, "index.html")) ? WEB_DIST_DIR : MOBILE_DIST_DIR;
 }
 
@@ -24,6 +24,7 @@ export const STATIC_CONTENT_TYPES: Record<string, string> = {
   ".gif": "image/gif",
   ".md": "text/markdown; charset=utf-8",
   ".svg": "image/svg+xml",
+  ".stl": "model/stl",
   ".ico": "image/x-icon",
 };
 

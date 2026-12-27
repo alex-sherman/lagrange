@@ -14,6 +14,7 @@ import {
 } from "../http-helpers";
 import { generateTitleForPrompt, toWorktreeSlug } from "../title-generator";
 import { truncateTitle } from "../utils";
+import { handleSessionShareRoutes } from "./shares";
 import type { RouteContext } from "./types";
 
 function sessionOrNotFound(session: SessionSummary | null): Response {
@@ -213,6 +214,11 @@ export async function handleSessionRoutes(
       ? listSessionArtifactsOnDisk(config.appDataDir, session.acpSessionId)
       : [];
     return json({ artifacts, etag });
+  }
+
+  const shareRouteRes = await handleSessionShareRoutes(req, url, parts, ctx, sessionId);
+  if (shareRouteRes) {
+    return shareRouteRes;
   }
 
   // /sessions/:id/artifacts/file?name=<filename-or-workspace-path>

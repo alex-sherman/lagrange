@@ -50,6 +50,19 @@ export interface SessionArtifact {
   content: string;
 }
 
+export interface ArtifactShare {
+  id: string;
+  sessionId: string;
+  artifactName: string;
+  createdAt: number;
+}
+
+export interface ArtifactShareResponse {
+  share: ArtifactShare;
+  path: string;
+  url: string;
+}
+
 export interface SessionSummary {
   id: string;
   workspaceId: string;

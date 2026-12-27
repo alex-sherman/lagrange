@@ -1,0 +1,109 @@
+import { useCallback, useEffect, useState } from "react";
+import { errorMessage } from "@lagrange/shared";
+import { PlatformProvider, type PlatformAdapter } from "../platform";
+import { useTheme } from "../theme";
+import { resolveSessionAssetSrc } from "../utils";
+import { HtmlPreviewBlock } from "./HtmlPreviewBlock";
+import { Markdown } from "./Markdown";
+
+interface SharedArtifactData {
+  name: string;
+  title: string;
+  content: string;
+  updatedAt: number;
+}
+
+function SharedArtifactInner({ shareId }: { shareId: string }) {
+  useTheme();
+  const [data, setData] = useState<SharedArtifactData | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    setData(null);
+    setErrorMsg(null);
+    fetch(`/s/${encodeURIComponent(shareId)}/data`, { cache: "no-store" })
+      .then(async (res) => {
+        if (!res.ok) {
+          throw new Error(res.status === 404 ? "Shared artifact not found." : `HTTP ${res.status}`);
+        }
+        return (await res.json()) as SharedArtifactData;
+      })
+      .then((payload) => {
+        if (!cancelled) {
+          setData(payload);
+          document.title = payload.title;
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setErrorMsg(errorMessage(err));
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [shareId]);
+
+  const resolveImageSrc = useCallback(
+    (src: string): string =>
+      resolveSessionAssetSrc(
+        (_sid, name) =>
+          `/s/${encodeURIComponent(shareId)}/asset?name=${encodeURIComponent(name)}${
+            data?.updatedAt ? `&v=${data.updatedAt}` : ""
+          }`,
+        shareId,
+        src,
+      ),
+    [shareId, data?.updatedAt],
+  );
+
+  if (errorMsg) {
+    return (
+      <div className="empty-state" style={{ minHeight: "100vh" }}>
+        <div>{errorMsg}</div>
+      </div>
+    );
+  }
+
+  if (!data) {
+    return (
+      <div className="empty-state" style={{ minHeight: "100vh" }}>
+        <div>Loading...</div>
+      </div>
+    );
+  }
+
+  if (/\.html?$/i.test(data.name)) {
+    return <HtmlPreviewBlock html={data.content} label={data.name} fullHeight />;
+  }
+
+  return (
+    <div
+      style={{
+        height: "100vh",
+        overflowY: "auto",
+        background: "var(--bg)",
+        padding: "36px 24px 72px",
+      }}
+    >
+      <article className="artifact-article" style={{ maxWidth: 860, margin: "0 auto" }}>
+        <Markdown text={data.content} resolveImageSrc={resolveImageSrc} />
+      </article>
+    </div>
+  );
+}
+
+export function SharedArtifactView({
+  shareId,
+  platform,
+}: {
+  shareId: string;
+  platform: PlatformAdapter;
+}) {
+  return (
+    <PlatformProvider value={platform}>
+      <SharedArtifactInner shareId={shareId} />
+    </PlatformProvider>
+  );
+}

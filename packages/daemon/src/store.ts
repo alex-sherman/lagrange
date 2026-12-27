@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite";
 import crypto from "node:crypto";
 import path from "node:path";
 import type {
+  ArtifactShare,
   ConfigOption,
   ContextUsage,
   Schedule,
@@ -179,6 +180,16 @@ export class Store {
 
       CREATE INDEX IF NOT EXISTS idx_schedule_runs_schedule_started
         ON schedule_runs(schedule_id, started_at DESC);
+
+      CREATE TABLE IF NOT EXISTS artifact_shares (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+        artifact_name TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        UNIQUE(session_id, artifact_name)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_artifact_shares_session ON artifact_shares(session_id);
     `);
 
     // Migrate existing databases to add per-workspace columns.
@@ -1061,5 +1072,63 @@ export class Store {
       .query<ScheduleRunRow, [string]>("SELECT * FROM schedule_runs WHERE id = ?")
       .get(id);
     return row ? this.toScheduleRun(row) : null;
+  }
+
+  getOrCreateArtifactShare(sessionId: string, artifactName: string): ArtifactShare {
+    const existing = this.db
+      .query<{ id: string; session_id: string; artifact_name: string; created_at: number }, [string, string]>(
+        "SELECT id, session_id, artifact_name, created_at FROM artifact_shares WHERE session_id = ? AND artifact_name = ?",
+      )
+      .get(sessionId, artifactName);
+    if (existing) {
+      return {
+        id: existing.id,
+        sessionId: existing.session_id,
+        artifactName: existing.artifact_name,
+        createdAt: existing.created_at,
+      };
+    }
+    const id = crypto.randomBytes(16).toString("base64url");
+    const createdAt = Date.now();
+    this.db.run(
+      "INSERT INTO artifact_shares (id, session_id, artifact_name, created_at) VALUES (?, ?, ?, ?)",
+      [id, sessionId, artifactName, createdAt],
+    );
+    return { id, sessionId, artifactName, createdAt };
+  }
+
+  getArtifactShare(shareId: string): ArtifactShare | null {
+    const row = this.db
+      .query<{ id: string; session_id: string; artifact_name: string; created_at: number }, [string]>(
+        "SELECT id, session_id, artifact_name, created_at FROM artifact_shares WHERE id = ?",
+      )
+      .get(shareId);
+    return row
+      ? {
+          id: row.id,
+          sessionId: row.session_id,
+          artifactName: row.artifact_name,
+          createdAt: row.created_at,
+        }
+      : null;
+  }
+
+  listArtifactShares(sessionId: string): ArtifactShare[] {
+    return this.db
+      .query<{ id: string; session_id: string; artifact_name: string; created_at: number }, [string]>(
+        "SELECT id, session_id, artifact_name, created_at FROM artifact_shares WHERE session_id = ? ORDER BY created_at DESC",
+      )
+      .all(sessionId)
+      .map((row) => ({
+        id: row.id,
+        sessionId: row.session_id,
+        artifactName: row.artifact_name,
+        createdAt: row.created_at,
+      }));
+  }
+
+  deleteArtifactShare(shareId: string): boolean {
+    const res = this.db.query("DELETE FROM artifact_shares WHERE id = ?").run(shareId);
+    return res.changes > 0;
   }
 }

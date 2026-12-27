@@ -1,6 +1,8 @@
 import type {
   AccountQuota,
   AcpListedSession,
+  ArtifactShare,
+  ArtifactShareResponse,
   ChatBinding,
   ChatPlatform,
   ConfigOption,
@@ -575,6 +577,26 @@ export class LagrangeClient {
       q.set("v", String(version));
     }
     return `${this.baseUrl}/sessions/${sessionId}/artifacts/file?${q.toString()}`;
+  }
+
+  async shareArtifact(sessionId: string, name: string): Promise<ArtifactShareResponse> {
+    return this.request<ArtifactShareResponse>(`/sessions/${sessionId}/artifacts/share`, {
+      method: "POST",
+      body: JSON.stringify({ name }),
+    });
+  }
+
+  async listArtifactShares(sessionId: string): Promise<ArtifactShare[]> {
+    const res = await this.request<{ shares: ArtifactShare[] }>(
+      `/sessions/${sessionId}/artifacts/shares`,
+    );
+    return res.shares;
+  }
+
+  async revokeArtifactShare(sessionId: string, shareId: string): Promise<void> {
+    await this.request(`/sessions/${sessionId}/artifacts/shares/${shareId}`, {
+      method: "DELETE",
+    });
   }
 
   async getGitRepos(

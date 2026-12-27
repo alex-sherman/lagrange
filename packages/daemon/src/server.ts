@@ -30,6 +30,7 @@ import type { RemoteModule, RemoteRuntime, RemoteServerContext } from "./remote-
 import { handleConfigRoutes } from "./routes/config";
 import { handleScheduleRoutes } from "./routes/schedules";
 import { handleSessionRoutes } from "./routes/sessions";
+import { handlePublicShareRoutes } from "./routes/shares";
 import type { RouteContext } from "./routes/types";
 import { handleWorkspaceRoutes } from "./routes/workspaces";
 import { Scheduler } from "./scheduler";
@@ -453,6 +454,12 @@ export function startDaemonServer(options: {
         return webRes;
       }
 
+      const parts = url.pathname.split("/").filter(Boolean);
+      const shareRes = handlePublicShareRoutes(req, url, parts, routeCtx);
+      if (shareRes) {
+        return shareRes;
+      }
+
       if (!isAuthorized(req, url)) {
         return json({ error: "Unauthorized" }, 401);
       }
@@ -461,8 +468,6 @@ export function startDaemonServer(options: {
         const upgraded = srv.upgrade(req, { data: { subscriptions: new Set<string>() } });
         return upgraded ? undefined : new Response("WebSocket upgrade failed", { status: 400 });
       }
-
-      const parts = url.pathname.split("/").filter(Boolean);
 
       try {
         const routeRes =

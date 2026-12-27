@@ -1,6 +1,7 @@
 import { createRoot } from "react-dom/client";
 import {
   App,
+  SharedArtifactView,
   daemonInfoToConnection,
   loadStoredConnection,
   type DaemonConnection,
@@ -83,5 +84,12 @@ const webPlatform: PlatformAdapter = {
 
 const rootEl = document.getElementById("root");
 if (rootEl) {
-  createRoot(rootEl).render(<App platform={webPlatform} />);
+  const shareMatch = /^\/s\/([^/]+)\/?$/.exec(window.location.pathname);
+  if (shareMatch) {
+    createRoot(rootEl).render(
+      <SharedArtifactView shareId={decodeURIComponent(shareMatch[1]!)} platform={webPlatform} />,
+    );
+  } else {
+    createRoot(rootEl).render(<App platform={webPlatform} />);
+  }
 }
