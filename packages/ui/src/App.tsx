@@ -188,7 +188,7 @@ function AppInner({ platform }: AppProps) {
 
   const drawers = useMobileDrawers({
     isCompact,
-    disabled: Boolean(modalMode),
+    disabled: Boolean(modalMode) || reviewVisible,
     sidebarOpen,
     artifactsOpen: artifacts.artifactsOpen && !reviewVisible,
     hasActiveSession: Boolean(ws.activeSessionId),

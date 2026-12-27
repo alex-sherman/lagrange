@@ -7,6 +7,7 @@ import {
   type Workspace,
 } from "@lagrange/shared";
 import type { LagrangeClient } from "../api";
+import { useMobileDrawers } from "../hooks/useMobileDrawers";
 import { usePlatform } from "../platform";
 import { handleScrollKey, isTypingTarget } from "../utils";
 import { ReviewFileCard } from "./ReviewFileCard";
@@ -753,6 +754,13 @@ export const ReviewView = memo(function ReviewView({
   const hasCommitLog = Boolean(primaryJjRepo && logCommits.length > 0);
   const canShowSidebar = flatFiles.length > 0 || hasCommitLog;
 
+  const treeDrawer = useMobileDrawers({
+    isCompact: compact,
+    disabled: !canShowSidebar,
+    sidebarOpen: treeOpen,
+    onSetSidebarOpen: setTreeOpen,
+  });
+
   return (
     <div
       className={`review-view${compact ? " compact" : ""}`}
@@ -829,9 +837,34 @@ export const ReviewView = memo(function ReviewView({
         </div>
       </div>
 
-      <div className="review-body">
-        {treeOpen && canShowSidebar && (
+      <div
+        className="review-body"
+        onTouchStart={treeDrawer.handleTouchStart}
+        onTouchMove={treeDrawer.handleTouchMove}
+        onTouchEnd={treeDrawer.handleTouchEnd}
+        onTouchCancel={treeDrawer.handleTouchEnd}
+      >
+        {compact && canShowSidebar && (treeOpen || treeDrawer.anyDrawerDragging) && (
+          <div
+            className={`sidebar-backdrop review-tree-backdrop${treeDrawer.anyDrawerDragging ? " dragging" : ""}`}
+            style={{ opacity: treeDrawer.backdropOpacity }}
+            onClick={() => setTreeOpen(false)}
+            aria-hidden="true"
+          />
+        )}
+        {canShowSidebar && (compact || treeOpen) && (
           <ReviewFileTree
+            className={
+              compact
+                ? `${treeOpen ? "open" : ""}${treeDrawer.sidebarDragPx !== null ? " dragging" : ""}`.trim()
+                : undefined
+            }
+            style={
+              compact && treeDrawer.sidebarDragPx !== null
+                ? { transform: `translateX(${treeDrawer.sidebarDragPx - treeDrawer.drawerWidth}px)` }
+                : undefined
+            }
+            ariaHidden={compact && !treeOpen}
             repoTrees={repoTrees}
             focusedIdx={focusedIdx}
             collapsedDirs={collapsedDirs}

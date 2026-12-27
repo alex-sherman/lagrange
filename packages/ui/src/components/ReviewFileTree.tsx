@@ -84,6 +84,9 @@ function CommitGraphSvg({ row, laneCount }: { row: CommitGraphRow; laneCount: nu
 }
 
 interface ReviewFileTreeProps {
+  className?: string;
+  style?: React.CSSProperties;
+  ariaHidden?: boolean;
   repoTrees: Array<{ repo: GitRepoSummary; nodes: DiffTreeNode[] }>;
   focusedIdx: number;
   collapsedDirs: Record<string, boolean>;
@@ -107,6 +110,9 @@ interface ReviewFileTreeProps {
 }
 
 export function ReviewFileTree({
+  className,
+  style,
+  ariaHidden,
   repoTrees,
   focusedIdx,
   collapsedDirs,
@@ -157,8 +163,10 @@ export function ReviewFileTree({
 
   return (
     <aside
-      className={`review-tree${commitLog ? " has-commits" : ""}`}
+      className={`review-tree${commitLog ? " has-commits" : ""}${className ? ` ${className}` : ""}`}
+      style={style}
       aria-label="Changed files"
+      aria-hidden={ariaHidden || undefined}
     >
       <div className="review-tree-files">
         {repoTrees.length === 0 ? (

@@ -5,18 +5,18 @@ interface UseMobileDrawersOptions {
   isCompact: boolean;
   disabled: boolean;
   sidebarOpen: boolean;
-  artifactsOpen: boolean;
-  hasActiveSession: boolean;
+  artifactsOpen?: boolean;
+  hasActiveSession?: boolean;
   onSetSidebarOpen: (open: boolean) => void;
-  onSetArtifactsOpen: (open: boolean) => void;
+  onSetArtifactsOpen?: (open: boolean) => void;
 }
 
 export function useMobileDrawers({
   isCompact,
   disabled,
   sidebarOpen,
-  artifactsOpen,
-  hasActiveSession,
+  artifactsOpen = false,
+  hasActiveSession = false,
   onSetSidebarOpen,
   onSetArtifactsOpen,
 }: UseMobileDrawersOptions) {
@@ -114,7 +114,7 @@ export function useMobileDrawers({
           if (document.activeElement instanceof HTMLElement) {
             document.activeElement.blur();
           }
-        } else if (hasActiveSession) {
+        } else if (hasActiveSession && onSetArtifactsOpen) {
           s.action = "open-artifacts";
           if (document.activeElement instanceof HTMLElement) {
             document.activeElement.blur();
@@ -143,7 +143,7 @@ export function useMobileDrawers({
         setArtifactsDragPx(Math.max(0, Math.min(s.artifactsWidth, base - dx)));
       }
     },
-    [sidebarOpen, artifactsOpen, hasActiveSession],
+    [sidebarOpen, artifactsOpen, hasActiveSession, onSetArtifactsOpen],
   );
 
   const handleTouchEnd = useCallback(() => {
@@ -171,7 +171,7 @@ export function useMobileDrawers({
         s.action === "open-artifacts"
           ? finalOffset > s.artifactsWidth * 0.28 || s.velocity < -0.35
           : !(finalOffset < s.artifactsWidth * 0.72 || s.velocity > 0.35);
-      onSetArtifactsOpen(shouldOpen);
+      onSetArtifactsOpen?.(shouldOpen);
       setArtifactsDragPx(null);
     }
   }, [onSetSidebarOpen, onSetArtifactsOpen]);
