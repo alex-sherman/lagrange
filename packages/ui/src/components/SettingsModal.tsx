@@ -173,14 +173,18 @@ export function SettingsModal({
   const [saving, setSaving] = useState(false);
   const [restarting, setRestarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [showSecrets, setShowSecrets] = useState(false);
   const [accentDraft, setAccentDraft] = useState(accent);
+  const [inboxModeDraft, setInboxModeDraft] = useState(inboxMode);
   const [projectData, setProjectData] = useState<ProjectsSettingsResponse | null>(null);
 
   useEffect(() => {
     setAccentDraft(accent);
   }, [accent]);
+
+  useEffect(() => {
+    setInboxModeDraft(inboxMode);
+  }, [inboxMode]);
   const [selectedProjectId, setSelectedProjectId] = useState<string>(
     activeWorkspaceId ?? "__global__",
   );
@@ -253,7 +257,6 @@ export function SettingsModal({
   const handleSave = async () => {
     setSaving(true);
     setError(null);
-    setStatusMsg(null);
     try {
       const parsedEnv = parseEnvText(acpEnvText);
       if (parsedEnv.error) {
@@ -285,13 +288,12 @@ export function SettingsModal({
       }
       const res = await client.updateConfig(patch);
       onConfigSaved?.(res.config);
+      if (inboxModeDraft !== inboxMode) {
+        onChangeInboxMode(inboxModeDraft);
+      }
       setDiscordDirty(false);
       setSlackDirty(false);
-      setStatusMsg(
-        res.restartRequired
-          ? "Saved — restart the daemon to apply chat bridge changes."
-          : "Saved.",
-      );
+      onClose();
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -442,8 +444,8 @@ export function SettingsModal({
               <label className="settings-checkbox">
                 <input
                   type="checkbox"
-                  checked={inboxMode}
-                  onChange={(e) => onChangeInboxMode(e.target.checked)}
+                  checked={inboxModeDraft}
+                  onChange={(e) => setInboxModeDraft(e.target.checked)}
                 />
                 <span>Inbox mode</span>
               </label>
@@ -787,7 +789,6 @@ export function SettingsModal({
           )}
 
           {error && <div className="connect-error">{error}</div>}
-          {statusMsg && <div className="settings-status">{statusMsg}</div>}
         </div>
 
         <div className="settings-footer">
