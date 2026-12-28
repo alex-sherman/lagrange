@@ -17,6 +17,8 @@ import type { PlatformAdapter } from "../platform";
 import { readStorage, writeStorage } from "../utils";
 import { INITIAL_MESSAGE_LIMIT } from "./useSessionEvents";
 
+const ACTIVE_SESSION_STORAGE_KEY = "lagrange:activeSessionId";
+
 export function groupChatBindings(list: ChatBinding[]): Record<string, ChatBinding[]> {
   const map: Record<string, ChatBinding[]> = {};
   for (const b of list) {
@@ -93,6 +95,7 @@ export function useWorkspaceSessions({
 
   const activeSessionIdRef = useRef<string | null>(null);
   activeSessionIdRef.current = activeSessionId;
+  const hasHydratedRef = useRef(false);
   const onBootErrorRef = useRef(onBootError);
   onBootErrorRef.current = onBootError;
 
@@ -219,6 +222,7 @@ export function useWorkspaceSessions({
 
   // Subscribe to workspace/session WebSocket events and hydrate initial snapshot
   useEffect(() => {
+    hasHydratedRef.current = false;
     setWorkspaces([]);
     setSessions([]);
     setActiveSessionId(null);
@@ -312,9 +316,10 @@ export function useWorkspaceSessions({
         if (cancelled) {
           return;
         }
-        const savedSessionId = readStorage(sessionStorage, "lagrange:activeSessionId");
+        const savedSessionId = readStorage(localStorage, ACTIVE_SESSION_STORAGE_KEY);
         const restored = savedSessionId ? sessList.find((s) => s.id === savedSessionId) : undefined;
         const firstActive = restored ?? sessList.find((s) => !s.archived) ?? sessList[0];
+        hasHydratedRef.current = true;
         if (firstActive) {
           setActiveSessionId(firstActive.id);
         }
@@ -358,7 +363,10 @@ export function useWorkspaceSessions({
   }, [client, activeSessionId, draftWorkspaceId]);
 
   useEffect(() => {
-    writeStorage(sessionStorage, "lagrange:activeSessionId", activeSessionId);
+    if (!hasHydratedRef.current) {
+      return;
+    }
+    writeStorage(localStorage, ACTIVE_SESSION_STORAGE_KEY, activeSessionId);
   }, [activeSessionId]);
 
   const handleAddWorkspace = useCallback(async () => {
