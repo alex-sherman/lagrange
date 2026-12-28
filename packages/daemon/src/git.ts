@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
 import path from "node:path";
 import {
   buildUntrackedSideBySide,
+  getImageMimeType,
   isLikelyBinaryPath,
   parseUnifiedDiffToSideBySide,
   type GitCommitSummary,
@@ -13,7 +14,7 @@ import {
   type WorkspaceVcsStatus,
   type WorkspaceWorktree,
 } from "@lagrange/shared";
-import { runProcess, type ProcessResult } from "./proc";
+import { runProcess, runProcessBuffer, type ProcessResult } from "./proc";
 import { geminiPath, isHomeDir, pathKey } from "./utils";
 
 const SKIP_DIRS = new Set([
@@ -36,6 +37,7 @@ const SKIP_DIRS = new Set([
 ]);
 
 const MAX_UNTRACKED_BYTES = 1024 * 1024; // 1 MiB cap for untracked file preview
+const MAX_IMAGE_DIFF_BYTES = 15 * 1024 * 1024; // 15 MiB cap for image diff blobs
 const VCS_TIMEOUT_MS = 12_000;
 
 function hasMarker(dir: string, marker: ".git" | ".jj"): boolean {
@@ -1011,6 +1013,112 @@ export async function getGitFileDiff(
   const res = await runGit(absRepo, args);
   const parsed = parseUnifiedDiffToSideBySide(res.stdout);
   return { ...base, ...parsed };
+}
+
+export async function getGitFileBlob(
+  repoPath: string,
+  filePath: string,
+  side: "before" | "after",
+  section: GitFileSection = "unstaged",
+  oldPath?: string,
+  baseRev?: string,
+  rev?: string,
+): Promise<
+  { ok: true; data: Buffer; mimeType: string } | { ok: false; status: number; error: string }
+> {
+  const mimeType = getImageMimeType(filePath);
+  if (!mimeType) {
+    return { ok: false, status: 400, error: "Not a supported image file" };
+  }
+  const absRepo = path.resolve(repoPath);
+  const targetRel = side === "before" && oldPath ? oldPath : filePath;
+  const absTarget = path.resolve(absRepo, targetRel);
+  const relCheck = path.relative(absRepo, absTarget);
+  if (relCheck.startsWith("..") || path.isAbsolute(relCheck)) {
+    return { ok: false, status: 403, error: "Path escapes repository root" };
+  }
+
+  if (section === "working" || hasMarker(absRepo, ".jj")) {
+    const targetRev =
+      side === "after" ? rev?.trim() || "@" : rev?.trim() ? `${rev.trim()}-` : baseRev?.trim() || "@-";
+    const res = await runProcessBuffer(
+      "jj",
+      [
+        "--no-pager",
+        "--color=never",
+        "-R",
+        absRepo,
+        "file",
+        "show",
+        "--ignore-working-copy",
+        "-r",
+        targetRev,
+        formatJjFileset(targetRel),
+      ],
+      {
+        cwd: absRepo,
+        label: "jj",
+        timeoutMs: VCS_TIMEOUT_MS,
+        maxBytes: MAX_IMAGE_DIFF_BYTES,
+        env: { ...process.env, PAGER: "cat" },
+      },
+    );
+    if (res.tooLarge) {
+      return { ok: false, status: 413, error: "Image exceeds size limit" };
+    }
+    if (res.code !== 0) {
+      if (!res.notFound || !hasMarker(absRepo, ".git")) {
+        return { ok: false, status: 404, error: "Image not found at revision" };
+      }
+    } else {
+      return { ok: true, data: res.stdout, mimeType };
+    }
+  }
+
+  const gitPath = targetRel.replace(/\\/g, "/");
+  if (side === "after" && section !== "staged") {
+    try {
+      const st = statSync(absTarget);
+      if (!st.isFile()) {
+        return { ok: false, status: 404, error: "Image not found" };
+      }
+      if (st.size > MAX_IMAGE_DIFF_BYTES) {
+        return { ok: false, status: 413, error: "Image exceeds size limit" };
+      }
+      const data = Buffer.from(await Bun.file(absTarget).arrayBuffer());
+      return { ok: true, data, mimeType };
+    } catch {
+      return { ok: false, status: 404, error: "Image not found" };
+    }
+  }
+
+  if (side === "before" && section === "untracked") {
+    return { ok: false, status: 404, error: "No previous version for untracked file" };
+  }
+
+  const spec =
+    side === "after" && section === "staged"
+      ? `:${gitPath}`
+      : section === "branch" && baseRev
+        ? `${baseRev}:${gitPath}`
+        : `HEAD:${gitPath}`;
+  const res = await runProcessBuffer(
+    "git",
+    ["--no-optional-locks", "-C", absRepo, "show", spec],
+    {
+      label: "git",
+      timeoutMs: VCS_TIMEOUT_MS,
+      maxBytes: MAX_IMAGE_DIFF_BYTES,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0" },
+    },
+  );
+  if (res.tooLarge) {
+    return { ok: false, status: 413, error: "Image exceeds size limit" };
+  }
+  if (res.code !== 0) {
+    return { ok: false, status: 404, error: "Image not found at revision" };
+  }
+  return { ok: true, data: res.stdout, mimeType };
 }
 
 function parseGitWorktreePorcelain(

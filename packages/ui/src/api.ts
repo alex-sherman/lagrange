@@ -683,6 +683,35 @@ export class LagrangeClient {
     return res.diff;
   }
 
+  getGitFileBlobUrl(
+    workspaceId: string,
+    repoPath: string,
+    filePath: string,
+    side: "before" | "after",
+    section: GitFileSection,
+    oldPath?: string,
+    baseRev?: string,
+    rev?: string,
+  ): string {
+    const q = new URLSearchParams({
+      repo: repoPath,
+      file: filePath,
+      side,
+      section,
+      token: this.connection.token,
+    });
+    if (oldPath) {
+      q.set("oldPath", oldPath);
+    }
+    if (baseRev) {
+      q.set("baseRev", baseRev);
+    }
+    if (rev) {
+      q.set("rev", rev);
+    }
+    return `${this.baseUrl}/workspaces/${workspaceId}/git/file-blob?${q.toString()}`;
+  }
+
   async commitJjToMain(
     workspaceId: string,
     repoPath: string,

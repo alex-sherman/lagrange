@@ -3,6 +3,7 @@ import { saveConfigPatch } from "../config";
 import {
   checkoutJjCommit,
   commitJjToMain,
+  getGitFileBlob,
   getGitFileDiff,
   getRepoLog,
   getWorkspaceGitRepos,
@@ -235,6 +236,31 @@ export async function handleWorkspaceRoutes(
       void ctx.refreshWorkspaceVcs(workspace.id);
     }
     return json(result);
+  }
+
+  // /workspaces/:id/git/file-blob
+  if (parts[2] === "git" && parts[3] === "file-blob" && req.method === "GET") {
+    const repoPath = url.searchParams.get("repo");
+    const filePath = url.searchParams.get("file");
+    const side = url.searchParams.get("side") === "before" ? "before" : "after";
+    if (!repoPath || !filePath) {
+      return json({ error: "repo and file are required" }, 400);
+    }
+    const section = (url.searchParams.get("section") ?? "unstaged") as GitFileSection;
+    const oldPath = url.searchParams.get("oldPath") ?? undefined;
+    const baseRev = url.searchParams.get("baseRev") ?? undefined;
+    const rev = url.searchParams.get("rev") ?? undefined;
+    const result = await getGitFileBlob(repoPath, filePath, side, section, oldPath, baseRev, rev);
+    if (!result.ok) {
+      return json({ error: result.error }, result.status);
+    }
+    return new Response(new Uint8Array(result.data), {
+      headers: {
+        "Content-Type": result.mimeType,
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+      },
+    });
   }
 
   // /workspaces/:id/git/diff

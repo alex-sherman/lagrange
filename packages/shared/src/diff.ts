@@ -22,6 +22,30 @@ export function isLikelyBinaryPath(filePath: string): boolean {
   return BINARY_EXTENSIONS.has(filePath.slice(dot).toLowerCase());
 }
 
+const IMAGE_MIME_TYPES: Record<string, string> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+  ".svg": "image/svg+xml",
+  ".ico": "image/x-icon",
+  ".bmp": "image/bmp",
+  ".avif": "image/avif",
+};
+
+export function getImageMimeType(filePath: string): string | null {
+  const dot = filePath.lastIndexOf(".");
+  if (dot === -1) {
+    return null;
+  }
+  return IMAGE_MIME_TYPES[filePath.slice(dot).toLowerCase()] ?? null;
+}
+
+export function isImagePath(filePath: string): boolean {
+  return getImageMimeType(filePath) !== null;
+}
+
 export interface ParsedDiff {
   hunks: SideBySideHunk[];
   additions: number;

@@ -65,6 +65,30 @@ function CommentEditor({
   );
 }
 
+function ImageDiffPane({
+  label,
+  src,
+  alt,
+}: {
+  label: string;
+  src: string;
+  alt: string;
+}) {
+  const [failed, setFailed] = useState(false);
+  return (
+    <div className="diff-image-pane">
+      <div className="diff-image-label">{label}</div>
+      <div className="diff-image-stage">
+        {failed ? (
+          <div className="diff-image-empty">Unavailable</div>
+        ) : (
+          <img src={src} alt={alt} loading="lazy" onError={() => setFailed(true)} />
+        )}
+      </div>
+    </div>
+  );
+}
+
 interface ReviewFileCardProps {
   fileKey: string;
   file: GitFileEntry;
@@ -74,6 +98,8 @@ interface ReviewFileCardProps {
   isCollapsed: boolean;
   diffLayout: "split" | "unified";
   entry?: DiffEntryState;
+  beforeImageUrl?: string | null;
+  afterImageUrl?: string | null;
   fileComments: ReviewComment[];
   draftTarget: CommentDraftTarget | null;
   editingCommentId: string | null;
@@ -105,6 +131,8 @@ export const ReviewFileCard = memo(function ReviewFileCard({
   isCollapsed,
   diffLayout,
   entry,
+  beforeImageUrl,
+  afterImageUrl,
   fileComments,
   draftTarget,
   editingCommentId,
@@ -288,7 +316,27 @@ export const ReviewFileCard = memo(function ReviewFileCard({
               {entry.error ?? "Failed to load diff"}
             </div>
           )}
-          {entry?.status === "loaded" && diff?.isBinary && (
+          {entry?.status === "loaded" && diff?.isBinary && (beforeImageUrl || afterImageUrl) && (
+            <div className="diff-image-grid">
+              {beforeImageUrl && (
+                <ImageDiffPane
+                  key={`before-${beforeImageUrl}`}
+                  label="Before"
+                  src={beforeImageUrl}
+                  alt={`Before ${displayPath}`}
+                />
+              )}
+              {afterImageUrl && (
+                <ImageDiffPane
+                  key={`after-${afterImageUrl}`}
+                  label="After"
+                  src={afterImageUrl}
+                  alt={`After ${displayPath}`}
+                />
+              )}
+            </div>
+          )}
+          {entry?.status === "loaded" && diff?.isBinary && !beforeImageUrl && !afterImageUrl && (
             <div className="diff-card-placeholder">Binary file — diff skipped.</div>
           )}
           {entry?.status === "loaded" && diff?.isTooLarge && (

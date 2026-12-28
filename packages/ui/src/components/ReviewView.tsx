@@ -2,6 +2,7 @@ import type React from "react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   errorMessage,
+  isImagePath,
   type GitCommitSummary,
   type GitRepoSummary,
   type Workspace,
@@ -1006,6 +1007,35 @@ export const ReviewView = memo(function ReviewView({
                   editingCommentId && fileComments.some((c) => c.id === editingCommentId)
                     ? editingCommentId
                     : null;
+                const showImageDiff = isImagePath(file.path);
+                const isAdded = file.status === "A" || file.status === "??" || file.section === "untracked";
+                const isDeleted = file.status === "D";
+                const beforeImageUrl =
+                  showImageDiff && !isAdded
+                    ? client.getGitFileBlobUrl(
+                        workspace.id,
+                        repo.absPath,
+                        file.path,
+                        "before",
+                        file.section,
+                        file.oldPath,
+                        repo.baseRev,
+                        repo.rev,
+                      )
+                    : null;
+                const afterImageUrl =
+                  showImageDiff && !isDeleted
+                    ? client.getGitFileBlobUrl(
+                        workspace.id,
+                        repo.absPath,
+                        file.path,
+                        "after",
+                        file.section,
+                        file.oldPath,
+                        repo.baseRev,
+                        repo.rev,
+                      )
+                    : null;
                 return (
                   <ReviewFileCard
                     key={key}
@@ -1017,6 +1047,8 @@ export const ReviewView = memo(function ReviewView({
                     isCollapsed={Boolean(collapsedKeys[key])}
                     diffLayout={diffLayout}
                     entry={diffsByKey[key]}
+                    beforeImageUrl={beforeImageUrl}
+                    afterImageUrl={afterImageUrl}
                     fileComments={fileComments}
                     draftTarget={cardDraftTarget}
                     editingCommentId={cardEditingCommentId}

@@ -130,6 +130,94 @@ export function runProcess(
   });
 }
 
+export interface ProcessBufferResult {
+  code: number;
+  stdout: Buffer;
+  stderr: string;
+  timedOut?: boolean;
+  tooLarge?: boolean;
+  notFound?: boolean;
+}
+
+export function runProcessBuffer(
+  bin: string,
+  args: string[],
+  options: RunProcessOptions & { maxBytes?: number } = {},
+): Promise<ProcessBufferResult> {
+  const timeoutMs = options.timeoutMs ?? 15_000;
+  const maxBytes = options.maxBytes ?? 15 * 1024 * 1024;
+  return new Promise((resolve) => {
+    const proc = spawn(bin, args, {
+      cwd: options.cwd,
+      env: options.env,
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: shouldHideChildWindow(),
+    });
+    const outChunks: Buffer[] = [];
+    const errChunks: Buffer[] = [];
+    let outBytes = 0;
+    let settled = false;
+
+    const finish = (res: ProcessBufferResult) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      resolve(res);
+    };
+
+    const timer = setTimeout(() => {
+      try {
+        proc.kill();
+      } catch {
+        // Ignore kill error
+      }
+      finish({
+        code: -1,
+        stdout: Buffer.alloc(0),
+        stderr: `${options.label ?? bin} command timed out`,
+        timedOut: true,
+      });
+    }, timeoutMs);
+
+    proc.stdout?.on("data", (d: Buffer) => {
+      outBytes += d.length;
+      if (outBytes > maxBytes) {
+        try {
+          proc.kill();
+        } catch {
+          // Ignore kill error
+        }
+        finish({
+          code: -1,
+          stdout: Buffer.alloc(0),
+          stderr: "Output exceeds size limit",
+          tooLarge: true,
+        });
+        return;
+      }
+      outChunks.push(d);
+    });
+    proc.stderr?.on("data", (d: Buffer) => errChunks.push(d));
+    proc.on("error", (err: NodeJS.ErrnoException) => {
+      finish({
+        code: -1,
+        stdout: Buffer.alloc(0),
+        stderr: err.message,
+        notFound: err.code === "ENOENT",
+      });
+    });
+    proc.on("close", (code) => {
+      finish({
+        code: code ?? -1,
+        stdout: Buffer.concat(outChunks),
+        stderr: Buffer.concat(errChunks).toString("utf8"),
+      });
+    });
+  });
+}
+
 export interface SpawnDetachedOptions {
   cwd?: string;
   env?: Record<string, string>;
