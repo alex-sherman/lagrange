@@ -150,7 +150,7 @@ export function runProcessBuffer(
     const proc = spawn(bin, args, {
       cwd: options.cwd,
       env: options.env,
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: [options.stdin !== undefined ? "pipe" : "ignore", "pipe", "pipe"],
       windowsHide: shouldHideChildWindow(),
     });
     const outChunks: Buffer[] = [];
@@ -215,6 +215,14 @@ export function runProcessBuffer(
         stderr: Buffer.concat(errChunks).toString("utf8"),
       });
     });
+
+    if (options.stdin !== undefined && proc.stdin) {
+      try {
+        proc.stdin.end(options.stdin);
+      } catch {
+        finish({ code: -1, stdout: Buffer.alloc(0), stderr: "Failed to write stdin" });
+      }
+    }
   });
 }
 

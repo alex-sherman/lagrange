@@ -1015,6 +1015,47 @@ export async function getGitFileDiff(
   return { ...base, ...parsed };
 }
 
+const GIT_LFS_POINTER_PREFIX = "version https://git-lfs.github.com/spec/v1";
+
+function isGitLfsPointer(data: Buffer): boolean {
+  return (
+    data.length > 0 &&
+    data.length < 1024 &&
+    data.subarray(0, GIT_LFS_POINTER_PREFIX.length).toString("utf8") === GIT_LFS_POINTER_PREFIX
+  );
+}
+
+async function resolveGitLfsBlob(
+  absRepo: string,
+  data: Buffer,
+  mimeType: string,
+): Promise<
+  { ok: true; data: Buffer; mimeType: string } | { ok: false; status: number; error: string }
+> {
+  if (!isGitLfsPointer(data)) {
+    return { ok: true, data, mimeType };
+  }
+  const smudged = await runProcessBuffer(
+    "git",
+    ["--no-optional-locks", "-C", absRepo, "lfs", "smudge"],
+    {
+      cwd: absRepo,
+      label: "git-lfs",
+      stdin: data.toString("utf8"),
+      timeoutMs: VCS_TIMEOUT_MS,
+      maxBytes: MAX_IMAGE_DIFF_BYTES,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0" },
+    },
+  );
+  if (smudged.tooLarge) {
+    return { ok: false, status: 413, error: "Image exceeds size limit" };
+  }
+  if (smudged.code !== 0 || smudged.stdout.length === 0 || isGitLfsPointer(smudged.stdout)) {
+    return { ok: false, status: 404, error: "Git LFS object unavailable" };
+  }
+  return { ok: true, data: smudged.stdout, mimeType };
+}
+
 export async function getGitFileBlob(
   repoPath: string,
   filePath: string,
@@ -1071,7 +1112,7 @@ export async function getGitFileBlob(
         return { ok: false, status: 404, error: "Image not found at revision" };
       }
     } else {
-      return { ok: true, data: res.stdout, mimeType };
+      return resolveGitLfsBlob(absRepo, res.stdout, mimeType);
     }
   }
 
@@ -1118,7 +1159,7 @@ export async function getGitFileBlob(
   if (res.code !== 0) {
     return { ok: false, status: 404, error: "Image not found at revision" };
   }
-  return { ok: true, data: res.stdout, mimeType };
+  return resolveGitLfsBlob(absRepo, res.stdout, mimeType);
 }
 
 function parseGitWorktreePorcelain(
