@@ -205,10 +205,10 @@ describe("jj repository discovery & parsing", () => {
     expect(formatJjFileset('weird"name.txt')).toBe('root-file:"weird\\"name.txt"');
   });
 
-  test("parses jj log records with multi-parent IDs and bookmarks", () => {
+  test("parses jj log records with multi-parent IDs, bookmarks, and conflicts", () => {
     const raw = [
-      ["abcd1234", "c1", "merge feature", "Dev", "2026-12-24 10:00:00", "main,topic", "true", "false", "true", "p1,p2"].join("\x1f"),
-      ["efgh5678", "p1", "", "Dev", "2026-12-24 09:00:00", "", "false", "true", "false", "p0"].join("\x1f"),
+      ["abcd1234", "c1", "merge feature", "Dev", "2026-12-24 10:00:00", "main,topic", "true", "false", "true", "p1,p2", "true"].join("\x1f"),
+      ["efgh5678", "p1", "", "Dev", "2026-12-24 09:00:00", "", "false", "true", "false", "p0", "false"].join("\x1f"),
     ].join("\x1e") + "\x1e";
 
     const parsed = parseJjLogOutput(raw);
@@ -224,6 +224,7 @@ describe("jj repository discovery & parsing", () => {
         isEmpty: false,
         isMutable: true,
         parentIds: ["p1", "p2"],
+        hasConflict: true,
       },
       {
         changeId: "efgh5678",

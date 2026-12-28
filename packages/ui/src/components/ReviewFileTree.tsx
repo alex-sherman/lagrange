@@ -232,7 +232,7 @@ export function ReviewFileTree({
                   type="button"
                   draggable={canDrag}
                   className={`review-commit-row${isActive ? " active" : ""}${isDragging ? " dragging" : ""}${isDropTarget ? " drop-target" : ""}`}
-                  title={`${c.changeId} (${c.commitId.slice(0, 8)}): ${c.description || "(no description)"}${canCheckout ? " — double-click to checkout" : ""}`}
+                  title={`${c.changeId} (${c.commitId.slice(0, 8)}): ${c.description || "(no description)"}${c.hasConflict ? " (conflict)" : ""}${canCheckout ? " — double-click to checkout" : ""}`}
                   onClick={() => commitLog.onSelectCommit(c.commitId)}
                   onDoubleClick={() => {
                     if (canCheckout) {
@@ -281,6 +281,9 @@ export function ReviewFileTree({
                   <span className={`rev-graph-desc${c.description ? "" : " empty"}`}>
                     {c.description || (c.isEmpty ? "(empty)" : "(no description)")}
                   </span>
+                  {c.hasConflict && (
+                    <span className="rev-graph-conflict">conflict</span>
+                  )}
                   {c.bookmarks.map((bm) => (
                     <span key={bm} className="rev-graph-bookmark">
                       {bm}

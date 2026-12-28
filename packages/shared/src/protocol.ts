@@ -198,6 +198,7 @@ export interface GitCommitSummary {
   isEmpty: boolean;
   isMutable: boolean;
   parentIds: string[];
+  hasConflict?: boolean;
 }
 
 export interface GitRepoSummary {

@@ -487,10 +487,12 @@ export function parseJjLogOutput(raw: string): GitCommitSummary[] {
       isEmptyRaw = "",
       isMutableRaw = "",
       parentsRaw = "",
+      hasConflictRaw = "",
     ] = fields;
     if (!commitId.trim()) {
       continue;
     }
+    const hasConflict = hasConflictRaw.trim() === "true";
     commits.push({
       changeId: changeId.trim(),
       commitId: commitId.trim(),
@@ -508,6 +510,7 @@ export function parseJjLogOutput(raw: string): GitCommitSummary[] {
         .split(",")
         .map((p) => p.trim())
         .filter(Boolean),
+      ...(hasConflict ? { hasConflict: true } : {}),
     });
   }
   return commits;
@@ -527,7 +530,7 @@ export async function getRepoLog(
   const revset = scope === "history" ? "all()" : "ancestors(mutable(), 2)";
   const fetchLimit = offset + limit + 1;
   const template =
-    'change_id.shortest(8) ++ "\\x1f" ++ commit_id ++ "\\x1f" ++ description.first_line() ++ "\\x1f" ++ author.name() ++ "\\x1f" ++ committer.timestamp() ++ "\\x1f" ++ local_bookmarks.map(|b| b.name()).join(",") ++ "\\x1f" ++ current_working_copy ++ "\\x1f" ++ empty ++ "\\x1f" ++ !immutable ++ "\\x1f" ++ parents.map(|p| p.commit_id()).join(",") ++ "\\x1e"';
+    'change_id.shortest(8) ++ "\\x1f" ++ commit_id ++ "\\x1f" ++ description.first_line() ++ "\\x1f" ++ author.name() ++ "\\x1f" ++ committer.timestamp() ++ "\\x1f" ++ local_bookmarks.map(|b| b.name()).join(",") ++ "\\x1f" ++ current_working_copy ++ "\\x1f" ++ empty ++ "\\x1f" ++ !immutable ++ "\\x1f" ++ parents.map(|p| p.commit_id()).join(",") ++ "\\x1f" ++ conflict ++ "\\x1e"';
   const res = await runJj(absRepo, [
     "log",
     "--ignore-working-copy",
