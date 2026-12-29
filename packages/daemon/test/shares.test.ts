@@ -42,6 +42,7 @@ describe("read-only artifact sharing", () => {
     );
     writeFileSync(path.join(brainDir, "chart 1.png"), new Uint8Array([137, 80, 78, 71]));
     writeFileSync(path.join(brainDir, "part.stl"), "solid part\nendsolid part\n", "utf8");
+    writeFileSync(path.join(brainDir, "part.3mf"), new Uint8Array([0x50, 0x4b, 0x03, 0x04]));
     writeFileSync(path.join(brainDir, "private.txt"), "do not serve", "utf8");
     writeFileSync(
       path.join(brainDir, "demo.html"),
@@ -154,6 +155,10 @@ describe("read-only artifact sharing", () => {
     const stlRes = await fetch(`${baseUrl}${body1.path}/asset?name=part.stl`);
     expect(stlRes.status).toBe(200);
     expect(stlRes.headers.get("content-type")).toBe("model/stl");
+
+    const threeMfRes = await fetch(`${baseUrl}${body1.path}/asset?name=part.3mf`);
+    expect(threeMfRes.status).toBe(200);
+    expect(threeMfRes.headers.get("content-type")).toBe("model/3mf");
 
     // Non-asset files & path traversal are blocked
     const txtRes = await fetch(`${baseUrl}${body1.path}/asset?name=private.txt`);

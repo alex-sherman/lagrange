@@ -6,7 +6,7 @@ import { resolveSessionAssetSrc } from "../utils";
 import { HtmlPreviewBlock } from "./HtmlPreviewBlock";
 import { Markdown } from "./Markdown";
 
-const SHAREABLE_ASSET_EXT_RE = /\.(?:png|jpe?g|webp|gif|svg|stl)$/i;
+const SHAREABLE_ASSET_EXT_RE = /\.(?:png|jpe?g|webp|gif|svg|stl|3mf)$/i;
 
 interface SharedArtifactData {
   name: string;

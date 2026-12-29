@@ -13,7 +13,7 @@ import {
 import { readJsonFile } from "../utils";
 import type { RouteContext } from "./types";
 
-const SHAREABLE_ASSET_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg", ".stl"]);
+const SHAREABLE_ASSET_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg", ".stl", ".3mf"]);
 const NOINDEX_HEADERS = { "X-Robots-Tag": "noindex, nofollow" };
 
 function escapeHtml(text: string): string {
@@ -89,7 +89,7 @@ function renderSharedAppShell(title: string): Response {
  * - GET /s/_app/<file>                  (static web bundle assets for rendering)
  * - GET /s/:shareId                     (raw HTML for .html, shared React app shell for .md)
  * - GET /s/:shareId/data                (JSON payload for .md artifacts)
- * - GET /s/:shareId/asset?name=<path>   (scoped image/STL assets within brain/<acpSessionId>)
+ * - GET /s/:shareId/asset?name=<path>   (scoped image/STL/3MF assets within brain/<acpSessionId>)
  */
 export function handlePublicShareRoutes(
   req: Request,

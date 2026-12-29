@@ -147,7 +147,7 @@ export const Markdown = React.memo(function Markdown({
             : null;
           if (resolvedHref) {
             const fileName = filePath.split(/[\\/]/).pop();
-            const isDownload = /\.stl$/i.test(filePath);
+            const isDownload = /\.(?:stl|3mf)$/i.test(filePath);
             return (
               <a
                 href={resolvedHref}
@@ -230,7 +230,7 @@ export const Markdown = React.memo(function Markdown({
         if (lang.toLowerCase() === "html-preview") {
           return <HtmlPreviewBlock html={code} />;
         }
-        if (lang.toLowerCase() === "stl") {
+        if (lang.toLowerCase() === "stl" || lang.toLowerCase() === "3mf") {
           const lines = code
             .split(/\r?\n/)
             .map((l) => l.trim())
@@ -289,7 +289,7 @@ export const Markdown = React.memo(function Markdown({
         if (!resolvedSrc) {
           return null;
         }
-        if (src && /\.stl(?:[?#].*)?$/i.test(src.trim())) {
+        if (src && /\.(?:stl|3mf)(?:[?#].*)?$/i.test(src.trim())) {
           return <StlViewer src={resolvedSrc} label={alt || src} />;
         }
         return <img src={resolvedSrc} alt={alt ?? ""} className="md-image" />;

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { errorMessage } from "@lagrange/shared";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
+import { ThreeMFLoader } from "three/examples/jsm/loaders/3MFLoader.js";
 import { STLLoader } from "three/examples/jsm/loaders/STLLoader.js";
 
 interface StlViewerProps {
@@ -73,6 +74,107 @@ const DARK_PALETTE: StlPalette = {
 function readStlThemePalette(): StlPalette {
   const isLight = getComputedStyle(document.documentElement).colorScheme === "light";
   return isLight ? LIGHT_PALETTE : DARK_PALETTE;
+}
+
+function isThreeMf(src: string, contentType: string | null, buffer: ArrayBuffer): boolean {
+  if (contentType && /model\/3mf/i.test(contentType)) {
+    return true;
+  }
+  if (/\.3mf(?:$|[?&#])/i.test(src)) {
+    return true;
+  }
+  if (buffer.byteLength >= 4) {
+    const bytes = new Uint8Array(buffer, 0, 4);
+    if (bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function upgradeThreeMfMaterials(
+  root: THREE.Object3D,
+  palette: StlPalette,
+  themeMaterials: THREE.MeshStandardMaterial[],
+): void {
+  const converted = new Map<THREE.Material, THREE.Material>();
+
+  const convertMaterial = (mat: THREE.Material): THREE.Material => {
+    const existing = converted.get(mat);
+    if (existing) {
+      return existing;
+    }
+    if (mat instanceof THREE.MeshPhongMaterial) {
+      const isDefault =
+        mat.name === THREE.Loader.DEFAULT_MATERIAL_NAME && !mat.map && !mat.vertexColors;
+      const standard = new THREE.MeshStandardMaterial({
+        name: mat.name,
+        color: isDefault ? palette.mesh : mat.color.clone(),
+        map: mat.map,
+        vertexColors: mat.vertexColors,
+        transparent: mat.transparent || mat.opacity < 1,
+        opacity: mat.opacity,
+        flatShading: mat.flatShading,
+        roughness: palette.roughness,
+        metalness: palette.metalness,
+      });
+      if (isDefault) {
+        themeMaterials.push(standard);
+      }
+      converted.set(mat, standard);
+      mat.dispose();
+      return standard;
+    }
+    converted.set(mat, mat);
+    return mat;
+  };
+
+  root.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) {
+      return;
+    }
+    if (!obj.geometry.getAttribute("normal")) {
+      obj.geometry.computeVertexNormals();
+    }
+    if (Array.isArray(obj.material)) {
+      obj.material = obj.material.map(convertMaterial);
+    } else if (obj.material) {
+      obj.material = convertMaterial(obj.material);
+    }
+  });
+}
+
+function disposeObject3D(root: THREE.Object3D): void {
+  const geometries = new Set<THREE.BufferGeometry>();
+  const materials = new Set<THREE.Material>();
+  const textures = new Set<THREE.Texture>();
+
+  root.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) {
+      return;
+    }
+    geometries.add(obj.geometry);
+    const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+    for (const mat of mats) {
+      if (!mat) {
+        continue;
+      }
+      materials.add(mat);
+      if ("map" in mat && mat.map instanceof THREE.Texture) {
+        textures.add(mat.map);
+      }
+    }
+  });
+
+  for (const tex of textures) {
+    tex.dispose();
+  }
+  for (const mat of materials) {
+    mat.dispose();
+  }
+  for (const geo of geometries) {
+    geo.dispose();
+  }
 }
 
 interface FadedGrid {
@@ -265,8 +367,8 @@ export function StlViewer({ src, label }: StlViewerProps) {
 
     let rafId: number | null = null;
     let interacting = false;
-    let geometry: THREE.BufferGeometry | null = null;
-    let material: THREE.MeshStandardMaterial | null = null;
+    let modelRoot: THREE.Group | null = null;
+    const themeMaterials: THREE.MeshStandardMaterial[] = [];
     let grid: FadedGrid | null = null;
     let contactShadow: ReturnType<typeof createContactShadow> | null = null;
 
@@ -282,10 +384,10 @@ export function StlViewer({ src, label }: StlViewerProps) {
       keyLight.intensity = palette.keyIntensity;
       rimLight.color.setHex(palette.rimColor);
       rimLight.intensity = palette.rimIntensity;
-      if (material) {
-        material.color.setHex(palette.mesh);
-        material.roughness = palette.roughness;
-        material.metalness = palette.metalness;
+      for (const mat of themeMaterials) {
+        mat.color.setHex(palette.mesh);
+        mat.roughness = palette.roughness;
+        mat.metalness = palette.metalness;
       }
       grid?.setPalette(palette);
       contactShadow?.setOpacity(palette.shadowOpacity);
@@ -357,22 +459,46 @@ export function StlViewer({ src, label }: StlViewerProps) {
           return;
         }
 
-        const loader = new STLLoader();
-        geometry = loader.parse(buffer);
-        geometry.computeVertexNormals();
+        let loadedObject: THREE.Object3D;
+        if (isThreeMf(src, res.headers.get("content-type"), buffer)) {
+          const loader = new ThreeMFLoader();
+          const group = loader.parse(buffer);
+          upgradeThreeMfMaterials(group, palette, themeMaterials);
+          loadedObject = group;
+        } else {
+          const loader = new STLLoader();
+          const geometry = loader.parse(buffer);
+          geometry.computeVertexNormals();
+          const material = new THREE.MeshStandardMaterial({
+            color: palette.mesh,
+            roughness: palette.roughness,
+            metalness: palette.metalness,
+          });
+          themeMaterials.push(material);
+          loadedObject = new THREE.Mesh(geometry, material);
+        }
 
         // Rotate CAD Z-up models onto Three.js Y-up floor, centered on X/Z with bottom at Y=0.
-        geometry.rotateX(-Math.PI / 2);
-        geometry.computeBoundingBox();
-        const box = geometry.boundingBox ?? new THREE.Box3();
+        loadedObject.rotation.x = -Math.PI / 2;
+        modelRoot = new THREE.Group();
+        modelRoot.add(loadedObject);
+        modelRoot.updateMatrixWorld(true);
+
+        const box = new THREE.Box3().setFromObject(modelRoot);
         const center = new THREE.Vector3();
         const size = new THREE.Vector3();
-        box.getCenter(center);
-        box.getSize(size);
-        geometry.translate(-center.x, -box.min.y, -center.z);
-        geometry.computeBoundingSphere();
+        if (!box.isEmpty()) {
+          box.getCenter(center);
+          box.getSize(size);
+          modelRoot.position.set(-center.x, -box.min.y, -center.z);
+          modelRoot.updateMatrixWorld(true);
+        }
 
-        const radius = Math.max(geometry.boundingSphere?.radius ?? 1, 0.001);
+        const sphere = new THREE.Sphere();
+        if (!box.isEmpty()) {
+          box.getBoundingSphere(sphere);
+        }
+        const radius = Math.max(sphere.radius, 0.001);
         const gridSize = Math.max(size.x, size.z) * 2.2 || radius * 3.6;
         grid = createFadedGrid(gridSize, 16, palette);
         scene.add(grid.object);
@@ -380,14 +506,7 @@ export function StlViewer({ src, label }: StlViewerProps) {
         contactShadow = createContactShadow(size.x, size.z, palette.shadowOpacity);
         scene.add(contactShadow.mesh);
 
-        material = new THREE.MeshStandardMaterial({
-          color: palette.mesh,
-          roughness: palette.roughness,
-          metalness: palette.metalness,
-        });
-
-        const mesh = new THREE.Mesh(geometry, material);
-        scene.add(mesh);
+        scene.add(modelRoot);
 
         const targetY = size.y * 0.45;
         const fovRad = (camera.fov * Math.PI) / 180;
@@ -421,8 +540,9 @@ export function StlViewer({ src, label }: StlViewerProps) {
       controls.removeEventListener("end", onControlEnd);
       controls.removeEventListener("change", onControlChange);
       controls.dispose();
-      geometry?.dispose();
-      material?.dispose();
+      if (modelRoot) {
+        disposeObject3D(modelRoot);
+      }
       grid?.dispose();
       contactShadow?.dispose();
       renderer.dispose();
@@ -440,7 +560,7 @@ export function StlViewer({ src, label }: StlViewerProps) {
           {title}
         </div>
         {loading && <div className="stl-viewer-overlay">Loading 3D model...</div>}
-        {errorMsg && <div className="stl-viewer-overlay error">Failed to load STL: {errorMsg}</div>}
+        {errorMsg && <div className="stl-viewer-overlay error">Failed to load 3D model: {errorMsg}</div>}
       </div>
     </div>
   );

@@ -25,6 +25,7 @@ export const STATIC_CONTENT_TYPES: Record<string, string> = {
   ".md": "text/markdown; charset=utf-8",
   ".svg": "image/svg+xml",
   ".stl": "model/stl",
+  ".3mf": "model/3mf",
   ".ico": "image/x-icon",
 };
 
