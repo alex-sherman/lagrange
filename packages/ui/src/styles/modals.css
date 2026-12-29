@@ -380,7 +380,7 @@
   position: relative;
   width: 100%;
   height: 320px;
-  background: var(--bg-main);
+  background: color-mix(in srgb, var(--bg-canvas) 91%, var(--text-heading));
 }
 
 .stl-viewer-label {
@@ -390,8 +390,7 @@
   max-width: calc(100% - 24px);
   font-family: var(--font-mono);
   font-size: 11.5px;
-  color: rgba(235, 232, 226, 0.72);
-  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.65);
+  color: var(--text-muted);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

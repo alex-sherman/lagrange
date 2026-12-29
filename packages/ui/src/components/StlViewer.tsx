@@ -16,6 +16,35 @@ function displayLabel(label: string | undefined, src: string): string {
   return parts[parts.length - 1] ?? raw;
 }
 
+const LIGHT_PALETTE = {
+  mesh: 0xa49f96,
+  gridCenter: 0xc2bdb4,
+  gridMinor: 0xe3dfd8,
+  hemiSky: 0xffffff,
+  hemiGround: 0xd8d3c9,
+};
+
+const DARK_PALETTE = {
+  mesh: 0xd4d2ce,
+  gridCenter: 0x4c5054,
+  gridMinor: 0x333639,
+  hemiSky: 0xfaf6f0,
+  hemiGround: 0x2a2724,
+};
+
+function readStlThemePalette() {
+  const isLight = getComputedStyle(document.documentElement).colorScheme === "light";
+  return isLight ? LIGHT_PALETTE : DARK_PALETTE;
+}
+
+function disposeGrid(grid: THREE.GridHelper): void {
+  grid.geometry.dispose();
+  const mats = Array.isArray(grid.material) ? grid.material : [grid.material];
+  for (const m of mats) {
+    m.dispose();
+  }
+}
+
 export function StlViewer({ src, label }: StlViewerProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
 
@@ -36,14 +65,14 @@ export function StlViewer({ src, label }: StlViewerProps) {
     const width = Math.max(host.clientWidth, 320);
     const height = Math.max(host.clientHeight, 260);
 
+    let palette = readStlThemePalette();
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x131516);
 
     const camera = new THREE.PerspectiveCamera(42, width / height, 0.1, 10000);
 
     let renderer: THREE.WebGLRenderer;
     try {
-      renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
+      renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
     } catch (err) {
       setLoading(false);
       setErrorMsg(`WebGL unavailable: ${errorMessage(err)}`);
@@ -59,7 +88,7 @@ export function StlViewer({ src, label }: StlViewerProps) {
     controls.enableDamping = true;
     controls.dampingFactor = 0.08;
 
-    const hemi = new THREE.HemisphereLight(0xfaf6f0, 0x2a2724, 0.95);
+    const hemi = new THREE.HemisphereLight(palette.hemiSky, palette.hemiGround, 0.95);
     scene.add(hemi);
 
     const keyLight = new THREE.DirectionalLight(0xfff8ee, 1.1);
@@ -75,6 +104,25 @@ export function StlViewer({ src, label }: StlViewerProps) {
     let geometry: THREE.BufferGeometry | null = null;
     let material: THREE.MeshStandardMaterial | null = null;
     let grid: THREE.GridHelper | null = null;
+    let gridSize: number | null = null;
+
+    const applyThemePalette = () => {
+      if (disposed) {
+        return;
+      }
+      palette = readStlThemePalette();
+      hemi.color.setHex(palette.hemiSky);
+      hemi.groundColor.setHex(palette.hemiGround);
+      material?.color.setHex(palette.mesh);
+      if (gridSize !== null) {
+        if (grid) {
+          scene.remove(grid);
+          disposeGrid(grid);
+        }
+        grid = new THREE.GridHelper(gridSize, 16, palette.gridCenter, palette.gridMinor);
+        scene.add(grid);
+      }
+    };
 
     const scheduleRender = () => {
       if (disposed || rafId !== null) {
@@ -122,6 +170,15 @@ export function StlViewer({ src, label }: StlViewerProps) {
     });
     resizeObserver.observe(host);
 
+    const themeObserver = new MutationObserver(() => {
+      applyThemePalette();
+      scheduleRender();
+    });
+    themeObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-theme", "style"],
+    });
+
     void (async () => {
       try {
         const res = await fetch(src, { signal: abort.signal });
@@ -149,12 +206,12 @@ export function StlViewer({ src, label }: StlViewerProps) {
         geometry.computeBoundingSphere();
 
         const radius = Math.max(geometry.boundingSphere?.radius ?? 1, 0.001);
-        const gridSize = Math.max(size.x, size.z) * 1.8 || radius * 3;
-        grid = new THREE.GridHelper(gridSize, 16, 0x3f4347, 0x26292c);
+        gridSize = Math.max(size.x, size.z) * 1.8 || radius * 3;
+        grid = new THREE.GridHelper(gridSize, 16, palette.gridCenter, palette.gridMinor);
         scene.add(grid);
 
         material = new THREE.MeshStandardMaterial({
-          color: 0xd4d2ce,
+          color: palette.mesh,
           roughness: 0.68,
           metalness: 0.04,
         });
@@ -189,18 +246,15 @@ export function StlViewer({ src, label }: StlViewerProps) {
         cancelAnimationFrame(rafId);
       }
       resizeObserver.disconnect();
+      themeObserver.disconnect();
       controls.removeEventListener("start", onControlStart);
       controls.removeEventListener("end", onControlEnd);
       controls.removeEventListener("change", onControlChange);
       controls.dispose();
       geometry?.dispose();
       material?.dispose();
-      grid?.geometry.dispose();
       if (grid) {
-        const mats = Array.isArray(grid.material) ? grid.material : [grid.material];
-        for (const m of mats) {
-          m.dispose();
-        }
+        disposeGrid(grid);
       }
       renderer.dispose();
       host.replaceChildren();
