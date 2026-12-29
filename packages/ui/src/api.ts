@@ -13,6 +13,8 @@ import type {
   GitRepoSummary,
   LanInfo,
   ProjectsSettingsResponse,
+  ProjectAction,
+  ProjectActionRun,
   PromptPayload,
   Schedule,
   ScheduleRun,
@@ -315,6 +317,31 @@ export class LagrangeClient {
       `/workspaces/${workspaceId}/worktrees`,
     );
     return res.worktrees;
+  }
+
+  async listProjectActions(
+    workspaceId: string,
+    sessionId?: string | null,
+  ): Promise<{ actions: ProjectAction[]; runs: ProjectActionRun[] }> {
+    const qs = sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : "";
+    return this.request<{ actions: ProjectAction[]; runs: ProjectActionRun[] }>(
+      `/workspaces/${workspaceId}/actions${qs}`,
+    );
+  }
+
+  async runProjectAction(
+    workspaceId: string,
+    actionId: string,
+    sessionId?: string | null,
+  ): Promise<ProjectActionRun> {
+    const res = await this.request<{ run: ProjectActionRun }>(
+      `/workspaces/${workspaceId}/actions/run`,
+      {
+        method: "POST",
+        body: JSON.stringify({ id: actionId, ...(sessionId ? { sessionId } : {}) }),
+      },
+    );
+    return res.run;
   }
 
   async listSessions(): Promise<SessionSummary[]> {

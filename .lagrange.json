@@ -1,0 +1,15 @@
+{
+  "actions": [
+    {
+      "id": "push-android",
+      "label": "Push to phone",
+      "command": "bun run mobile:sync && cd packages\\mobile\\android && set \"JAVA_HOME=C:\\Program Files\\Android\\Android Studio\\jbr\" && set \"ANDROID_HOME=%LOCALAPPDATA%\\Android\\Sdk\" && gradlew.bat installDebug && \"%LOCALAPPDATA%\\Android\\Sdk\\platform-tools\\adb.exe\" shell am start -n com.lagrange.mobile/.MainActivity"
+    },
+    {
+      "id": "ios-testflight",
+      "label": "Start TestFlight build",
+      "command": "gh workflow run ios-testflight.yml",
+      "confirm": true
+    }
+  ]
+}

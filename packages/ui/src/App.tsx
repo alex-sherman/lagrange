@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { SessionEvent } from "@lagrange/shared";
+import type { ProjectAction, ProjectActionRun, SessionEvent } from "@lagrange/shared";
 import { ArtifactsView } from "./components/ArtifactsView";
 import { ChatView } from "./components/ChatView";
 import { ConnectionScreen } from "./components/ConnectionScreen";
@@ -228,7 +228,62 @@ function AppInner({ platform }: AppProps) {
   }, [daemon.client, applyDaemonConfig]);
 
   const activeWorkspaceId = ws.activeWorkspace?.id ?? null;
+  const activeSessionId = ws.activeSessionId;
   const reviewComments = useReviewComments(activeWorkspaceId, ws.draftWorkspaceId);
+
+  const [projectActions, setProjectActions] = useState<ProjectAction[]>([]);
+  const [projectActionRuns, setProjectActionRuns] = useState<Record<string, ProjectActionRun>>({});
+
+  useEffect(() => {
+    const client = daemon.client;
+    if (!client || !activeWorkspaceId) {
+      setProjectActions([]);
+      setProjectActionRuns({});
+      return;
+    }
+    let cancelled = false;
+    void client
+      .listProjectActions(activeWorkspaceId, activeSessionId)
+      .then((res) => {
+        if (cancelled) {
+          return;
+        }
+        setProjectActions(res.actions);
+        setProjectActionRuns(Object.fromEntries(res.runs.map((r) => [r.actionId, r])));
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setProjectActions([]);
+          setProjectActionRuns({});
+        }
+      });
+    const unsub = client.onMessage((msg) => {
+      if (msg.type === "project_action_updated" && msg.run.workspaceId === activeWorkspaceId) {
+        setProjectActionRuns((prev) => ({ ...prev, [msg.run.actionId]: msg.run }));
+      }
+    });
+    return () => {
+      cancelled = true;
+      unsub();
+    };
+  }, [daemon.client, activeWorkspaceId, activeSessionId]);
+
+  const handleRunProjectAction = useCallback(
+    (action: ProjectAction) => {
+      if (!daemon.client || !activeWorkspaceId) {
+        return;
+      }
+      void daemon.client
+        .runProjectAction(activeWorkspaceId, action.id, activeSessionId)
+        .then((run) => {
+          setProjectActionRuns((prev) => ({ ...prev, [run.actionId]: run }));
+        })
+        .catch(() => {
+          // Daemon returns 409 if already running or 404 if removed from .lagrange.json
+        });
+    },
+    [daemon.client, activeWorkspaceId, activeSessionId],
+  );
 
   useEffect(() => {
     writeStorage(sessionStorage, "lagrange:mainMode", mainMode);
@@ -555,6 +610,9 @@ function AppInner({ platform }: AppProps) {
         }
         activeTitle={daemon.client ? (ws.activeSession?.title ?? ws.draftSession.title) : undefined}
         activeVcsStatus={activeVcsStatus}
+        projectActions={projectActions}
+        projectActionRuns={projectActionRuns}
+        onRunProjectAction={handleRunProjectAction}
         windowControls={platform.windowControls}
         onToggleReview={toggleReviewMode}
         onNewSession={handleNewSession}

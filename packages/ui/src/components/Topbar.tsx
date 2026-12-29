@@ -1,6 +1,7 @@
 import { memo } from "react";
-import type { VcsStatusFlags } from "@lagrange/shared";
+import type { ProjectAction, ProjectActionRun, VcsStatusFlags } from "@lagrange/shared";
 import type { WindowControls } from "../platform";
+import { Dropdown } from "./Dropdown";
 import { VcsIndicators } from "./VcsIndicators";
 
 interface TopbarProps {
@@ -11,6 +12,9 @@ interface TopbarProps {
   activeProject?: string;
   activeTitle?: string;
   activeVcsStatus: VcsStatusFlags | undefined;
+  projectActions: ProjectAction[];
+  projectActionRuns: Record<string, ProjectActionRun>;
+  onRunProjectAction: (action: ProjectAction) => void;
   windowControls?: WindowControls;
   onToggleReview: () => void;
   onNewSession: () => void;
@@ -40,6 +44,9 @@ export const Topbar = memo(function Topbar({
   activeProject,
   activeTitle,
   activeVcsStatus,
+  projectActions,
+  projectActionRuns,
+  onRunProjectAction,
   windowControls,
   onToggleReview,
   onNewSession,
@@ -47,6 +54,22 @@ export const Topbar = memo(function Topbar({
   onOpenSettings,
 }: TopbarProps) {
   const displayTitle = activeTitle || "Lagrange";
+  const visibleActions = isMobile
+    ? projectActions.filter((a) => !a.desktopOnly)
+    : projectActions;
+  const runningActions = visibleActions.filter(
+    (a) => projectActionRuns[a.id]?.status === "running",
+  );
+  const hasRunningAction = runningActions.length > 0;
+  const hasFailedAction =
+    !hasRunningAction &&
+    visibleActions.some((a) => projectActionRuns[a.id]?.status === "failed");
+  const actionsButtonText =
+    runningActions.length === 1
+      ? runningActions[0]!.label
+      : runningActions.length > 1
+        ? `${runningActions.length} running`
+        : "Actions";
   return (
     <header
       className="topbar"
@@ -81,6 +104,73 @@ export const Topbar = memo(function Topbar({
       </div>
 
       <div className="topbar-right">
+        {hasClient && visibleActions.length > 0 && (
+          <Dropdown
+            menuDown
+            triggerClassName={`topbar-actions-btn${hasRunningAction ? " running" : hasFailedAction ? " failed" : ""}`}
+            title={
+              hasRunningAction
+                ? `Running: ${runningActions.map((a) => a.label).join(", ")}`
+                : "Project actions (.lagrange.json)"
+            }
+            label={
+              <span className="topbar-actions-label">
+                {hasRunningAction ? (
+                  <span className="topbar-action-dot running" aria-hidden="true" />
+                ) : hasFailedAction ? (
+                  <span className="topbar-action-dot failed" aria-hidden="true" />
+                ) : null}
+                <span>{actionsButtonText}</span>
+              </span>
+            }
+          >
+            {(close) => (
+              <>
+                {visibleActions.map((action) => {
+                  const run = projectActionRuns[action.id];
+                  const isRunning = run?.status === "running";
+                  const statusLabel =
+                    run?.status === "running"
+                      ? "running"
+                      : run?.status === "succeeded"
+                        ? "done"
+                        : run?.status === "failed"
+                          ? `exit ${run.exitCode ?? "?"}`
+                          : null;
+                  return (
+                    <button
+                      key={action.id}
+                      type="button"
+                      className="config-menu-item topbar-action-item"
+                      disabled={isRunning}
+                      title={
+                        run?.output
+                          ? `${action.command}\n\n${run.output.trim().slice(-600)}`
+                          : action.command
+                      }
+                      onClick={() => {
+                        if (action.confirm && !window.confirm(`Run "${action.label}"?`)) {
+                          close();
+                          return;
+                        }
+                        onRunProjectAction(action);
+                        close();
+                      }}
+                    >
+                      <span>{action.label}</span>
+                      {statusLabel && (
+                        <span className={`topbar-action-status ${run?.status ?? ""}`}>
+                          {statusLabel}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </>
+            )}
+          </Dropdown>
+        )}
+
         {isCompact && (
           <div className="topbar-mobile-actions">
             <button

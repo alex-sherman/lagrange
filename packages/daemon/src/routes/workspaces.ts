@@ -12,6 +12,7 @@ import {
   rebaseJjCommit,
 } from "../git";
 import { json } from "../http-helpers";
+import { listProjectActionRuns, readProjectActions, resolveActionRoot, runProjectAction } from "../project-actions";
 import { pathKey } from "../utils";
 import type { RouteContext } from "./types";
 
@@ -137,6 +138,32 @@ export async function handleWorkspaceRoutes(
   if (parts[2] === "worktrees" && parts.length === 3 && req.method === "GET") {
     const worktrees = await listWorkspaceWorktrees(workspace.path);
     return json({ worktrees });
+  }
+
+  // /workspaces/:id/actions
+  if (parts[2] === "actions" && parts.length === 3 && req.method === "GET") {
+    const sessionId = url.searchParams.get("sessionId");
+    const session = sessionId ? store.getSession(sessionId) : null;
+    const sessionCwd = session && session.workspaceId === workspace.id ? session.cwd : null;
+    const actions = readProjectActions(resolveActionRoot(workspace.path, sessionCwd));
+    const runs = listProjectActionRuns(workspace.id);
+    return json({ actions, runs });
+  }
+
+  // /workspaces/:id/actions/run
+  if (parts[2] === "actions" && parts[3] === "run" && parts.length === 4 && req.method === "POST") {
+    const body = (await req.json().catch(() => ({}))) as { id?: string; sessionId?: string };
+    const actionId = body.id?.trim();
+    if (!actionId) {
+      return json({ error: "id is required" }, 400);
+    }
+    const session = body.sessionId ? store.getSession(body.sessionId) : null;
+    const sessionCwd = session && session.workspaceId === workspace.id ? session.cwd : null;
+    const result = runProjectAction(workspace, actionId, broadcast, sessionCwd);
+    if (!result.ok) {
+      return json({ error: result.error }, result.status);
+    }
+    return json({ run: result.run }, 202);
   }
 
   // /workspaces/:id/git/repos

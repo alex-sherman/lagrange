@@ -306,6 +306,27 @@ export interface ScheduleRun {
   error: string | null;
 }
 
+export interface ProjectAction {
+  id: string;
+  label: string;
+  command: string;
+  cwd?: string;
+  confirm?: boolean;
+  desktopOnly?: boolean;
+}
+
+export interface ProjectActionRun {
+  id: string;
+  workspaceId: string;
+  actionId: string;
+  label: string;
+  status: "running" | "succeeded" | "failed";
+  exitCode: number | null;
+  startedAt: number;
+  finishedAt: number | null;
+  output: string;
+}
+
 export interface Schedule {
   id: string;
   workspaceId: string;
@@ -338,6 +359,7 @@ export type WsServerMessage =
   | { type: "workspace_deleted"; workspaceId: string }
   | { type: "workspaces_reordered"; workspaceIds: string[] }
   | { type: "workspace_vcs_updated"; status: WorkspaceVcsStatus }
+  | { type: "project_action_updated"; run: ProjectActionRun }
   | { type: "session_vcs_updated"; status: SessionVcsStatus }
   | { type: "chat_bindings_updated"; bindings: ChatBinding[] }
   | { type: "schedules_updated"; schedules: Schedule[] }
