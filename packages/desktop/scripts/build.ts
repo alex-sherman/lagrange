@@ -50,3 +50,5 @@ for (const res of builds) {
 copyFileSync(path.join(desktopDir, "src/index.html"), path.join(distRenderer, "index.html"));
 copyFileSync(path.resolve(desktopDir, "../../assets/lagrange-favicon.svg"), path.join(distRenderer, "favicon.svg"));
 console.log("Built @lagrange/desktop cleanly.");
+
+await import("../../web/scripts/build");
