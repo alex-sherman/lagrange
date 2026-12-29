@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { GitCommitSummary, GitRepoSummary, SessionEvent } from "@lagrange/shared";
+import { strToU8, zipSync } from "three/examples/jsm/libs/fflate.module.js";
 import { buildTimeline, formatToolDuration } from "../src/components/chat-timeline";
 import {
   clearComposerDraft,
@@ -15,6 +16,7 @@ import {
   formatReviewPrompt,
   toUnifiedLines,
 } from "../src/components/review-utils";
+import { parseThreeMfExplodeMetadata } from "../src/components/StlViewer";
 import { resolveSessionVcsStatus } from "../src/components/VcsIndicators";
 import { resolveSessionAssetSrc } from "../src/utils";
 
@@ -394,5 +396,28 @@ describe("resolveSessionVcsStatus", () => {
       ws1: { workspaceId: "ws1", hasUncommitted: true, hasUnpushed: false, vcs: "git" as const },
     };
     expect(resolveSessionVcsStatus("s1", "ws1", {}, wsById)).toEqual(wsById.ws1);
+  });
+});
+
+describe("parseThreeMfExplodeMetadata", () => {
+  test("extracts XML-escaped lagrange:explode vectors and ignores malformed entries", () => {
+    const xml = [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">',
+      '  <metadata name="lagrange:explode">{&quot;GPU&quot;: [0, -80, 0], &quot;Core&quot;: [0, 0, 0], &quot;Bad&quot;: [1, 2]}</metadata>',
+      "</model>",
+    ].join("\n");
+    const zipped = zipSync({ "3D/3dmodel.model": strToU8(xml) });
+    const map = parseThreeMfExplodeMetadata(zipped.buffer as ArrayBuffer);
+
+    expect(map.size).toBe(2);
+    expect(map.get("GPU")?.toArray()).toEqual([0, -80, 0]);
+    expect(map.get("Core")?.toArray()).toEqual([0, 0, 0]);
+    expect(map.has("Bad")).toBe(false);
+  });
+
+  test("returns an empty map for non-ZIP or metadata-less buffers", () => {
+    const nonZip = new TextEncoder().encode("solid test\nendsolid test\n");
+    expect(parseThreeMfExplodeMetadata(nonZip.buffer as ArrayBuffer).size).toBe(0);
   });
 });

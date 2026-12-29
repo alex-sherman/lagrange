@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { errorMessage } from "@lagrange/shared";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
+import { unzipSync } from "three/examples/jsm/libs/fflate.module.js";
 import { ThreeMFLoader } from "three/examples/jsm/loaders/3MFLoader.js";
 import { STLLoader } from "three/examples/jsm/loaders/STLLoader.js";
 
@@ -152,7 +153,61 @@ interface ExplodePart {
 
 const EXPLODE_SCALE = 0.85;
 
-function collectExplodeParts(group: THREE.Group, assemblyCenter: THREE.Vector3): ExplodePart[] {
+export function parseThreeMfExplodeMetadata(buffer: ArrayBuffer): Map<string, THREE.Vector3> {
+  const result = new Map<string, THREE.Vector3>();
+  let files: Record<string, Uint8Array>;
+  try {
+    files = unzipSync(new Uint8Array(buffer));
+  } catch {
+    return result;
+  }
+
+  const decoder = new TextDecoder();
+  for (const [entryPath, bytes] of Object.entries(files)) {
+    if (!/\.model$/i.test(entryPath)) {
+      continue;
+    }
+    const xml = decoder.decode(bytes);
+    const match =
+      /<metadata\b[^>]*\bname\s*=\s*["']lagrange:explode["'][^>]*>([\s\S]*?)<\/metadata>/i.exec(
+        xml,
+      );
+    if (!match?.[1]) {
+      continue;
+    }
+    const raw = match[1]
+      .replace(/&quot;/g, '"')
+      .replace(/&apos;/g, "'")
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">")
+      .replace(/&amp;/g, "&")
+      .trim();
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        continue;
+      }
+      for (const [name, vec] of Object.entries(parsed as Record<string, unknown>)) {
+        if (
+          Array.isArray(vec) &&
+          vec.length === 3 &&
+          vec.every((n) => typeof n === "number" && Number.isFinite(n))
+        ) {
+          result.set(name.trim(), new THREE.Vector3(vec[0], vec[1], vec[2]));
+        }
+      }
+    } catch {
+      // Ignore malformed explode metadata and fall back to radial explosion.
+    }
+  }
+  return result;
+}
+
+function collectExplodeParts(
+  group: THREE.Group,
+  assemblyCenter: THREE.Vector3,
+  explodeVectors?: Map<string, THREE.Vector3>,
+): ExplodePart[] {
   let candidates: THREE.Object3D[] = group.children;
   if (
     candidates.length === 1 &&
@@ -171,22 +226,36 @@ function collectExplodeParts(group: THREE.Group, assemblyCenter: THREE.Vector3):
   const worldDelta = new THREE.Vector3();
 
   for (const obj of candidates) {
-    partBox.setFromObject(obj);
-    if (partBox.isEmpty()) {
-      continue;
-    }
-    partBox.getCenter(partCenter);
-    worldDelta.subVectors(partCenter, assemblyCenter);
-
     const parent = obj.parent;
-    const worldTarget = partCenter.clone().addScaledVector(worldDelta, EXPLODE_SCALE);
-    const localBase = parent ? parent.worldToLocal(partCenter.clone()) : partCenter.clone();
-    const localTarget = parent ? parent.worldToLocal(worldTarget) : worldTarget;
+    const explicit = explodeVectors?.get(obj.name.trim());
+    let offset: THREE.Vector3;
+
+    if (explicit) {
+      if (parent === group || !parent) {
+        offset = explicit.clone();
+      } else {
+        const worldOrigin = group.localToWorld(new THREE.Vector3(0, 0, 0));
+        const worldTip = group.localToWorld(explicit.clone());
+        offset = parent.worldToLocal(worldTip).sub(parent.worldToLocal(worldOrigin));
+      }
+    } else {
+      partBox.setFromObject(obj);
+      if (partBox.isEmpty()) {
+        continue;
+      }
+      partBox.getCenter(partCenter);
+      worldDelta.subVectors(partCenter, assemblyCenter);
+
+      const worldTarget = partCenter.clone().addScaledVector(worldDelta, EXPLODE_SCALE);
+      const localBase = parent ? parent.worldToLocal(partCenter.clone()) : partCenter.clone();
+      const localTarget = parent ? parent.worldToLocal(worldTarget) : worldTarget;
+      offset = localTarget.sub(localBase);
+    }
 
     parts.push({
       object: obj,
       basePosition: obj.position.clone(),
-      offset: localTarget.sub(localBase),
+      offset,
     });
   }
 
@@ -565,10 +634,12 @@ export function StlViewer({ src, label }: StlViewerProps) {
 
         let loadedObject: THREE.Object3D;
         let loadedGroup: THREE.Group | null = null;
+        let explodeVectors: Map<string, THREE.Vector3> | undefined;
         if (isThreeMf(src, res.headers.get("content-type"), buffer)) {
           const loader = new ThreeMFLoader();
           const group = loader.parse(buffer);
           upgradeThreeMfMaterials(group, palette, themeMaterials);
+          explodeVectors = parseThreeMfExplodeMetadata(buffer);
           loadedGroup = group;
           loadedObject = group;
         } else {
@@ -616,7 +687,7 @@ export function StlViewer({ src, label }: StlViewerProps) {
 
         const target = new THREE.Vector3(0, size.y * 0.5, 0);
         if (loadedGroup) {
-          explodeParts = collectExplodeParts(loadedGroup, target);
+          explodeParts = collectExplodeParts(loadedGroup, target, explodeVectors);
           if (explodeParts.length > 1) {
             applyExplodeRef.current = (amount: number) => {
               currentExplode = amount;
