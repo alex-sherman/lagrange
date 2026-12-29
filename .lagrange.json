@@ -1,6 +1,12 @@
 {
   "actions": [
     {
+      "id": "build-desktop",
+      "label": "Build desktop",
+      "command": "bun run build:desktop",
+      "desktopOnly": true
+    },
+    {
       "id": "push-android",
       "label": "Push to phone",
       "command": "bun run mobile:sync && cd packages\\mobile\\android && set \"JAVA_HOME=C:\\Program Files\\Android\\Android Studio\\jbr\" && set \"ANDROID_HOME=%LOCALAPPDATA%\\Android\\Sdk\" && call gradlew.bat installDebug --no-daemon && \"%LOCALAPPDATA%\\Android\\Sdk\\platform-tools\\adb.exe\" shell am start -n com.lagrange.mobile/.MainActivity"
