@@ -37,6 +37,8 @@ interface ReviewViewProps {
   hidden?: boolean;
   comments: ReviewComment[];
   onCommentsChange: (updater: (prev: ReviewComment[]) => ReviewComment[]) => void;
+  onTreeOpenChange?: (open: boolean) => void;
+  onClose?: () => void;
 }
 
 export const ReviewView = memo(function ReviewView({
@@ -47,6 +49,8 @@ export const ReviewView = memo(function ReviewView({
   hidden = false,
   comments,
   onCommentsChange,
+  onTreeOpenChange,
+  onClose,
 }: ReviewViewProps) {
   const platform = usePlatform();
   const [repos, setRepos] = useState<GitRepoSummary[]>([]);
@@ -709,6 +713,18 @@ export const ReviewView = memo(function ReviewView({
         return;
       }
 
+      if (e.key === "Escape") {
+        if (!draftTarget && !editingCommentId) {
+          e.preventDefault();
+          if (compact && treeOpen) {
+            setTreeOpen(false);
+          } else {
+            onClose?.();
+          }
+        }
+        return;
+      }
+
       if (e.key === "ArrowRight" || e.key === "j" || e.key === "ArrowLeft" || e.key === "k") {
         if (flatFiles.length === 0) {
           return;
@@ -799,17 +815,34 @@ export const ReviewView = memo(function ReviewView({
     selectedRev,
     platform,
     diffsByKey,
+    draftTarget,
+    editingCommentId,
+    compact,
+    treeOpen,
+    onClose,
   ]);
 
   const hasCommitLog = Boolean(primaryJjRepo && logCommits.length > 0);
   const canShowSidebar = flatFiles.length > 0 || hasCommitLog;
 
+  const treeDrawerWidth =
+    typeof window !== "undefined" ? Math.min(window.innerWidth * 0.84, 310) : 310;
   const treeDrawer = useMobileDrawers({
     isCompact: compact,
     disabled: !canShowSidebar,
-    sidebarOpen: treeOpen,
-    onSetSidebarOpen: setTreeOpen,
+    artifactsOpen: treeOpen,
+    hasActiveSession: canShowSidebar,
+    rightDrawerWidth: treeDrawerWidth,
+    onSetArtifactsOpen: setTreeOpen,
   });
+
+  useEffect(() => {
+    onTreeOpenChange?.(compact && canShowSidebar && (treeOpen || treeDrawer.anyDrawerDragging));
+  }, [onTreeOpenChange, compact, canShowSidebar, treeOpen, treeDrawer.anyDrawerDragging]);
+
+  useEffect(() => {
+    return () => onTreeOpenChange?.(false);
+  }, [onTreeOpenChange]);
 
   return (
     <div
@@ -906,12 +939,14 @@ export const ReviewView = memo(function ReviewView({
           <ReviewFileTree
             className={
               compact
-                ? `${treeOpen ? "open" : ""}${treeDrawer.sidebarDragPx !== null ? " dragging" : ""}`.trim()
+                ? `${treeOpen ? "open" : ""}${treeDrawer.artifactsDragPx !== null ? " dragging" : ""}`.trim()
                 : undefined
             }
             style={
-              compact && treeDrawer.sidebarDragPx !== null
-                ? { transform: `translateX(${treeDrawer.sidebarDragPx - treeDrawer.drawerWidth}px)` }
+              compact && treeDrawer.artifactsDragPx !== null
+                ? {
+                    transform: `translateX(${treeDrawer.artifactsDrawerWidth - treeDrawer.artifactsDragPx}px)`,
+                  }
                 : undefined
             }
             ariaHidden={compact && !treeOpen}
@@ -959,7 +994,7 @@ export const ReviewView = memo(function ReviewView({
           />
         )}
 
-        <div className="review-feed" ref={feedScrollRef} onScroll={handleFeedScroll}>
+        <div className="review-feed" ref={feedScrollRef} onScroll={handleFeedScroll} tabIndex={-1}>
           {errorMsg && (
             <div className="connect-error" style={{ margin: "4px 0" }}>
               {errorMsg}

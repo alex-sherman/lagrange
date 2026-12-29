@@ -692,28 +692,6 @@
   background: var(--bg-hover);
 }
 
-.topbar-diff-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 30px;
-  padding: 0 11px;
-  border: 1px solid var(--border-hairline);
-  border-radius: 8px;
-  background: var(--topbar-toggle-bg);
-  color: var(--topbar-toggle-fg);
-  font-size: 12px;
-  font-weight: 600;
-  -webkit-app-region: no-drag;
-  transition: background 80ms ease-out, border-color 80ms ease-out, color 80ms ease-out;
-}
-
-.topbar-diff-toggle.active {
-  background: var(--topbar-toggle-active-bg);
-  border-color: var(--accent-ring);
-  color: var(--text-heading);
-}
-
 .archived-projects-section {
   margin-top: 8px;
   padding-top: 8px;

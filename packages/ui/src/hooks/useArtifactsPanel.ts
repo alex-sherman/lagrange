@@ -2,6 +2,8 @@ import type React from "react";
 import { useCallback, useState } from "react";
 import { readStorage, writeStorage } from "../utils";
 
+export type SidePanelTab = "artifacts" | "diff" | "actions";
+
 const ARTIFACTS_WIDTH_KEY = "lagrange.artifactsPanelWidth.v1";
 
 export function clampArtifactsWidth(width: number, viewportWidth?: number): number {
@@ -22,6 +24,7 @@ export function useArtifactsPanel({
   runWithComposerFocus,
 }: UseArtifactsPanelOptions) {
   const [artifactsOpen, setArtifactsOpen] = useState(false);
+  const [activeTab, setActiveTab] = useState<SidePanelTab>("artifacts");
   const [selectedArtifactName, setSelectedArtifactName] = useState<string | null>(null);
   const [artifactsPanelWidth, setArtifactsPanelWidth] = useState<number>(() => {
     const fallback = typeof window !== "undefined" ? Math.round(window.innerWidth * 0.5) : 640;
@@ -30,9 +33,21 @@ export function useArtifactsPanel({
   });
   const [resizingArtifacts, setResizingArtifacts] = useState(false);
 
+  const openTab = useCallback(
+    (tab: SidePanelTab) => {
+      setActiveTab(tab);
+      setArtifactsOpen(true);
+      if (isCompact) {
+        onCloseSidebar();
+      }
+    },
+    [isCompact, onCloseSidebar],
+  );
+
   const openArtifact = useCallback(
     (name: string) => {
       setSelectedArtifactName(name);
+      setActiveTab("artifacts");
       setArtifactsOpen(true);
       if (isCompact) {
         onCloseSidebar();
@@ -82,6 +97,9 @@ export function useArtifactsPanel({
   return {
     artifactsOpen,
     setArtifactsOpen,
+    activeTab,
+    setActiveTab,
+    openTab,
     selectedArtifactName,
     clampedWidth: clampArtifactsWidth(artifactsPanelWidth),
     resizingArtifacts,

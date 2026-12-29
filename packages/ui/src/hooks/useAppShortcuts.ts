@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, type Dispatch, type SetStateAction } from "react";
+import type { SidePanelTab } from "./useArtifactsPanel";
 import type { PaletteCommand } from "../components/QuickSwitcher";
 import {
   MINIMAL_FONT_OPTIONS,
@@ -22,6 +23,8 @@ interface UseAppShortcutsOptions {
   activeSessionResolved: boolean;
   sidebarMode: "projects" | "inbox";
   artifactsOpen: boolean;
+  activePanelTab: SidePanelTab | null;
+  hasProjectActions: boolean;
   isMobile: boolean;
   isCompact: boolean;
   canPickWorkspaceFolder: boolean;
@@ -32,6 +35,7 @@ interface UseAppShortcutsOptions {
   onOpenSchedules: () => void;
   onToggleReview: () => void;
   onOpenArtifacts: () => void;
+  onOpenActions: () => void;
   onCloseArtifacts: () => void;
   onSwapPanelFocus: () => void;
   onOpenPanelDropdown: () => void;
@@ -64,6 +68,8 @@ export function useAppShortcuts({
   activeSessionResolved,
   sidebarMode,
   artifactsOpen,
+  activePanelTab,
+  hasProjectActions,
   isMobile,
   isCompact,
   canPickWorkspaceFolder,
@@ -74,6 +80,7 @@ export function useAppShortcuts({
   onOpenSchedules,
   onToggleReview,
   onOpenArtifacts,
+  onOpenActions,
   onCloseArtifacts,
   onSwapPanelFocus,
   onOpenPanelDropdown,
@@ -130,7 +137,7 @@ export function useAppShortcuts({
         shortcut: "Ctrl+T",
         hotkey: { key: "t" },
         run: () => {
-          if (artifactsOpen) {
+          if (artifactsOpen && activePanelTab === "artifacts") {
             onCloseArtifacts();
           } else if (activeSessionId) {
             onOpenArtifacts();
@@ -140,7 +147,7 @@ export function useAppShortcuts({
           }
         },
         onHotkey: () => {
-          if (artifactsOpen) {
+          if (artifactsOpen && activePanelTab === "artifacts") {
             const artifactsEl = document.querySelector<HTMLElement>(".artifacts-view");
             const isFocused = Boolean(
               artifactsEl && document.activeElement && artifactsEl.contains(document.activeElement),
@@ -191,23 +198,31 @@ export function useAppShortcuts({
       },
     ];
 
+    if (hasProjectActions) {
+      list.push({
+        id: "open-project-actions",
+        label: "Open Project Actions",
+        run: onOpenActions,
+      });
+    }
+
     if (artifactsOpen) {
-      list.push(
-        {
-          id: "swap-panel-focus",
-          label: "Swap Focus Between Chat & Artifacts",
-          shortcut: "Ctrl+Tab",
-          hotkey: { key: "tab" },
-          run: onSwapPanelFocus,
-        },
-        {
+      list.push({
+        id: "swap-panel-focus",
+        label: "Swap Focus Between Chat & Side Panel",
+        shortcut: "Ctrl+Tab",
+        hotkey: { key: "tab" },
+        run: onSwapPanelFocus,
+      });
+      if (activePanelTab === "artifacts") {
+        list.push({
           id: "open-panel-dropdown",
           label: "Switch Artifact",
           shortcut: "Ctrl+Shift+K",
           hotkey: { key: "k", shift: true },
           run: onOpenPanelDropdown,
-        },
-      );
+        });
+      }
     }
 
     if (canPickWorkspaceFolder) {
@@ -361,6 +376,8 @@ export function useAppShortcuts({
     activeSessionResolved,
     sidebarMode,
     artifactsOpen,
+    activePanelTab,
+    hasProjectActions,
     isMobile,
     isCompact,
     canPickWorkspaceFolder,
@@ -371,6 +388,7 @@ export function useAppShortcuts({
     onOpenSchedules,
     onToggleReview,
     onOpenArtifacts,
+    onOpenActions,
     onCloseArtifacts,
     onSwapPanelFocus,
     onOpenPanelDropdown,

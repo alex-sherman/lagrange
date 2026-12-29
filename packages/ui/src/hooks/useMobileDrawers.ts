@@ -4,19 +4,21 @@ import { useCallback, useRef, useState } from "react";
 interface UseMobileDrawersOptions {
   isCompact: boolean;
   disabled: boolean;
-  sidebarOpen: boolean;
+  sidebarOpen?: boolean;
   artifactsOpen?: boolean;
   hasActiveSession?: boolean;
-  onSetSidebarOpen: (open: boolean) => void;
+  rightDrawerWidth?: number;
+  onSetSidebarOpen?: (open: boolean) => void;
   onSetArtifactsOpen?: (open: boolean) => void;
 }
 
 export function useMobileDrawers({
   isCompact,
   disabled,
-  sidebarOpen,
+  sidebarOpen = false,
   artifactsOpen = false,
   hasActiveSession = false,
+  rightDrawerWidth,
   onSetSidebarOpen,
   onSetArtifactsOpen,
 }: UseMobileDrawersOptions) {
@@ -72,11 +74,11 @@ export function useMobileDrawers({
         lastTime: performance.now(),
         velocity: 0,
         sidebarWidth: Math.min(window.innerWidth * 0.84, 310),
-        artifactsWidth: window.innerWidth,
+        artifactsWidth: rightDrawerWidth ?? window.innerWidth,
         action: "pending",
       };
     },
-    [isCompact, disabled, sidebarOpen, artifactsOpen],
+    [isCompact, disabled, sidebarOpen, artifactsOpen, rightDrawerWidth],
   );
 
   const handleTouchMove = useCallback(
@@ -98,23 +100,23 @@ export function useMobileDrawers({
           return;
         }
         if (sidebarOpen) {
-          if (dx < 0) {
+          if (dx < 0 && onSetSidebarOpen) {
             s.action = "close-sidebar";
           } else {
             return;
           }
         } else if (artifactsOpen) {
-          if (dx > 0) {
+          if (dx > 0 && onSetArtifactsOpen) {
             s.action = "close-artifacts";
           } else {
             return;
           }
-        } else if (dx > 0) {
+        } else if (dx > 0 && onSetSidebarOpen) {
           s.action = "open-sidebar";
           if (document.activeElement instanceof HTMLElement) {
             document.activeElement.blur();
           }
-        } else if (hasActiveSession && onSetArtifactsOpen) {
+        } else if (dx < 0 && hasActiveSession && onSetArtifactsOpen) {
           s.action = "open-artifacts";
           if (document.activeElement instanceof HTMLElement) {
             document.activeElement.blur();
@@ -162,7 +164,7 @@ export function useMobileDrawers({
         s.action === "open-sidebar"
           ? finalOffset > s.sidebarWidth * 0.28 || s.velocity > 0.35
           : !(finalOffset < s.sidebarWidth * 0.72 || s.velocity < -0.35);
-      onSetSidebarOpen(shouldOpen);
+      onSetSidebarOpen?.(shouldOpen);
       setSidebarDragPx(null);
     } else if (s.action === "open-artifacts" || s.action === "close-artifacts") {
       const base = s.action === "open-artifacts" ? 0 : s.artifactsWidth;
@@ -178,7 +180,8 @@ export function useMobileDrawers({
 
   const drawerWidth =
     typeof window !== "undefined" ? Math.min(window.innerWidth * 0.84, 310) : 310;
-  const artifactsDrawerWidth = typeof window !== "undefined" ? window.innerWidth : 440;
+  const artifactsDrawerWidth =
+    rightDrawerWidth ?? (typeof window !== "undefined" ? window.innerWidth : 440);
   const sidebarProgress =
     sidebarDragPx !== null ? sidebarDragPx / drawerWidth : sidebarOpen ? 1 : 0;
   const artifactsProgress =

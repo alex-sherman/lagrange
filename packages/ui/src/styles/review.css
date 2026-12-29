@@ -576,10 +576,12 @@
 
 .review-view.compact .review-tree {
   position: absolute;
-  inset: 0 auto 0 0;
+  inset: 0 0 0 auto;
   width: min(84vw, 310px);
   z-index: 6;
-  transform: translateX(-100%);
+  border-right: none;
+  border-left: 1px solid var(--border-hairline);
+  transform: translateX(100%);
   transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
   pointer-events: none;
   box-shadow: none;
@@ -588,7 +590,7 @@
 
 .review-view.compact .review-tree.open,
 .review-view.compact .review-tree.dragging {
-  box-shadow: 8px 0 24px rgba(0, 0, 0, 0.45);
+  box-shadow: -8px 0 24px rgba(0, 0, 0, 0.45);
   pointer-events: auto;
 }
 

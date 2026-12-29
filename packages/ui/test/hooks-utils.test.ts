@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { ChatBinding, SessionEvent, SessionSummary, Workspace } from "@lagrange/shared";
+import { resolveSidePanelTab } from "../src/components/SidePanel";
 import { clampArtifactsWidth } from "../src/hooks/useArtifactsPanel";
 import {
   appendEventBatch,
@@ -136,5 +137,14 @@ describe("useArtifactsPanel helpers", () => {
     expect(clampArtifactsWidth(500.4, 1280)).toBe(500);
     expect(clampArtifactsWidth(1200, 1280)).toBe(960);
     expect(clampArtifactsWidth(500, 500)).toBe(360);
+  });
+
+  test("resolveSidePanelTab preserves requested tab when available and falls back cleanly", () => {
+    expect(resolveSidePanelTab("diff", true, true, true)).toBe("diff");
+    expect(resolveSidePanelTab("actions", true, true, true)).toBe("actions");
+    expect(resolveSidePanelTab("actions", true, true, false)).toBe("artifacts");
+    expect(resolveSidePanelTab("artifacts", false, true, false)).toBe("diff");
+    expect(resolveSidePanelTab("diff", true, false, false)).toBe("artifacts");
+    expect(resolveSidePanelTab("artifacts", false, false, false)).toBeNull();
   });
 });

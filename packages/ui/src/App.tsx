@@ -1,12 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ProjectAction, ProjectActionRun, SessionEvent } from "@lagrange/shared";
-import { ArtifactsView } from "./components/ArtifactsView";
 import { ChatView } from "./components/ChatView";
 import { ConnectionScreen } from "./components/ConnectionScreen";
 import { MobileConnectModal } from "./components/MobileConnectModal";
 import { QuickSwitcher } from "./components/QuickSwitcher";
-import { ReviewView } from "./components/ReviewView";
 import { SettingsModal, type SettingsTab } from "./components/SettingsModal";
+import { resolveSidePanelTab, SidePanel } from "./components/SidePanel";
 import { Sidebar, type SidebarMode } from "./components/Sidebar";
 import { Topbar } from "./components/Topbar";
 import { resolveSessionVcsStatus } from "./components/VcsIndicators";
@@ -21,8 +20,6 @@ import { useWorkspaceSessions } from "./hooks/useWorkspaceSessions";
 import { PlatformProvider, type PlatformAdapter } from "./platform";
 import { useTheme } from "./theme";
 import { readStorage, resolveSessionAssetSrc, writeStorage } from "./utils";
-
-type MainMode = "chat" | "review";
 
 const EMPTY_EVENTS: SessionEvent[] = [];
 const NOOP_ASYNC = async () => {};
@@ -64,10 +61,7 @@ function AppInner({ platform }: AppProps) {
   const [sidebarMode, setSidebarMode] = useState<SidebarMode>(() =>
     readStorage(localStorage, "lagrange.sidebarMode.v1") === "inbox" ? "inbox" : "projects",
   );
-  const [mainMode, setMainMode] = useState<MainMode>(() =>
-    readStorage(sessionStorage, "lagrange:mainMode") === "review" ? "review" : "chat",
-  );
-  const [reviewMounted, setReviewMounted] = useState(mainMode === "review");
+  const [reviewTreeOpen, setReviewTreeOpen] = useState(false);
   const [modalMode, setModalMode] = useState<ModalMode>(null);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("general");
   const [renameRequest, setRenameRequest] = useState<{ sessionId: string; seq: number } | null>(
@@ -84,18 +78,10 @@ function AppInner({ platform }: AppProps) {
     if (!el) {
       return;
     }
-    // Hide heavy review/artifact panes before unhiding ChatView + calling focus() so Chromium
-    // doesn't force a synchronous layout pass on both views side-by-side.
     const mainPane = el.closest<HTMLElement>(".main-pane");
-    const reviewEl = mainPane?.querySelector<HTMLElement>(".review-view");
-    if (reviewEl) {
-      reviewEl.style.display = "none";
+    if (mainPane && mainPane.style.display === "none") {
+      mainPane.style.display = "";
     }
-    const artifactsEl = mainPane?.querySelector<HTMLElement>(".artifacts-view");
-    if (artifactsEl) {
-      artifactsEl.style.display = "none";
-    }
-    // Un-hide the mounted ChatView synchronously inside the user gesture so iOS/iPadOS WebKit allows focus().
     const chatView = el.closest<HTMLElement>(".chat-view");
     if (chatView && chatView.style.display === "none") {
       chatView.style.display = "";
@@ -142,7 +128,6 @@ function AppInner({ platform }: AppProps) {
 
   const resetToChat = useCallback(
     (closeSidebarIfCompact = false) => {
-      setMainMode("chat");
       artifacts.setArtifactsOpen(false);
       if (closeSidebarIfCompact && isCompact) {
         setSidebarOpen(false);
@@ -183,49 +168,6 @@ function AppInner({ platform }: AppProps) {
     activeSessionId: ws.activeSessionId,
     onRefresh: ws.hydrateSnapshot,
   });
-
-  const reviewVisible = mainMode === "review" && Boolean(ws.activeWorkspace);
-
-  const drawers = useMobileDrawers({
-    isCompact,
-    disabled: Boolean(modalMode) || reviewVisible,
-    sidebarOpen,
-    artifactsOpen: artifacts.artifactsOpen && !reviewVisible,
-    hasActiveSession: Boolean(ws.activeSessionId),
-    onSetSidebarOpen: setSidebarOpen,
-    onSetArtifactsOpen: artifacts.setArtifactsOpen,
-  });
-
-  const [contextSoftLimit, setContextSoftLimit] = useState<number | null>(null);
-
-  const applyDaemonConfig = useCallback((cfg: { autoCompact?: { enabled: boolean; tokenThreshold: number } }) => {
-    setContextSoftLimit(
-      cfg.autoCompact?.enabled && cfg.autoCompact.tokenThreshold > 0
-        ? cfg.autoCompact.tokenThreshold
-        : null,
-    );
-  }, []);
-
-  useEffect(() => {
-    const client = daemon.client;
-    if (!client) {
-      return;
-    }
-    let cancelled = false;
-    void client
-      .getConfig()
-      .then((cfg) => {
-        if (!cancelled) {
-          applyDaemonConfig(cfg);
-        }
-      })
-      .catch(() => {
-        // Non-critical: fall back to model context size
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [daemon.client, applyDaemonConfig]);
 
   const activeWorkspaceId = ws.activeWorkspace?.id ?? null;
   const activeSessionId = ws.activeSessionId;
@@ -285,59 +227,91 @@ function AppInner({ platform }: AppProps) {
     [daemon.client, activeWorkspaceId, activeSessionId],
   );
 
-  useEffect(() => {
-    writeStorage(sessionStorage, "lagrange:mainMode", mainMode);
-  }, [mainMode]);
+  const visibleProjectActions = useMemo(
+    () => (isMobile ? projectActions.filter((a) => !a.desktopOnly) : projectActions),
+    [isMobile, projectActions],
+  );
+
+  const effectivePanelTab = resolveSidePanelTab(
+    artifacts.activeTab,
+    Boolean(ws.activeSession),
+    Boolean(ws.activeWorkspace),
+    visibleProjectActions.length > 0,
+  );
+  const panelOpen = artifacts.artifactsOpen && Boolean(effectivePanelTab);
+  const reviewVisible = panelOpen && effectivePanelTab === "diff";
+  const diffExpanded = !isCompact && reviewVisible;
+
+  const drawers = useMobileDrawers({
+    isCompact,
+    disabled: Boolean(modalMode) || (reviewVisible && reviewTreeOpen),
+    sidebarOpen,
+    artifactsOpen: panelOpen,
+    hasActiveSession: Boolean(effectivePanelTab),
+    onSetSidebarOpen: setSidebarOpen,
+    onSetArtifactsOpen: artifacts.setArtifactsOpen,
+  });
+
+  const [contextSoftLimit, setContextSoftLimit] = useState<number | null>(null);
+
+  const applyDaemonConfig = useCallback((cfg: { autoCompact?: { enabled: boolean; tokenThreshold: number } }) => {
+    setContextSoftLimit(
+      cfg.autoCompact?.enabled && cfg.autoCompact.tokenThreshold > 0
+        ? cfg.autoCompact.tokenThreshold
+        : null,
+    );
+  }, []);
 
   useEffect(() => {
-    if (mainMode === "review") {
-      setReviewMounted(true);
+    const client = daemon.client;
+    if (!client) {
       return;
     }
-    if (!reviewMounted) {
-      return;
-    }
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const raf = requestAnimationFrame(() => {
-      timer = setTimeout(() => setReviewMounted(false), 0);
-    });
+    let cancelled = false;
+    void client
+      .getConfig()
+      .then((cfg) => {
+        if (!cancelled) {
+          applyDaemonConfig(cfg);
+        }
+      })
+      .catch(() => {
+        // Non-critical: fall back to model context size
+      });
     return () => {
-      cancelAnimationFrame(raf);
-      if (timer !== null) {
-        clearTimeout(timer);
-      }
+      cancelled = true;
     };
-  }, [mainMode, reviewMounted]);
+  }, [daemon.client, applyDaemonConfig]);
 
   // Focus the chat composer whenever returning to chat mode on desktop or tablet
   useEffect(() => {
     if (
       shouldAutoFocusComposer &&
-      mainMode === "chat" &&
+      !diffExpanded &&
       !modalMode &&
       !renameRequestRef.current
     ) {
       composerRef.current?.focus();
     }
-  }, [shouldAutoFocusComposer, mainMode, ws.activeSessionId, modalMode]);
+  }, [shouldAutoFocusComposer, diffExpanded, ws.activeSessionId, modalMode]);
 
-  // Dismiss the mobile soft keyboard when opening the projects drawer, artifacts drawer, or review view
+  // Dismiss the mobile soft keyboard when opening the projects drawer or side panel drawer
   useEffect(() => {
-    if (isCompact && (sidebarOpen || artifacts.artifactsOpen || mainMode === "review")) {
+    if (isCompact && (sidebarOpen || panelOpen)) {
       composerRef.current?.blur();
       if (document.activeElement instanceof HTMLElement) {
         document.activeElement.blur();
       }
     }
-  }, [isCompact, sidebarOpen, artifacts.artifactsOpen, mainMode]);
+  }, [isCompact, sidebarOpen, panelOpen]);
 
   const toggleReviewMode = useCallback(() => {
-    if (mainMode === "review") {
-      runWithComposerFocus(() => setMainMode("chat"));
-    } else {
-      setMainMode("review");
+    if (panelOpen && effectivePanelTab === "diff") {
+      artifacts.closeArtifacts();
+    } else if (ws.activeWorkspace) {
+      artifacts.openTab("diff");
     }
-  }, [mainMode, runWithComposerFocus]);
+  }, [panelOpen, effectivePanelTab, artifacts, ws.activeWorkspace]);
 
   const handleStartRenameActive = useCallback(() => {
     if (!ws.activeSession || ws.activeSession.archived) {
@@ -366,13 +340,15 @@ function AppInner({ platform }: AppProps) {
       rightEl && document.activeElement && rightEl.contains(document.activeElement),
     );
     if (inRightPanel) {
-      focusComposer(() => setMainMode("chat"));
-    } else if (artifacts.artifactsOpen) {
+      focusComposer(diffExpanded ? () => artifacts.setArtifactsOpen(false) : undefined);
+    } else if (panelOpen) {
       document
-        .querySelector<HTMLElement>(".artifacts-view .artifacts-body")
+        .querySelector<HTMLElement>(
+          ".artifacts-view .artifacts-body, .review-view .review-feed, .project-actions-view",
+        )
         ?.focus({ preventScroll: true });
     }
-  }, [focusComposer, artifacts.artifactsOpen]);
+  }, [focusComposer, diffExpanded, artifacts.setArtifactsOpen, panelOpen]);
 
   const handleOpenModelPicker = useCallback(() => {
     document
@@ -389,7 +365,9 @@ function AppInner({ platform }: AppProps) {
     activeSessionArchived: Boolean(ws.activeSession?.archived),
     activeSessionResolved: Boolean(ws.activeSession?.resolved),
     sidebarMode,
-    artifactsOpen: artifacts.artifactsOpen,
+    artifactsOpen: panelOpen,
+    activePanelTab: effectivePanelTab,
+    hasProjectActions: visibleProjectActions.length > 0,
     isMobile,
     isCompact,
     canPickWorkspaceFolder: Boolean(platform.pickWorkspaceFolder),
@@ -399,10 +377,8 @@ function AppInner({ platform }: AppProps) {
     onOpenImport: ws.handleOpenImport,
     onOpenSchedules: openSchedulesModal,
     onToggleReview: toggleReviewMode,
-    onOpenArtifacts: useCallback(
-      () => artifacts.setArtifactsOpen(true),
-      [artifacts.setArtifactsOpen],
-    ),
+    onOpenArtifacts: useCallback(() => artifacts.openTab("artifacts"), [artifacts.openTab]),
+    onOpenActions: useCallback(() => artifacts.openTab("actions"), [artifacts.openTab]),
     onCloseArtifacts: artifacts.closeArtifacts,
     onSwapPanelFocus: handleSwapPanelFocus,
     onOpenPanelDropdown: handleOpenPanelDropdown,
@@ -421,8 +397,8 @@ function AppInner({ platform }: AppProps) {
         }
       : undefined,
     onFocusComposer: useCallback(
-      () => focusComposer(() => setMainMode("chat")),
-      [focusComposer],
+      () => focusComposer(diffExpanded ? () => artifacts.setArtifactsOpen(false) : undefined),
+      [focusComposer, diffExpanded, artifacts.setArtifactsOpen],
     ),
     onRenameActive: handleStartRenameActive,
     onToggleArchiveActive: ws.handleToggleArchiveActive,
@@ -602,19 +578,13 @@ function AppInner({ platform }: AppProps) {
         isCompact={isCompact}
         isMobile={isMobile}
         hasClient={Boolean(daemon.client)}
-        isReviewMode={mainMode === "review"}
         activeProject={
           daemon.client && (ws.activeSession || ws.draftWorkspaceId)
             ? ws.activeWorkspace?.name
             : undefined
         }
         activeTitle={daemon.client ? (ws.activeSession?.title ?? ws.draftSession.title) : undefined}
-        activeVcsStatus={activeVcsStatus}
-        projectActions={projectActions}
-        projectActionRuns={projectActionRuns}
-        onRunProjectAction={handleRunProjectAction}
         windowControls={platform.windowControls}
-        onToggleReview={toggleReviewMode}
         onNewSession={handleNewSession}
         onOpenMobilePair={openMobilePairModal}
         onOpenSettings={openSettingsModal}
@@ -627,7 +597,7 @@ function AppInner({ platform }: AppProps) {
         onTouchEnd={drawers.handleTouchEnd}
         onTouchCancel={drawers.handleTouchEnd}
       >
-        {isCompact && (sidebarOpen || (artifacts.artifactsOpen && !reviewVisible) || drawers.anyDrawerDragging) && (
+        {isCompact && (sidebarOpen || panelOpen || drawers.anyDrawerDragging) && (
           <div
             className={`sidebar-backdrop${drawers.anyDrawerDragging ? " dragging" : ""}`}
             style={{ opacity: drawers.backdropOpacity }}
@@ -653,21 +623,10 @@ function AppInner({ platform }: AppProps) {
           sidebarOpen && sidebarNode
         )}
 
-        <main className="main-pane">
-          {reviewMounted && daemon.client && ws.activeWorkspace && (
-            <ReviewView
-              client={daemon.client}
-              workspace={ws.activeWorkspace}
-              activeSessionId={ws.activeSessionId}
-              compact={isCompact}
-              hidden={mainMode !== "review"}
-              comments={reviewComments.activeComments}
-              onCommentsChange={reviewComments.handleActiveCommentsChange}
-            />
-          )}
+        <main className="main-pane" style={diffExpanded ? { display: "none" } : undefined}>
           {ws.activeSession && daemon.client ? (
             <ChatView
-              hidden={reviewVisible}
+              hidden={diffExpanded}
               session={ws.activeSession}
               events={stream.eventsBySession[ws.activeSession.id] ?? EMPTY_EVENTS}
               hasMore={Boolean(stream.hasMoreBySession[ws.activeSession.id])}
@@ -690,7 +649,7 @@ function AppInner({ platform }: AppProps) {
             />
           ) : daemon.client ? (
             <ChatView
-              hidden={reviewVisible}
+              hidden={diffExpanded}
               session={ws.draftSession}
               events={EMPTY_EVENTS}
               composerRef={composerRef}
@@ -712,9 +671,9 @@ function AppInner({ platform }: AppProps) {
           ) : null}
         </main>
 
-        {daemon.client && ws.activeSession && isCompact ? (
+        {daemon.client && effectivePanelTab && isCompact ? (
           <div
-            className={`artifacts-drawer${artifacts.artifactsOpen && !reviewVisible ? " open" : ""}${drawers.artifactsDragPx !== null ? " dragging" : ""}`}
+            className={`artifacts-drawer${panelOpen ? " open" : ""}${drawers.artifactsDragPx !== null ? " dragging" : ""}`}
             style={
               drawers.artifactsDragPx !== null
                 ? {
@@ -723,39 +682,59 @@ function AppInner({ platform }: AppProps) {
                 : undefined
             }
           >
-            <ArtifactsView
+            <SidePanel
               client={daemon.client}
-              sessionId={ws.activeSession.id}
-              initialArtifactName={artifacts.selectedArtifactName}
-              open={artifacts.artifactsOpen}
+              activeTab={effectivePanelTab}
+              onSelectTab={artifacts.setActiveTab}
+              open={panelOpen}
+              compact
+              sessionId={ws.activeSession?.id ?? null}
+              selectedArtifactName={artifacts.selectedArtifactName}
+              workspace={ws.activeWorkspace ?? null}
+              activeVcsStatus={activeVcsStatus}
+              reviewComments={reviewComments.activeComments}
+              onReviewCommentsChange={reviewComments.handleActiveCommentsChange}
+              projectActions={visibleProjectActions}
+              projectActionRuns={projectActionRuns}
+              onRunProjectAction={handleRunProjectAction}
+              onReviewTreeOpenChange={setReviewTreeOpen}
               onClose={closeArtifactsCompact}
             />
           </div>
         ) : (
           daemon.client &&
-          ws.activeSession &&
-          artifacts.artifactsOpen && (
+          effectivePanelTab &&
+          panelOpen && (
             <aside
-              className="artifacts-panel"
-              style={{
-                width: artifacts.clampedWidth,
-                display: reviewVisible ? "none" : undefined,
-              }}
+              className={`artifacts-panel${diffExpanded ? " expanded" : ""}`}
+              style={diffExpanded ? undefined : { width: artifacts.clampedWidth }}
             >
-              <div
-                className={`artifacts-resize-handle${artifacts.resizingArtifacts ? " active" : ""}`}
-                onMouseDown={artifacts.handleResizeStart}
-                onDoubleClick={artifacts.resetWidth}
-                role="separator"
-                aria-orientation="vertical"
-                aria-label="Resize artifacts panel"
-                title="Drag to resize (double-click to reset)"
-              />
-              <ArtifactsView
+              {!diffExpanded && (
+                <div
+                  className={`artifacts-resize-handle${artifacts.resizingArtifacts ? " active" : ""}`}
+                  onMouseDown={artifacts.handleResizeStart}
+                  onDoubleClick={artifacts.resetWidth}
+                  role="separator"
+                  aria-orientation="vertical"
+                  aria-label="Resize side panel"
+                  title="Drag to resize (double-click to reset)"
+                />
+              )}
+              <SidePanel
                 client={daemon.client}
-                sessionId={ws.activeSession.id}
-                initialArtifactName={artifacts.selectedArtifactName}
-                open={artifacts.artifactsOpen}
+                activeTab={effectivePanelTab}
+                onSelectTab={artifacts.setActiveTab}
+                open={panelOpen}
+                compact={false}
+                sessionId={ws.activeSession?.id ?? null}
+                selectedArtifactName={artifacts.selectedArtifactName}
+                workspace={ws.activeWorkspace ?? null}
+                activeVcsStatus={activeVcsStatus}
+                reviewComments={reviewComments.activeComments}
+                onReviewCommentsChange={reviewComments.handleActiveCommentsChange}
+                projectActions={projectActions}
+                projectActionRuns={projectActionRuns}
+                onRunProjectAction={handleRunProjectAction}
                 onClose={artifacts.closeArtifacts}
               />
             </aside>
