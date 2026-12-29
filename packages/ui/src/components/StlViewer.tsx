@@ -16,33 +16,197 @@ function displayLabel(label: string | undefined, src: string): string {
   return parts[parts.length - 1] ?? raw;
 }
 
-const LIGHT_PALETTE = {
-  mesh: 0xa49f96,
-  gridCenter: 0xc2bdb4,
-  gridMinor: 0xe3dfd8,
+interface StlPalette {
+  mesh: number;
+  roughness: number;
+  metalness: number;
+  gridMajor: number;
+  gridMinor: number;
+  gridMajorAlpha: number;
+  gridMinorAlpha: number;
+  hemiSky: number;
+  hemiGround: number;
+  hemiIntensity: number;
+  keyColor: number;
+  keyIntensity: number;
+  rimColor: number;
+  rimIntensity: number;
+  shadowOpacity: number;
+}
+
+const LIGHT_PALETTE: StlPalette = {
+  mesh: 0xc6c3bc,
+  roughness: 0.5,
+  metalness: 0.08,
+  gridMajor: 0x1c1a16,
+  gridMinor: 0x1c1a16,
+  gridMajorAlpha: 0.16,
+  gridMinorAlpha: 0.07,
   hemiSky: 0xffffff,
   hemiGround: 0xd8d3c9,
+  hemiIntensity: 0.95,
+  keyColor: 0xfffaf2,
+  keyIntensity: 1.05,
+  rimColor: 0xdfe4ea,
+  rimIntensity: 0.55,
+  shadowOpacity: 0.24,
 };
 
-const DARK_PALETTE = {
-  mesh: 0xd4d2ce,
-  gridCenter: 0x4c5054,
-  gridMinor: 0x333639,
-  hemiSky: 0xfaf6f0,
-  hemiGround: 0x2a2724,
+const DARK_PALETTE: StlPalette = {
+  mesh: 0x9c9a94,
+  roughness: 0.44,
+  metalness: 0.14,
+  gridMajor: 0xebe4d8,
+  gridMinor: 0xebe4d8,
+  gridMajorAlpha: 0.16,
+  gridMinorAlpha: 0.065,
+  hemiSky: 0xf5f2ec,
+  hemiGround: 0x1e1d1b,
+  hemiIntensity: 0.78,
+  keyColor: 0xfff6ea,
+  keyIntensity: 1.25,
+  rimColor: 0xd8dde4,
+  rimIntensity: 0.85,
+  shadowOpacity: 0.52,
 };
 
-function readStlThemePalette() {
+function readStlThemePalette(): StlPalette {
   const isLight = getComputedStyle(document.documentElement).colorScheme === "light";
   return isLight ? LIGHT_PALETTE : DARK_PALETTE;
 }
 
-function disposeGrid(grid: THREE.GridHelper): void {
-  grid.geometry.dispose();
-  const mats = Array.isArray(grid.material) ? grid.material : [grid.material];
-  for (const m of mats) {
-    m.dispose();
+interface FadedGrid {
+  object: THREE.LineSegments;
+  geometry: THREE.BufferGeometry;
+  material: THREE.ShaderMaterial;
+  setPalette: (palette: StlPalette) => void;
+  dispose: () => void;
+}
+
+function createFadedGrid(size: number, divisions: number, palette: StlPalette): FadedGrid {
+  const half = size * 0.5;
+  const step = size / divisions;
+  const positions: number[] = [];
+  const isMajor: number[] = [];
+
+  for (let i = 0; i <= divisions; i++) {
+    const coord = -half + i * step;
+    const major = i === divisions / 2 || i % 4 === 0 ? 1 : 0;
+    positions.push(-half, 0, coord, half, 0, coord);
+    isMajor.push(major, major);
+    positions.push(coord, 0, -half, coord, 0, half);
+    isMajor.push(major, major);
   }
+
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute("aMajor", new THREE.Float32BufferAttribute(isMajor, 1));
+
+  const uniforms = {
+    uRadius: { value: half },
+    uMajorColor: { value: new THREE.Color(palette.gridMajor) },
+    uMinorColor: { value: new THREE.Color(palette.gridMinor) },
+    uMajorAlpha: { value: palette.gridMajorAlpha },
+    uMinorAlpha: { value: palette.gridMinorAlpha },
+  };
+
+  const material = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    uniforms,
+    vertexShader: `
+      attribute float aMajor;
+      varying float vMajor;
+      varying vec2 vXZ;
+      void main() {
+        vMajor = aMajor;
+        vXZ = position.xz;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform float uRadius;
+      uniform vec3 uMajorColor;
+      uniform vec3 uMinorColor;
+      uniform float uMajorAlpha;
+      uniform float uMinorAlpha;
+      varying float vMajor;
+      varying vec2 vXZ;
+      void main() {
+        float dist = length(vXZ) / max(uRadius, 0.0001);
+        float fade = 1.0 - smoothstep(0.15, 0.98, dist);
+        vec3 color = mix(uMinorColor, uMajorColor, vMajor);
+        float alpha = mix(uMinorAlpha, uMajorAlpha, vMajor) * fade;
+        if (alpha < 0.003) discard;
+        gl_FragColor = vec4(color, alpha);
+      }
+    `,
+  });
+
+  const object = new THREE.LineSegments(geometry, material);
+
+  return {
+    object,
+    geometry,
+    material,
+    setPalette(next) {
+      uniforms.uMajorColor.value.setHex(next.gridMajor);
+      uniforms.uMinorColor.value.setHex(next.gridMinor);
+      uniforms.uMajorAlpha.value = next.gridMajorAlpha;
+      uniforms.uMinorAlpha.value = next.gridMinorAlpha;
+    },
+    dispose() {
+      geometry.dispose();
+      material.dispose();
+    },
+  };
+}
+
+function createContactShadow(sizeX: number, sizeZ: number, opacity: number) {
+  const texSize = 128;
+  const canvas = document.createElement("canvas");
+  canvas.width = texSize;
+  canvas.height = texSize;
+  const ctx = canvas.getContext("2d");
+  if (ctx) {
+    const grad = ctx.createRadialGradient(
+      texSize / 2,
+      texSize / 2,
+      texSize * 0.06,
+      texSize / 2,
+      texSize / 2,
+      texSize * 0.5,
+    );
+    grad.addColorStop(0, "rgba(0, 0, 0, 1)");
+    grad.addColorStop(0.5, "rgba(0, 0, 0, 0.36)");
+    grad.addColorStop(1, "rgba(0, 0, 0, 0)");
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, texSize, texSize);
+  }
+
+  const texture = new THREE.CanvasTexture(canvas);
+  const geometry = new THREE.PlaneGeometry(Math.max(sizeX, 0.01) * 1.45, Math.max(sizeZ, 0.01) * 1.45);
+  geometry.rotateX(-Math.PI / 2);
+  const material = new THREE.MeshBasicMaterial({
+    map: texture,
+    transparent: true,
+    opacity,
+    depthWrite: false,
+  });
+  const mesh = new THREE.Mesh(geometry, material);
+  mesh.position.y = 0.001;
+
+  return {
+    mesh,
+    setOpacity(next: number) {
+      material.opacity = next;
+    },
+    dispose() {
+      geometry.dispose();
+      material.dispose();
+      texture.dispose();
+    },
+  };
 }
 
 export function StlViewer({ src, label }: StlViewerProps) {
@@ -88,23 +252,23 @@ export function StlViewer({ src, label }: StlViewerProps) {
     controls.enableDamping = true;
     controls.dampingFactor = 0.08;
 
-    const hemi = new THREE.HemisphereLight(palette.hemiSky, palette.hemiGround, 0.95);
+    const hemi = new THREE.HemisphereLight(palette.hemiSky, palette.hemiGround, palette.hemiIntensity);
     scene.add(hemi);
 
-    const keyLight = new THREE.DirectionalLight(0xfff8ee, 1.1);
+    const keyLight = new THREE.DirectionalLight(palette.keyColor, palette.keyIntensity);
     keyLight.position.set(1.2, 1.8, 1.4);
     scene.add(keyLight);
 
-    const rimLight = new THREE.DirectionalLight(0xefe6d8, 0.4);
-    rimLight.position.set(-1.4, 0.8, -1.2);
+    const rimLight = new THREE.DirectionalLight(palette.rimColor, palette.rimIntensity);
+    rimLight.position.set(-1.5, 0.9, -1.3);
     scene.add(rimLight);
 
     let rafId: number | null = null;
     let interacting = false;
     let geometry: THREE.BufferGeometry | null = null;
     let material: THREE.MeshStandardMaterial | null = null;
-    let grid: THREE.GridHelper | null = null;
-    let gridSize: number | null = null;
+    let grid: FadedGrid | null = null;
+    let contactShadow: ReturnType<typeof createContactShadow> | null = null;
 
     const applyThemePalette = () => {
       if (disposed) {
@@ -113,15 +277,18 @@ export function StlViewer({ src, label }: StlViewerProps) {
       palette = readStlThemePalette();
       hemi.color.setHex(palette.hemiSky);
       hemi.groundColor.setHex(palette.hemiGround);
-      material?.color.setHex(palette.mesh);
-      if (gridSize !== null) {
-        if (grid) {
-          scene.remove(grid);
-          disposeGrid(grid);
-        }
-        grid = new THREE.GridHelper(gridSize, 16, palette.gridCenter, palette.gridMinor);
-        scene.add(grid);
+      hemi.intensity = palette.hemiIntensity;
+      keyLight.color.setHex(palette.keyColor);
+      keyLight.intensity = palette.keyIntensity;
+      rimLight.color.setHex(palette.rimColor);
+      rimLight.intensity = palette.rimIntensity;
+      if (material) {
+        material.color.setHex(palette.mesh);
+        material.roughness = palette.roughness;
+        material.metalness = palette.metalness;
       }
+      grid?.setPalette(palette);
+      contactShadow?.setOpacity(palette.shadowOpacity);
     };
 
     const scheduleRender = () => {
@@ -206,14 +373,17 @@ export function StlViewer({ src, label }: StlViewerProps) {
         geometry.computeBoundingSphere();
 
         const radius = Math.max(geometry.boundingSphere?.radius ?? 1, 0.001);
-        gridSize = Math.max(size.x, size.z) * 1.8 || radius * 3;
-        grid = new THREE.GridHelper(gridSize, 16, palette.gridCenter, palette.gridMinor);
-        scene.add(grid);
+        const gridSize = Math.max(size.x, size.z) * 2.2 || radius * 3.6;
+        grid = createFadedGrid(gridSize, 16, palette);
+        scene.add(grid.object);
+
+        contactShadow = createContactShadow(size.x, size.z, palette.shadowOpacity);
+        scene.add(contactShadow.mesh);
 
         material = new THREE.MeshStandardMaterial({
           color: palette.mesh,
-          roughness: 0.68,
-          metalness: 0.04,
+          roughness: palette.roughness,
+          metalness: palette.metalness,
         });
 
         const mesh = new THREE.Mesh(geometry, material);
@@ -253,9 +423,8 @@ export function StlViewer({ src, label }: StlViewerProps) {
       controls.dispose();
       geometry?.dispose();
       material?.dispose();
-      if (grid) {
-        disposeGrid(grid);
-      }
+      grid?.dispose();
+      contactShadow?.dispose();
       renderer.dispose();
       host.replaceChildren();
     };
