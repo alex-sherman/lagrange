@@ -95,6 +95,8 @@ export function useWorkspaceSessions({
 
   const activeSessionIdRef = useRef<string | null>(null);
   activeSessionIdRef.current = activeSessionId;
+  const vcsStatusByWsRef = useRef(vcsStatusByWs);
+  vcsStatusByWsRef.current = vcsStatusByWs;
   const hasHydratedRef = useRef(false);
   const onBootErrorRef = useRef(onBootError);
   onBootErrorRef.current = onBootError;
@@ -339,7 +341,8 @@ export function useWorkspaceSessions({
 
   // Load available worktrees whenever a project is selected in draft new-session mode
   useEffect(() => {
-    setDraftWorktree({ mode: "main" });
+    const isJj = Boolean(draftWorkspaceId && vcsStatusByWsRef.current[draftWorkspaceId]?.vcs === "jj");
+    setDraftWorktree({ mode: isJj ? "new" : "main" });
     if (!client || activeSessionId !== null || !draftWorkspaceId) {
       setDraftWorktrees([]);
       return;
@@ -350,6 +353,9 @@ export function useWorkspaceSessions({
       .then((list) => {
         if (!cancelled) {
           setDraftWorktrees(list);
+          if (!isJj && list.some((w) => w.vcs === "jj")) {
+            setDraftWorktree({ mode: "new" });
+          }
         }
       })
       .catch(() => {
@@ -474,7 +480,7 @@ export function useWorkspaceSessions({
         promptText?: string;
         forkFromSessionId?: string;
       } = {};
-      if (draftWorkspaceId && draftWorktree.mode === "new") {
+      if (draftWorkspaceId && draftWorktrees.length > 0 && draftWorktree.mode === "new") {
         createOpts.createWorktree = true;
         createOpts.promptText = payload.text;
       } else if (draftWorkspaceId && draftWorktree.mode === "existing") {
@@ -497,7 +503,7 @@ export function useWorkspaceSessions({
       setActiveSessionId(created.id);
       await client.sendPrompt(created.id, payload);
     },
-    [client, draftWorkspaceId, draftConfigOptions, draftWorktree, draftForkSessionId],
+    [client, draftWorkspaceId, draftConfigOptions, draftWorktrees, draftWorktree, draftForkSessionId],
   );
 
   const handleSelectSession = useCallback(

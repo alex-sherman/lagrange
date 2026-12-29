@@ -417,17 +417,22 @@ export interface WorktreePickerProps {
 function WorktreeDropdown({ worktrees, selection, onSelect }: WorktreePickerProps) {
   const mainWt = worktrees.find((w) => w.isMain) ?? worktrees[0] ?? null;
   const extraWorktrees = worktrees.filter((w) => !w.isMain);
+  const isJj = worktrees.some((w) => w.vcs === "jj");
+  const newLabel = isJj ? "New workspace" : "New worktree";
+  const newTitle = isJj
+    ? "Create a new jj workspace named from your first prompt"
+    : "Create a new worktree named from your first prompt";
 
   const label =
     selection.mode === "new"
-      ? "New worktree"
+      ? newLabel
       : selection.mode === "existing"
         ? selection.label
         : "Main tree";
 
   const title =
     selection.mode === "new"
-      ? "Create a new worktree named from your first prompt"
+      ? newTitle
       : selection.mode === "existing"
         ? selection.path
         : mainWt?.path ?? "Main repository tree";
@@ -450,13 +455,13 @@ function WorktreeDropdown({ worktrees, selection, onSelect }: WorktreePickerProp
           <button
             type="button"
             className={`config-menu-item${selection.mode === "new" ? " active" : ""}`}
-            title="Create a new worktree named from your first prompt"
+            title={newTitle}
             onClick={() => {
               onSelect({ mode: "new" });
               close();
             }}
           >
-            <span>+ New worktree</span>
+            <span>+ {newLabel}</span>
           </button>
           {extraWorktrees.length > 0 && <div className="context-menu-sep" />}
           {extraWorktrees.map((wt) => {

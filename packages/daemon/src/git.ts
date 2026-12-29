@@ -1223,6 +1223,41 @@ export async function listWorkspaceWorktrees(workspacePath: string): Promise<Wor
     return [];
   }
 
+  if (hasJj) {
+    const res = await runJj(root, [
+      "workspace",
+      "list",
+      "--ignore-working-copy",
+      "-T",
+      'name ++ "\\x1f" ++ root ++ "\\x1e"',
+    ]);
+    if (res.code === 0 && res.stdout.trim()) {
+      const rootKey = pathKey(root);
+      const workspaces: WorkspaceWorktree[] = [];
+      for (const rec of res.stdout.split("\x1e")) {
+        const trimmed = rec.trim();
+        if (!trimmed) {
+          continue;
+        }
+        const [wsName = "", wsRoot = ""] = trimmed.split("\x1f");
+        if (!wsName || !wsRoot) {
+          continue;
+        }
+        const absWs = path.resolve(wsRoot);
+        workspaces.push({
+          path: absWs,
+          name: wsName,
+          branch: "@",
+          isMain: wsName === "default" || pathKey(absWs) === rootKey,
+          vcs: "jj",
+        });
+      }
+      if (workspaces.length > 0) {
+        return workspaces;
+      }
+    }
+  }
+
   if (hasGit) {
     const res = await runGit(root, ["worktree", "list", "--porcelain"]);
     if (res.code === 0 && res.stdout.trim()) {
@@ -1261,31 +1296,37 @@ export async function createWorkspaceWorktree(
   let candidateName = baseSlug;
   let targetDir = path.join(parentDir, candidateName);
 
+  const vcs: VcsKind = hasJj ? "jj" : "git";
+  const existingJjNames =
+    vcs === "jj"
+      ? new Set((await listWorkspaceWorktrees(root)).map((w) => w.name))
+      : null;
+
   for (let suffix = 2; suffix < 100; suffix++) {
     const dirExists = existsSync(targetDir);
-    let branchExists = false;
-    if (hasGit) {
+    let nameTaken = existingJjNames?.has(candidateName) ?? false;
+    if (vcs === "git") {
       const refCheck = await runGit(root, [
         "show-ref",
         "--verify",
         "--quiet",
         `refs/heads/${candidateName}`,
       ]);
-      branchExists = refCheck.code === 0;
+      nameTaken = refCheck.code === 0;
     }
-    if (!dirExists && !branchExists) {
+    if (!dirExists && !nameTaken) {
       break;
     }
     candidateName = `${baseSlug}_${suffix}`;
     targetDir = path.join(parentDir, candidateName);
   }
 
-  const vcs: VcsKind = hasGit ? "git" : "jj";
-  const res = hasGit
-    ? await runGit(root, ["worktree", "add", "-b", candidateName, targetDir, "HEAD"])
-    : await runJj(root, ["workspace", "add", "--name", candidateName, targetDir]);
+  const res =
+    vcs === "jj"
+      ? await runJj(root, ["workspace", "add", "--name", candidateName, targetDir])
+      : await runGit(root, ["worktree", "add", "-b", candidateName, targetDir, "HEAD"]);
   if (res.code !== 0) {
-    const label = hasGit ? "git worktree add" : "jj workspace add";
+    const label = vcs === "jj" ? "jj workspace add" : "git worktree add";
     throw new Error(`${label} failed: ${res.stderr.trim() || res.stdout.trim()}`);
   }
   return {
