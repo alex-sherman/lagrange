@@ -1,14 +1,59 @@
-import { spawn } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import type { ProjectAction, ProjectActionRun, Workspace, WsServerMessage } from "@lagrange/shared";
-import { shouldHideChildWindow } from "./proc";
+import { killProcessTree, shouldHideChildWindow } from "./proc";
 
 export const PROJECT_ACTIONS_FILENAME = ".lagrange.json";
 const MAX_OUTPUT_BYTES = 64 * 1024;
 
+interface ActiveActionProc {
+  wrapper: ChildProcess;
+  childPid: number | null;
+}
+
 const runsByKey = new Map<string, ProjectActionRun>();
+const activeProcs = new Map<string, ActiveActionProc>();
+
+export function stopAllProjectActions(): void {
+  for (const active of activeProcs.values()) {
+    killProcessTree(active.childPid ?? undefined);
+    killProcessTree(active.wrapper.pid);
+  }
+  activeProcs.clear();
+}
+
+const WIN_ACTION_PS_SCRIPT = [
+  "$ErrorActionPreference = 'Stop'",
+  "$cfg = [Console]::In.ReadToEnd() | ConvertFrom-Json",
+  "$argLine = \"/d /c `\"`\"$($cfg.scriptPath)`\" > `\"$($cfg.logPath)`\" 2>&1`\"\"",
+  "$p = Start-Process -FilePath 'cmd.exe' -ArgumentList $argLine -WorkingDirectory $cfg.cwd -WindowStyle Hidden -PassThru",
+  "Write-Output $p.Id",
+  "$p.WaitForExit()",
+  "exit $p.ExitCode",
+].join("; ");
+
+function removeFileQuietly(filePath: string): void {
+  try {
+    unlinkSync(filePath);
+  } catch {
+    // Ignore cleanup errors
+  }
+}
+
+function readTailOutput(filePath: string): string {
+  try {
+    const buf = readFileSync(filePath);
+    if (buf.length <= MAX_OUTPUT_BYTES) {
+      return buf.toString("utf8");
+    }
+    return buf.subarray(buf.length - MAX_OUTPUT_BYTES).toString("utf8");
+  } catch {
+    return "";
+  }
+}
 
 function runKey(workspaceId: string, actionId: string): string {
   return `${workspaceId}:${actionId}`;
@@ -125,12 +170,42 @@ export function runProjectAction(
   runsByKey.set(key, run);
   broadcast({ type: "project_action_updated", run: { ...run } });
 
-  const proc = spawn(action.command, {
-    cwd,
-    shell: true,
-    stdio: ["ignore", "pipe", "pipe"],
-    windowsHide: shouldHideChildWindow(),
-  });
+  const isWin = process.platform === "win32";
+  const scriptPath = isWin ? path.join(os.tmpdir(), `lagrange-action-${run.id}.cmd`) : null;
+  const logPath = isWin ? path.join(os.tmpdir(), `lagrange-action-${run.id}.log`) : null;
+
+  let proc: ChildProcess;
+  if (isWin && scriptPath && logPath) {
+    // Write a temp .cmd and launch it via PowerShell Start-Process (ShellExecuteEx,
+    // bInheritHandles=FALSE) so no project action or background grandchild (Gradle,
+    // adb server, etc.) inherits Bun.serve's listening socket or pipes.
+    writeFileSync(scriptPath, `@echo off\r\n${action.command}\r\n`, "utf8");
+    proc = spawn(
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", WIN_ACTION_PS_SCRIPT],
+      {
+        cwd,
+        stdio: ["pipe", "pipe", "pipe"],
+        windowsHide: shouldHideChildWindow(),
+      },
+    );
+    const payload = JSON.stringify({ scriptPath, logPath, cwd });
+    try {
+      proc.stdin?.end(payload);
+    } catch {
+      // Wrapper error listener will handle exit
+    }
+  } else {
+    proc = spawn(action.command, {
+      cwd,
+      shell: true,
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: shouldHideChildWindow(),
+    });
+  }
+
+  const active: ActiveActionProc = { wrapper: proc, childPid: null };
+  activeProcs.set(key, active);
 
   let settled = false;
   const finish = (code: number | null, errText?: string) => {
@@ -138,6 +213,19 @@ export function runProjectAction(
       return;
     }
     settled = true;
+    if (activeProcs.get(key) === active) {
+      activeProcs.delete(key);
+    }
+    if (logPath) {
+      const logOut = readTailOutput(logPath);
+      if (logOut) {
+        run.output = appendOutput(run.output, Buffer.from(logOut, "utf8"));
+      }
+      removeFileQuietly(logPath);
+    }
+    if (scriptPath) {
+      removeFileQuietly(scriptPath);
+    }
     if (errText) {
       run.output = appendOutput(run.output, Buffer.from(`\n${errText}\n`, "utf8"));
     }
@@ -147,12 +235,29 @@ export function runProjectAction(
     broadcast({ type: "project_action_updated", run: { ...run } });
   };
 
-  proc.stdout?.on("data", (d: Buffer) => {
-    run.output = appendOutput(run.output, d);
-  });
-  proc.stderr?.on("data", (d: Buffer) => {
-    run.output = appendOutput(run.output, d);
-  });
+  if (isWin) {
+    let pidBuf = "";
+    proc.stdout?.on("data", (d: Buffer) => {
+      if (active.childPid !== null) {
+        return;
+      }
+      pidBuf += d.toString("utf8");
+      const parsed = Number(pidBuf.trim().split(/\r?\n/)[0]);
+      if (Number.isInteger(parsed) && parsed > 0) {
+        active.childPid = parsed;
+      }
+    });
+    proc.stderr?.on("data", (d: Buffer) => {
+      run.output = appendOutput(run.output, d);
+    });
+  } else {
+    proc.stdout?.on("data", (d: Buffer) => {
+      run.output = appendOutput(run.output, d);
+    });
+    proc.stderr?.on("data", (d: Buffer) => {
+      run.output = appendOutput(run.output, d);
+    });
+  }
   proc.on("error", (err) => {
     finish(-1, err.message);
   });

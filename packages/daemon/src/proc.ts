@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -317,6 +317,24 @@ export async function spawnDetachedProcess(
       resolve({ pid: proc.pid ?? 0, command, args, cwd });
     });
   });
+}
+
+export function killProcessTree(pid: number | undefined): void {
+  if (!pid || pid <= 0) {
+    return;
+  }
+  if (process.platform === "win32") {
+    spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], {
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    return;
+  }
+  try {
+    process.kill(pid, "SIGTERM");
+  } catch {
+    // Process may already have exited
+  }
 }
 
 export function cleanAgyConversation(agyPath: string, conversationId: string): void {

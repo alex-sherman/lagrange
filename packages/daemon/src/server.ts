@@ -26,6 +26,7 @@ import { findJjWorkingCopyCommits, probeWorkspaceVcs } from "./git";
 import { json, tryServeWebApp } from "./http-helpers";
 import { logLine } from "./logger";
 import { spawnDetachedProcess } from "./proc";
+import { stopAllProjectActions } from "./project-actions";
 import type { RemoteModule, RemoteRuntime, RemoteServerContext } from "./remote-types";
 import { handleConfigRoutes } from "./routes/config";
 import { handleScheduleRoutes } from "./routes/schedules";
@@ -609,6 +610,7 @@ export function startDaemonServer(options: {
     }
     sessionVcsRefreshTimers.clear();
     sessions.closeAll();
+    stopAllProjectActions();
     server.stop(true);
     store.close();
     clearDaemonInfo(options.dataDir);
