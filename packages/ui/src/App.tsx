@@ -50,6 +50,8 @@ function AppInner({ platform }: AppProps) {
     stepFontSizeDelta,
     setSidebarFontSizeDelta,
     stepSidebarFontSizeDelta,
+    backdropOpacity,
+    setBackdropOpacity,
   } = useTheme();
   const isMobile = platform.kind === "mobile";
   const canEditConnection = isMobile || Boolean(platform.saveConnection);
@@ -570,6 +572,14 @@ function AppInner({ platform }: AppProps) {
 
   const scrollKeysEnabled = !modalMode && shouldAutoFocusComposer && !reviewVisible;
 
+  const activeBackdropUrl =
+    daemon.client && ws.activeWorkspace?.backdropUpdatedAt && backdropOpacity > 0
+      ? daemon.client.getWorkspaceBackdropUrl(
+          ws.activeWorkspace.id,
+          ws.activeWorkspace.backdropUpdatedAt,
+        )
+      : null;
+
   return (
     <div
       className={`app-shell${isMobile ? " platform-mobile" : ""}${isCompact ? " layout-compact" : ""}`}
@@ -624,6 +634,21 @@ function AppInner({ platform }: AppProps) {
         )}
 
         <main className="main-pane" style={diffExpanded ? { display: "none" } : undefined}>
+          {activeBackdropUrl && (
+            <div className="workspace-backdrop" aria-hidden="true">
+              <div className="workspace-backdrop-halves">
+                <div
+                  className="workspace-backdrop-half left"
+                  style={{ backgroundImage: `url("${activeBackdropUrl}")` }}
+                />
+                <div
+                  className="workspace-backdrop-half right"
+                  style={{ backgroundImage: `url("${activeBackdropUrl}")` }}
+                />
+              </div>
+              <div className="workspace-backdrop-scrim" />
+            </div>
+          )}
           {ws.activeSession && daemon.client ? (
             <ChatView
               hidden={diffExpanded}
@@ -779,6 +804,8 @@ function AppInner({ platform }: AppProps) {
           onChangeAccent={setAccent}
           minimalFont={minimalFont}
           onChangeMinimalFont={setMinimalFont}
+          backdropOpacity={backdropOpacity}
+          onChangeBackdropOpacity={setBackdropOpacity}
           inboxMode={sidebarMode === "inbox"}
           onChangeInboxMode={handleChangeInboxMode}
           onOpenSession={handleOpenScheduledSession}

@@ -1,3 +1,5 @@
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import path from "node:path";
 import type { GitFileSection, Workspace } from "@lagrange/shared";
 import { saveConfigPatch } from "../config";
 import {
@@ -15,6 +17,55 @@ import { json } from "../http-helpers";
 import { listProjectActionRuns, readProjectActions, resolveActionRoot, runProjectAction } from "../project-actions";
 import { pathKey } from "../utils";
 import type { RouteContext } from "./types";
+
+const BACKDROP_MIME_TO_EXT: Record<string, string> = {
+  "image/jpeg": ".jpg",
+  "image/jpg": ".jpg",
+  "image/png": ".png",
+  "image/webp": ".webp",
+  "image/avif": ".avif",
+};
+const BACKDROP_EXT_TO_MIME: Record<string, string> = {
+  ".jpg": "image/jpeg",
+  ".png": "image/png",
+  ".webp": "image/webp",
+  ".avif": "image/avif",
+};
+const MAX_BACKDROP_BYTES = 15 * 1024 * 1024;
+
+function backdropsDir(dataDir: string): string {
+  return path.join(dataDir, "backdrops");
+}
+
+function findWorkspaceBackdropFile(
+  dataDir: string,
+  workspaceId: string,
+): { filePath: string; mimeType: string } | null {
+  const dir = backdropsDir(dataDir);
+  const safeId = path.basename(workspaceId);
+  for (const [ext, mimeType] of Object.entries(BACKDROP_EXT_TO_MIME)) {
+    const candidate = path.join(dir, `${safeId}${ext}`);
+    if (existsSync(candidate)) {
+      return { filePath: candidate, mimeType };
+    }
+  }
+  return null;
+}
+
+function removeWorkspaceBackdropFiles(dataDir: string, workspaceId: string): void {
+  const dir = backdropsDir(dataDir);
+  const safeId = path.basename(workspaceId);
+  for (const ext of Object.keys(BACKDROP_EXT_TO_MIME)) {
+    const candidate = path.join(dir, `${safeId}${ext}`);
+    try {
+      if (existsSync(candidate)) {
+        unlinkSync(candidate);
+      }
+    } catch {
+      // Ignore cleanup errors
+    }
+  }
+}
 
 export async function handleWorkspaceRoutes(
   req: Request,
@@ -107,6 +158,7 @@ export async function handleWorkspaceRoutes(
       sessions.deleteSession(s.id, true);
     }
     store.deleteWorkspace(workspaceId);
+    removeWorkspaceBackdropFiles(ctx.dataDir, workspaceId);
     invalidateRepoDiscoveryCache(ctx.resolveWorkspaceScanRoots(workspace.path));
     ctx.vcsStatusByWorkspace.delete(workspaceId);
     broadcast({ type: "workspace_deleted", workspaceId });
@@ -132,6 +184,56 @@ export async function handleWorkspaceRoutes(
     const updated = store.setWorkspaceArchived(workspaceId, archived)!;
     broadcast({ type: "workspace_updated", workspace: updated });
     return json({ workspace: updated });
+  }
+
+  // /workspaces/:id/backdrop
+  if (parts[2] === "backdrop" && parts.length === 3) {
+    if (req.method === "GET") {
+      const found = findWorkspaceBackdropFile(ctx.dataDir, workspaceId);
+      if (!found) {
+        return json({ error: "Backdrop not found" }, 404);
+      }
+      const data = readFileSync(found.filePath);
+      return new Response(new Uint8Array(data), {
+        headers: {
+          "Content-Type": found.mimeType,
+          "Cache-Control": "private, max-age=31536000, immutable",
+          "X-Content-Type-Options": "nosniff",
+        },
+      });
+    }
+    if (req.method === "PUT") {
+      const body = (await req.json().catch(() => ({}))) as { mimeType?: string; data?: string };
+      const mime = body.mimeType?.trim().toLowerCase() ?? "";
+      const ext = BACKDROP_MIME_TO_EXT[mime];
+      if (!ext) {
+        return json({ error: "Unsupported image type (use JPEG, PNG, WebP, or AVIF)" }, 400);
+      }
+      if (typeof body.data !== "string" || !body.data.trim()) {
+        return json({ error: "data (base64) is required" }, 400);
+      }
+      const bytes = Buffer.from(body.data, "base64");
+      if (bytes.length === 0) {
+        return json({ error: "Empty image data" }, 400);
+      }
+      if (bytes.length > MAX_BACKDROP_BYTES) {
+        return json({ error: "Backdrop image exceeds 15 MB limit" }, 413);
+      }
+      const dir = backdropsDir(ctx.dataDir);
+      mkdirSync(dir, { recursive: true });
+      removeWorkspaceBackdropFiles(ctx.dataDir, workspaceId);
+      writeFileSync(path.join(dir, `${path.basename(workspaceId)}${ext}`), bytes);
+      const updated = store.setWorkspaceBackdropUpdatedAt(workspaceId, Date.now())!;
+      broadcast({ type: "workspace_updated", workspace: updated });
+      return json({ workspace: updated });
+    }
+    if (req.method === "DELETE") {
+      removeWorkspaceBackdropFiles(ctx.dataDir, workspaceId);
+      const updated = store.setWorkspaceBackdropUpdatedAt(workspaceId, null)!;
+      broadcast({ type: "workspace_updated", workspace: updated });
+      return json({ workspace: updated });
+    }
+    return null;
   }
 
   // /workspaces/:id/worktrees

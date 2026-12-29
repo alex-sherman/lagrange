@@ -623,12 +623,98 @@
 
 /* Main Content */
 .main-pane {
+  position: relative;
+  isolation: isolate;
   flex: 1;
   display: flex;
   flex-direction: column;
   min-width: 0;
   min-height: 0;
+  overflow: hidden;
   background: var(--bg-main);
+}
+
+/* Split-margin veiled canvas workspace backdrop */
+.workspace-backdrop {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  overflow: hidden;
+}
+
+.workspace-backdrop-halves {
+  position: absolute;
+  inset: 0;
+  opacity: var(--backdrop-opacity, 0.48);
+  filter: saturate(0.85) contrast(1.04);
+  transition: opacity 280ms ease;
+}
+
+.workspace-backdrop-half {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: min(50%, 580px);
+  min-width: 240px;
+  background-repeat: no-repeat;
+  background-size: auto 100%;
+}
+
+.workspace-backdrop-half.left {
+  left: 0;
+  background-position: left center;
+  -webkit-mask-image: linear-gradient(
+    to right,
+    rgba(0, 0, 0, 1) 0%,
+    rgba(0, 0, 0, 0.88) 38%,
+    rgba(0, 0, 0, 0.28) 74%,
+    rgba(0, 0, 0, 0) 100%
+  );
+  mask-image: linear-gradient(
+    to right,
+    rgba(0, 0, 0, 1) 0%,
+    rgba(0, 0, 0, 0.88) 38%,
+    rgba(0, 0, 0, 0.28) 74%,
+    rgba(0, 0, 0, 0) 100%
+  );
+}
+
+.workspace-backdrop-half.right {
+  right: 0;
+  background-position: right center;
+  -webkit-mask-image: linear-gradient(
+    to left,
+    rgba(0, 0, 0, 1) 0%,
+    rgba(0, 0, 0, 0.88) 38%,
+    rgba(0, 0, 0, 0.28) 74%,
+    rgba(0, 0, 0, 0) 100%
+  );
+  mask-image: linear-gradient(
+    to left,
+    rgba(0, 0, 0, 1) 0%,
+    rgba(0, 0, 0, 0.88) 38%,
+    rgba(0, 0, 0, 0.28) 74%,
+    rgba(0, 0, 0, 0) 100%
+  );
+}
+
+.workspace-backdrop-scrim {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(
+      ellipse 62% 72% at 50% 48%,
+      color-mix(in srgb, var(--bg-main) 62%, transparent) 0%,
+      color-mix(in srgb, var(--bg-main) 24%, transparent) 62%,
+      color-mix(in srgb, var(--bg-main) 5%, transparent) 100%
+    ),
+    linear-gradient(
+      to bottom,
+      color-mix(in srgb, var(--bg-main) 18%, transparent) 0%,
+      color-mix(in srgb, var(--bg-main) 8%, transparent) 65%,
+      color-mix(in srgb, var(--bg-main) 68%, transparent) 100%
+    );
 }
 
 .empty-state {

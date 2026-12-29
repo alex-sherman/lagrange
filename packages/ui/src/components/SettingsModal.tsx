@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   errorMessage,
   type EditableDaemonConfig,
@@ -13,6 +13,7 @@ import type { LagrangeClient } from "../api";
 import { usePlatform } from "../platform";
 import {
   DEFAULT_ACCENT_COLOR,
+  DEFAULT_BACKDROP_OPACITY,
   MINIMAL_FONT_OPTIONS,
   THEME_OPTIONS,
   isHexColor,
@@ -35,6 +36,8 @@ interface SettingsModalProps {
   onChangeAccent: (accent: string) => void;
   minimalFont: MinimalFontId;
   onChangeMinimalFont: (font: MinimalFontId) => void;
+  backdropOpacity: number;
+  onChangeBackdropOpacity: (percent: number) => void;
   inboxMode: boolean;
   onChangeInboxMode: (enabled: boolean) => void;
   onOpenSession: (sessionId: string) => void;
@@ -148,6 +151,23 @@ const EMPTY_SLACK: EditableSlackConfig = {
   model: "",
 };
 
+function readFileAsBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === "string" ? reader.result : "";
+      const comma = result.indexOf(",");
+      if (comma === -1) {
+        reject(new Error("Failed to encode image."));
+        return;
+      }
+      resolve(result.slice(comma + 1));
+    };
+    reader.onerror = () => reject(reader.error ?? new Error("Failed to read file."));
+    reader.readAsDataURL(file);
+  });
+}
+
 export function SettingsModal({
   client,
   workspaces,
@@ -160,6 +180,8 @@ export function SettingsModal({
   onChangeAccent,
   minimalFont,
   onChangeMinimalFont,
+  backdropOpacity,
+  onChangeBackdropOpacity,
   inboxMode,
   onChangeInboxMode,
   onOpenSession,
@@ -177,6 +199,8 @@ export function SettingsModal({
   const [accentDraft, setAccentDraft] = useState(accent);
   const [inboxModeDraft, setInboxModeDraft] = useState(inboxMode);
   const [projectData, setProjectData] = useState<ProjectsSettingsResponse | null>(null);
+  const [backdropBusy, setBackdropBusy] = useState(false);
+  const backdropInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     setAccentDraft(accent);
@@ -298,6 +322,31 @@ export function SettingsModal({
       setError(errorMessage(err));
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleUploadBackdrop = async (workspaceId: string, file: File) => {
+    setBackdropBusy(true);
+    setError(null);
+    try {
+      const base64 = await readFileAsBase64(file);
+      await client.uploadWorkspaceBackdrop(workspaceId, file.type || "image/jpeg", base64);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBackdropBusy(false);
+    }
+  };
+
+  const handleRemoveBackdrop = async (workspaceId: string) => {
+    setBackdropBusy(true);
+    setError(null);
+    try {
+      await client.deleteWorkspaceBackdrop(workspaceId);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBackdropBusy(false);
     }
   };
 
@@ -441,6 +490,37 @@ export function SettingsModal({
                 </label>
               )}
 
+              <div className="settings-field">
+                <span className="settings-label">Workspace Backdrop Presence</span>
+                <div className="backdrop-slider-row">
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    step={2}
+                    aria-label="Workspace Backdrop Presence"
+                    className="backdrop-range-input"
+                    value={backdropOpacity}
+                    onChange={(e) => onChangeBackdropOpacity(Number(e.target.value))}
+                  />
+                  <span className="backdrop-slider-val">
+                    {backdropOpacity === 0 ? "Off" : `${backdropOpacity}%`}
+                  </span>
+                  {backdropOpacity !== DEFAULT_BACKDROP_OPACITY && (
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      onClick={() => onChangeBackdropOpacity(DEFAULT_BACKDROP_OPACITY)}
+                    >
+                      Reset
+                    </button>
+                  )}
+                </div>
+                <span className="settings-hint">
+                  Controls the visibility of per-project veiled canvas art (set per project under Projects &amp; MCP).
+                </span>
+              </div>
+
               <label className="settings-checkbox">
                 <input
                   type="checkbox"
@@ -548,6 +628,16 @@ export function SettingsModal({
               selectedProjectId === "__global__"
                 ? null
                 : projectData.projects.find((p) => p.workspaceId === selectedProjectId) ?? null;
+            const selectedWorkspace = selectedProject
+              ? workspaces.find((w) => w.id === selectedProject.workspaceId) ?? null
+              : null;
+            const selectedBackdropUrl =
+              selectedWorkspace?.backdropUpdatedAt
+                ? client.getWorkspaceBackdropUrl(
+                    selectedWorkspace.id,
+                    selectedWorkspace.backdropUpdatedAt,
+                  )
+                : null;
             const agySettingEntries = selectedProject
               ? Object.entries(selectedProject.antigravitySettings)
               : [];
@@ -602,6 +692,62 @@ export function SettingsModal({
                           </span>
                         </div>
                       )}
+                    </div>
+
+                    <div className="settings-section-title">Canvas Backdrop</div>
+                    <div className="backdrop-project-card">
+                      {selectedBackdropUrl && (
+                        <div className="backdrop-preview-box">
+                          <div
+                            className="backdrop-preview-half left"
+                            style={{ backgroundImage: `url("${selectedBackdropUrl}")` }}
+                          />
+                          <div
+                            className="backdrop-preview-half right"
+                            style={{ backgroundImage: `url("${selectedBackdropUrl}")` }}
+                          />
+                        </div>
+                      )}
+                      <div className="backdrop-project-actions">
+                        <input
+                          ref={backdropInputRef}
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp,image/avif"
+                          style={{ display: "none" }}
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            e.target.value = "";
+                            if (file && selectedProject) {
+                              void handleUploadBackdrop(selectedProject.workspaceId, file);
+                            }
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className="secondary-btn"
+                          disabled={backdropBusy}
+                          onClick={() => backdropInputRef.current?.click()}
+                        >
+                          {backdropBusy
+                            ? "Uploading..."
+                            : selectedBackdropUrl
+                              ? "Replace Image…"
+                              : "Choose Image…"}
+                        </button>
+                        {selectedBackdropUrl && (
+                          <button
+                            type="button"
+                            className="secondary-btn schedules-btn-danger"
+                            disabled={backdropBusy}
+                            onClick={() => void handleRemoveBackdrop(selectedProject.workspaceId)}
+                          >
+                            Remove
+                          </button>
+                        )}
+                      </div>
+                      <span className="settings-hint">
+                        Anchored to the left and right margins behind conversations in this workspace. Stored locally in Lagrange app data.
+                      </span>
                     </div>
 
                     <div className="settings-section-title">Project MCP Servers</div>

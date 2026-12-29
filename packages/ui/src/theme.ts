@@ -31,6 +31,7 @@ interface MinimalFontOption {
 }
 
 export const DEFAULT_ACCENT_COLOR = "#56d760";
+export const DEFAULT_BACKDROP_OPACITY = 48;
 
 export const MINIMAL_FONT_OPTIONS: readonly MinimalFontOption[] = [
   {
@@ -108,6 +109,7 @@ const ACCENT_STORAGE_KEY = "lagrange:accent";
 const FONT_STORAGE_KEY = "lagrange:minimalFont";
 const FONT_SIZE_DELTA_KEY = "lagrange:fontSizeDelta";
 const SIDEBAR_FONT_SIZE_DELTA_KEY = "lagrange:sidebarFontSizeDelta";
+const BACKDROP_OPACITY_KEY = "lagrange:backdropOpacity";
 
 const FONT_SIZE_DELTA_MIN = -3;
 const FONT_SIZE_DELTA_MAX = 6;
@@ -187,6 +189,23 @@ function applyFontSizeDelta(delta: number, cssVar: string): void {
   }
 }
 
+function clampBackdropOpacity(value: number): number {
+  if (!Number.isFinite(value)) {
+    return DEFAULT_BACKDROP_OPACITY;
+  }
+  return Math.max(0, Math.min(100, Math.round(value)));
+}
+
+function getStoredBackdropOpacity(): number {
+  const raw = readStorage(localStorage, BACKDROP_OPACITY_KEY);
+  return raw !== null ? clampBackdropOpacity(Number(raw)) : DEFAULT_BACKDROP_OPACITY;
+}
+
+function applyBackdropOpacity(percent: number): void {
+  const clamped = clampBackdropOpacity(percent);
+  document.documentElement.style.setProperty("--backdrop-opacity", (clamped / 100).toFixed(2));
+}
+
 function resolveTheme(id: ThemeId): ResolvedTheme {
   if (id === "minimal-auto") {
     const prefersLight =
@@ -260,10 +279,13 @@ export function useTheme(): {
   sidebarFontSizeDelta: number;
   setSidebarFontSizeDelta: (delta: number) => void;
   stepSidebarFontSizeDelta: (step: number) => void;
+  backdropOpacity: number;
+  setBackdropOpacity: (percent: number) => void;
 } {
   const [theme, setThemeState] = useState<ThemeId>(getStoredTheme);
   const [accent, setAccentState] = useState<string>(getStoredAccent);
   const [minimalFont, setMinimalFontState] = useState<MinimalFontId>(getStoredMinimalFont);
+  const [backdropOpacity, setBackdropOpacityState] = useState<number>(getStoredBackdropOpacity);
   const fontSize = useFontSizeDelta(FONT_SIZE_DELTA_KEY, "--font-size-delta");
   const sidebarFontSize = useFontSizeDelta(SIDEBAR_FONT_SIZE_DELTA_KEY, "--sidebar-font-size-delta");
 
@@ -285,6 +307,10 @@ export function useTheme(): {
   useEffect(() => {
     applyMinimalFont(minimalFont);
   }, [minimalFont]);
+
+  useEffect(() => {
+    applyBackdropOpacity(backdropOpacity);
+  }, [backdropOpacity]);
 
   const setTheme = useCallback((next: ThemeId) => {
     writeStorage(localStorage, THEME_STORAGE_KEY, next);
@@ -320,6 +346,12 @@ export function useTheme(): {
     });
   }, []);
 
+  const setBackdropOpacity = useCallback((next: number) => {
+    const clamped = clampBackdropOpacity(next);
+    writeStorage(localStorage, BACKDROP_OPACITY_KEY, String(clamped));
+    setBackdropOpacityState(clamped);
+  }, []);
+
   return {
     theme,
     setTheme,
@@ -335,5 +367,7 @@ export function useTheme(): {
     sidebarFontSizeDelta: sidebarFontSize.delta,
     setSidebarFontSizeDelta: sidebarFontSize.set,
     stepSidebarFontSizeDelta: sidebarFontSize.step,
+    backdropOpacity,
+    setBackdropOpacity,
   };
 }

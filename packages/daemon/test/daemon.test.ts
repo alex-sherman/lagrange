@@ -1293,6 +1293,95 @@ describe("deferred daemon restart (POST /daemon/restart)", () => {
       rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   });
+
+  test("uploads, serves, replaces, and deletes workspace backdrop images", async () => {
+    const dir = path.join(tmpRoot, `backdrop-${Date.now()}`);
+    mkdirSync(dir, { recursive: true });
+    const token = "backdrop-token";
+    const srv = startDaemonServer({
+      dataDir: dir,
+      config: loadConfig(dir, { host: "127.0.0.1", port: 0, mock: true }),
+      token,
+    });
+    const base = `http://127.0.0.1:${srv.info.port}`;
+    const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
+
+    try {
+      const wsRes = await fetch(`${base}/workspaces`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ path: dir, name: "BackdropRepo" }),
+      });
+      expect(wsRes.status).toBe(201);
+      const { workspace } = (await wsRes.json()) as {
+        workspace: { id: string; backdropUpdatedAt?: number | null };
+      };
+      expect(workspace.backdropUpdatedAt ?? null).toBeNull();
+
+      // Missing backdrop returns 404
+      const missing = await fetch(`${base}/workspaces/${workspace.id}/backdrop?token=${token}`);
+      expect(missing.status).toBe(404);
+
+      // Unsupported MIME type returns 400
+      const badMime = await fetch(`${base}/workspaces/${workspace.id}/backdrop`, {
+        method: "PUT",
+        headers,
+        body: JSON.stringify({ mimeType: "image/svg+xml", data: Buffer.from("<svg/>").toString("base64") }),
+      });
+      expect(badMime.status).toBe(400);
+
+      // Upload valid JPEG
+      const jpegBytes = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+      const putRes = await fetch(`${base}/workspaces/${workspace.id}/backdrop`, {
+        method: "PUT",
+        headers,
+        body: JSON.stringify({ mimeType: "image/jpeg", data: jpegBytes.toString("base64") }),
+      });
+      expect(putRes.status).toBe(200);
+      const putBody = (await putRes.json()) as {
+        workspace: { id: string; backdropUpdatedAt?: number | null };
+      };
+      expect(typeof putBody.workspace.backdropUpdatedAt).toBe("number");
+
+      // Fetch via query token (as used by CSS background-image)
+      const getRes = await fetch(
+        `${base}/workspaces/${workspace.id}/backdrop?token=${token}&v=${putBody.workspace.backdropUpdatedAt}`,
+      );
+      expect(getRes.status).toBe(200);
+      expect(getRes.headers.get("content-type")).toBe("image/jpeg");
+      const gotBytes = Buffer.from(await getRes.arrayBuffer());
+      expect(gotBytes.equals(jpegBytes)).toBe(true);
+
+      // Replace with PNG cleans up old .jpg and serves PNG
+      const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+      const replaceRes = await fetch(`${base}/workspaces/${workspace.id}/backdrop`, {
+        method: "PUT",
+        headers,
+        body: JSON.stringify({ mimeType: "image/png", data: pngBytes.toString("base64") }),
+      });
+      expect(replaceRes.status).toBe(200);
+      const getPngRes = await fetch(`${base}/workspaces/${workspace.id}/backdrop?token=${token}`);
+      expect(getPngRes.status).toBe(200);
+      expect(getPngRes.headers.get("content-type")).toBe("image/png");
+      expect(Buffer.from(await getPngRes.arrayBuffer()).equals(pngBytes)).toBe(true);
+
+      // Delete backdrop clears timestamp and returns 404
+      const delRes = await fetch(`${base}/workspaces/${workspace.id}/backdrop`, {
+        method: "DELETE",
+        headers,
+      });
+      expect(delRes.status).toBe(200);
+      const delBody = (await delRes.json()) as {
+        workspace: { id: string; backdropUpdatedAt?: number | null };
+      };
+      expect(delBody.workspace.backdropUpdatedAt).toBeNull();
+      const afterDel = await fetch(`${base}/workspaces/${workspace.id}/backdrop?token=${token}`);
+      expect(afterDel.status).toBe(404);
+    } finally {
+      srv.stop();
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
 });
 
 describe("transcript model derivation", () => {

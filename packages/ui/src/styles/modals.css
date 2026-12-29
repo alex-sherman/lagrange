@@ -781,6 +781,76 @@
   width: 100px;
 }
 
+.backdrop-slider-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.backdrop-range-input {
+  flex: 1;
+  max-width: 220px;
+  accent-color: var(--green-neon);
+  cursor: pointer;
+}
+
+.backdrop-slider-val {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text-muted);
+  min-width: 34px;
+}
+
+.backdrop-project-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-hairline);
+}
+
+.backdrop-preview-box {
+  position: relative;
+  height: 84px;
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--bg-main);
+  border: 1px solid var(--border-hairline);
+}
+
+.backdrop-preview-half {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 50%;
+  background-repeat: no-repeat;
+  background-size: auto 100%;
+  opacity: var(--backdrop-opacity, 0.48);
+  filter: saturate(0.85) contrast(1.04);
+}
+
+.backdrop-preview-half.left {
+  left: 0;
+  background-position: left center;
+  -webkit-mask-image: linear-gradient(to right, rgba(0, 0, 0, 1) 0%, rgba(0, 0, 0, 0) 100%);
+  mask-image: linear-gradient(to right, rgba(0, 0, 0, 1) 0%, rgba(0, 0, 0, 0) 100%);
+}
+
+.backdrop-preview-half.right {
+  right: 0;
+  background-position: right center;
+  -webkit-mask-image: linear-gradient(to left, rgba(0, 0, 0, 1) 0%, rgba(0, 0, 0, 0) 100%);
+  mask-image: linear-gradient(to left, rgba(0, 0, 0, 1) 0%, rgba(0, 0, 0, 0) 100%);
+}
+
+.backdrop-project-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 /* Schedules Modal */
 .schedules-modal {
   width: min(620px, 94vw);

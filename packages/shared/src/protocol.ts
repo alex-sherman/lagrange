@@ -3,6 +3,7 @@ export interface Workspace {
   name: string;
   path: string;
   archived?: boolean;
+  backdropUpdatedAt?: number | null;
   createdAt: number;
   updatedAt: number;
 }

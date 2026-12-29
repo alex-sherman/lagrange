@@ -304,6 +304,33 @@ export class LagrangeClient {
     await this.request(`/workspaces/${workspaceId}`, { method: "DELETE" });
   }
 
+  getWorkspaceBackdropUrl(workspaceId: string, updatedAt: number): string {
+    return `${this.baseUrl}/workspaces/${encodeURIComponent(workspaceId)}/backdrop?token=${encodeURIComponent(this.connection.token)}&v=${encodeURIComponent(String(updatedAt))}`;
+  }
+
+  async uploadWorkspaceBackdrop(
+    workspaceId: string,
+    mimeType: string,
+    dataBase64: string,
+  ): Promise<Workspace> {
+    const res = await this.request<{ workspace: Workspace }>(
+      `/workspaces/${encodeURIComponent(workspaceId)}/backdrop`,
+      {
+        method: "PUT",
+        body: JSON.stringify({ mimeType, data: dataBase64 }),
+      },
+    );
+    return res.workspace;
+  }
+
+  async deleteWorkspaceBackdrop(workspaceId: string): Promise<Workspace> {
+    const res = await this.request<{ workspace: Workspace }>(
+      `/workspaces/${encodeURIComponent(workspaceId)}/backdrop`,
+      { method: "DELETE" },
+    );
+    return res.workspace;
+  }
+
   async reorderWorkspaces(workspaceIds: string[]): Promise<Workspace[]> {
     const res = await this.request<{ workspaces: Workspace[] }>("/workspaces/order", {
       method: "POST",

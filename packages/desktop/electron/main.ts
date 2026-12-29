@@ -73,6 +73,36 @@ function stopOwnedDaemon(): void {
   }
 }
 
+async function rebuildDesktop(): Promise<{ ok: boolean; error?: string }> {
+  const repoRoot = path.resolve(app.getAppPath(), "../..");
+  const buildScript = path.join(repoRoot, "packages/desktop/scripts/build.ts");
+  if (!existsSync(buildScript)) {
+    return { ok: true };
+  }
+  return new Promise((resolve) => {
+    const child = spawn("bun", ["run", buildScript], {
+      cwd: repoRoot,
+      stdio: ["ignore", "ignore", "pipe"],
+      windowsHide: true,
+    });
+    let stderr = "";
+    child.stderr?.on("data", (d: Buffer) => {
+      stderr += d.toString("utf8");
+    });
+    child.once("error", (err) => resolve({ ok: false, error: err.message }));
+    child.once("exit", (code) => {
+      if (code === 0) {
+        resolve({ ok: true });
+      } else {
+        resolve({
+          ok: false,
+          error: stderr.trim() || `Desktop build exited with code ${code ?? "unknown"}.`,
+        });
+      }
+    });
+  });
+}
+
 async function ensureDaemon(): Promise<DaemonInfo> {
   const existing = readDaemonInfo();
   if (await isDaemonAlive(existing)) {
@@ -105,7 +135,8 @@ async function ensureDaemon(): Promise<DaemonInfo> {
     }
     if (code === DAEMON_RESTART_EXIT_CODE && !isQuitting && !isManualRestart) {
       cachedDaemonInfo = null;
-      void ensureDaemon()
+      void rebuildDesktop()
+        .then(() => ensureDaemon())
         .then((nextInfo) => {
           cachedDaemonInfo = nextInfo;
           if (mainWindow && !mainWindow.isDestroyed()) {
@@ -151,6 +182,21 @@ async function restartDaemon(): Promise<boolean> {
     if (res.response !== 1) {
       return false;
     }
+  }
+
+  const build = await rebuildDesktop();
+  if (!build.ok) {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      await dialog.showMessageBox(mainWindow, {
+        type: "error",
+        title: "Desktop rebuild failed",
+        message: "Failed to rebuild desktop app before restarting the daemon.",
+        detail: build.error,
+        buttons: ["OK"],
+        noLink: true,
+      });
+    }
+    return false;
   }
 
   isManualRestart = true;
