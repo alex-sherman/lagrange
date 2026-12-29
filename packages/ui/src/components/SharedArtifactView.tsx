@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { errorMessage } from "@lagrange/shared";
 import { PlatformProvider, type PlatformAdapter } from "../platform";
-import { useTheme } from "../theme";
+import { applyTheme } from "../theme";
 import { resolveSessionAssetSrc } from "../utils";
 import { HtmlPreviewBlock } from "./HtmlPreviewBlock";
 import { Markdown } from "./Markdown";
@@ -16,7 +16,26 @@ interface SharedArtifactData {
 }
 
 function SharedArtifactInner({ shareId }: { shareId: string }) {
-  useTheme();
+  useEffect(() => {
+    const syncSystemTheme = (prefersLight: boolean) => {
+      if (prefersLight) {
+        document.documentElement.dataset.font = "literata";
+        applyTheme("minimal-warm");
+      } else {
+        delete document.documentElement.dataset.font;
+        applyTheme("default");
+      }
+    };
+    if (typeof window.matchMedia !== "function") {
+      syncSystemTheme(false);
+      return;
+    }
+    const mql = window.matchMedia("(prefers-color-scheme: light)");
+    syncSystemTheme(mql.matches);
+    const onChange = (e: MediaQueryListEvent) => syncSystemTheme(e.matches);
+    mql.addEventListener("change", onChange);
+    return () => mql.removeEventListener("change", onChange);
+  }, []);
   const [data, setData] = useState<SharedArtifactData | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -108,7 +127,7 @@ function SharedArtifactInner({ shareId }: { shareId: string }) {
       style={{
         height: "100vh",
         overflowY: "auto",
-        background: "var(--bg)",
+        background: "var(--bg-main)",
         padding: "36px 24px 72px",
       }}
     >

@@ -217,7 +217,7 @@ function resolveTheme(id: ThemeId): ResolvedTheme {
   return id;
 }
 
-function applyTheme(id: ThemeId): void {
+export function applyTheme(id: ThemeId): void {
   const resolved = resolveTheme(id);
   const root = document.documentElement;
   if (resolved === "default") {
