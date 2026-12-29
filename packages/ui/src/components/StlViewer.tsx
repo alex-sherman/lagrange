@@ -144,6 +144,67 @@ function upgradeThreeMfMaterials(
   });
 }
 
+interface ExplodePart {
+  object: THREE.Object3D;
+  basePosition: THREE.Vector3;
+  offset: THREE.Vector3;
+}
+
+const EXPLODE_SCALE = 0.85;
+
+function collectExplodeParts(group: THREE.Group, assemblyCenter: THREE.Vector3): ExplodePart[] {
+  let candidates: THREE.Object3D[] = group.children;
+  if (
+    candidates.length === 1 &&
+    candidates[0] instanceof THREE.Group &&
+    candidates[0].children.length > 1
+  ) {
+    candidates = candidates[0].children;
+  }
+  if (candidates.length <= 1) {
+    return [];
+  }
+
+  const parts: ExplodePart[] = [];
+  const partBox = new THREE.Box3();
+  const partCenter = new THREE.Vector3();
+  const worldDelta = new THREE.Vector3();
+
+  for (const obj of candidates) {
+    partBox.setFromObject(obj);
+    if (partBox.isEmpty()) {
+      continue;
+    }
+    partBox.getCenter(partCenter);
+    worldDelta.subVectors(partCenter, assemblyCenter);
+
+    const parent = obj.parent;
+    const worldTarget = partCenter.clone().addScaledVector(worldDelta, EXPLODE_SCALE);
+    const localBase = parent ? parent.worldToLocal(partCenter.clone()) : partCenter.clone();
+    const localTarget = parent ? parent.worldToLocal(worldTarget) : worldTarget;
+
+    parts.push({
+      object: obj,
+      basePosition: obj.position.clone(),
+      offset: localTarget.sub(localBase),
+    });
+  }
+
+  return parts.length > 1 ? parts : [];
+}
+
+function resolveHoveredPartName(hit: THREE.Object3D, stopAt: THREE.Object3D): string | null {
+  let cur: THREE.Object3D | null = hit;
+  while (cur && cur !== stopAt) {
+    const name = cur.name.trim();
+    if (name) {
+      return name;
+    }
+    cur = cur.parent;
+  }
+  return null;
+}
+
 function disposeObject3D(root: THREE.Object3D): void {
   const geometries = new Set<THREE.BufferGeometry>();
   const materials = new Set<THREE.Material>();
@@ -313,9 +374,13 @@ function createContactShadow(sizeX: number, sizeZ: number, opacity: number) {
 
 export function StlViewer({ src, label }: StlViewerProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
+  const applyExplodeRef = useRef<((amount: number) => void) | null>(null);
 
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [canExplode, setCanExplode] = useState(false);
+  const [explode, setExplode] = useState(0);
+  const [hoveredPart, setHoveredPart] = useState<string | null>(null);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -327,6 +392,10 @@ export function StlViewer({ src, label }: StlViewerProps) {
     const abort = new AbortController();
     setLoading(true);
     setErrorMsg(null);
+    setCanExplode(false);
+    setExplode(0);
+    setHoveredPart(null);
+    applyExplodeRef.current = null;
 
     const width = Math.max(host.clientWidth, 320);
     const height = Math.max(host.clientHeight, 260);
@@ -368,6 +437,8 @@ export function StlViewer({ src, label }: StlViewerProps) {
     let rafId: number | null = null;
     let interacting = false;
     let modelRoot: THREE.Group | null = null;
+    let explodeParts: ExplodePart[] = [];
+    let currentExplode = 0;
     const themeMaterials: THREE.MeshStandardMaterial[] = [];
     let grid: FadedGrid | null = null;
     let contactShadow: ReturnType<typeof createContactShadow> | null = null;
@@ -390,7 +461,7 @@ export function StlViewer({ src, label }: StlViewerProps) {
         mat.metalness = palette.metalness;
       }
       grid?.setPalette(palette);
-      contactShadow?.setOpacity(palette.shadowOpacity);
+      contactShadow?.setOpacity(palette.shadowOpacity * (1 - currentExplode * 0.7));
     };
 
     const scheduleRender = () => {
@@ -426,6 +497,39 @@ export function StlViewer({ src, label }: StlViewerProps) {
     controls.addEventListener("end", onControlEnd);
     controls.addEventListener("change", onControlChange);
 
+    const raycaster = new THREE.Raycaster();
+    const pointer = new THREE.Vector2();
+    let lastHovered: string | null = null;
+
+    const onPointerMove = (e: PointerEvent) => {
+      if (disposed || interacting || !modelRoot) {
+        return;
+      }
+      const rect = renderer.domElement.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) {
+        return;
+      }
+      pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(pointer, camera);
+      const firstHit = raycaster.intersectObject(modelRoot, true)[0];
+      const next = firstHit ? resolveHoveredPartName(firstHit.object, modelRoot) : null;
+      if (next !== lastHovered) {
+        lastHovered = next;
+        setHoveredPart(next);
+      }
+    };
+
+    const onPointerLeave = () => {
+      if (lastHovered !== null) {
+        lastHovered = null;
+        setHoveredPart(null);
+      }
+    };
+
+    renderer.domElement.addEventListener("pointermove", onPointerMove);
+    renderer.domElement.addEventListener("pointerleave", onPointerLeave);
+
     const resizeObserver = new ResizeObserver(() => {
       if (disposed) {
         return;
@@ -460,10 +564,12 @@ export function StlViewer({ src, label }: StlViewerProps) {
         }
 
         let loadedObject: THREE.Object3D;
+        let loadedGroup: THREE.Group | null = null;
         if (isThreeMf(src, res.headers.get("content-type"), buffer)) {
           const loader = new ThreeMFLoader();
           const group = loader.parse(buffer);
           upgradeThreeMfMaterials(group, palette, themeMaterials);
+          loadedGroup = group;
           loadedObject = group;
         } else {
           const loader = new STLLoader();
@@ -508,13 +614,52 @@ export function StlViewer({ src, label }: StlViewerProps) {
 
         scene.add(modelRoot);
 
-        const targetY = size.y * 0.45;
-        const fovRad = (camera.fov * Math.PI) / 180;
-        const dist = (radius / Math.sin(fovRad / 2)) * 1.25;
+        const target = new THREE.Vector3(0, size.y * 0.5, 0);
+        if (loadedGroup) {
+          explodeParts = collectExplodeParts(loadedGroup, target);
+          if (explodeParts.length > 1) {
+            applyExplodeRef.current = (amount: number) => {
+              currentExplode = amount;
+              for (const part of explodeParts) {
+                part.object.position.copy(part.basePosition).addScaledVector(part.offset, amount);
+              }
+              contactShadow?.setOpacity(palette.shadowOpacity * (1 - amount * 0.7));
+              scheduleRender();
+            };
+            setCanExplode(true);
+          }
+        }
+
+        // Fit camera tightly to the projected bounding box from an isometric angle.
+        const viewDir = new THREE.Vector3(0.72, 0.55, 0.78).normalize();
+        const right = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0), viewDir).normalize();
+        const up = new THREE.Vector3().crossVectors(viewDir, right).normalize();
+        const tanHalfV = Math.tan(((camera.fov * Math.PI) / 180) * 0.5);
+        const tanHalfH = tanHalfV * Math.max(camera.aspect, 0.1);
+        const pad = 1.18;
+        const halfX = size.x * 0.5;
+        const halfY = size.y * 0.5;
+        const halfZ = size.z * 0.5;
+
+        let dist = 0;
+        const corner = new THREE.Vector3();
+        for (const sx of [-1, 1]) {
+          for (const sy of [-1, 1]) {
+            for (const sz of [-1, 1]) {
+              corner.set(sx * halfX, sy * halfY, sz * halfZ);
+              const px = Math.abs(corner.dot(right));
+              const py = Math.abs(corner.dot(up));
+              const pz = corner.dot(viewDir);
+              dist = Math.max(dist, pz + (py * pad) / tanHalfV, pz + (px * pad) / tanHalfH);
+            }
+          }
+        }
+        dist = Math.max(dist, radius * 0.5, 0.01);
+
         camera.near = Math.max(dist / 500, 0.01);
-        camera.far = Math.max(dist * 20, 1000);
-        camera.position.set(dist * 0.72, targetY + dist * 0.55, dist * 0.78);
-        controls.target.set(0, targetY, 0);
+        camera.far = Math.max(dist * 25, 1000);
+        camera.position.copy(target).addScaledVector(viewDir, dist);
+        controls.target.copy(target);
         camera.updateProjectionMatrix();
         controls.update();
         scheduleRender();
@@ -531,11 +676,14 @@ export function StlViewer({ src, label }: StlViewerProps) {
     return () => {
       disposed = true;
       abort.abort();
+      applyExplodeRef.current = null;
       if (rafId !== null) {
         cancelAnimationFrame(rafId);
       }
       resizeObserver.disconnect();
       themeObserver.disconnect();
+      renderer.domElement.removeEventListener("pointermove", onPointerMove);
+      renderer.domElement.removeEventListener("pointerleave", onPointerLeave);
       controls.removeEventListener("start", onControlStart);
       controls.removeEventListener("end", onControlEnd);
       controls.removeEventListener("change", onControlChange);
@@ -551,13 +699,37 @@ export function StlViewer({ src, label }: StlViewerProps) {
   }, [src]);
 
   const title = displayLabel(label, src);
+  const activeLabel = hoveredPart ?? title;
 
   return (
     <div className="stl-viewer">
       <div className="stl-viewer-stage">
         <div ref={hostRef} className="stl-viewer-host" />
-        <div className="stl-viewer-label" title={label || src}>
-          {title}
+        <div className="stl-viewer-bar">
+          <div
+            className={`stl-viewer-label${hoveredPart ? " is-hovered" : ""}`}
+            title={hoveredPart ?? label ?? src}
+          >
+            {activeLabel}
+          </div>
+          {canExplode && (
+            <label className="stl-viewer-explode">
+              <span>Explode</span>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.01}
+                value={explode}
+                aria-label="Explode assembly"
+                onChange={(e) => {
+                  const next = Number(e.target.value);
+                  setExplode(next);
+                  applyExplodeRef.current?.(next);
+                }}
+              />
+            </label>
+          )}
         </div>
         {loading && <div className="stl-viewer-overlay">Loading 3D model...</div>}
         {errorMsg && <div className="stl-viewer-overlay error">Failed to load 3D model: {errorMsg}</div>}
