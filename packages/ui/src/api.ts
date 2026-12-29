@@ -657,8 +657,8 @@ export class LagrangeClient {
     sessionId: string,
     name: string,
     title: string,
-  ): Promise<{ name: string; title: string | null }> {
-    return this.request<{ name: string; title: string | null }>(
+  ): Promise<{ name: string; title: string | null; share?: ArtifactShare }> {
+    return this.request<{ name: string; title: string | null; share?: ArtifactShare }>(
       `/sessions/${sessionId}/artifacts/title`,
       {
         method: "POST",

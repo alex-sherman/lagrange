@@ -206,6 +206,9 @@ export const ArtifactsView = memo(function ArtifactsView({
             : a,
         ),
       );
+      if (res.share) {
+        setSharesByName((prev) => ({ ...prev, [activeArtifact.name]: res.share! }));
+      }
     } catch (err) {
       setErrorMsg(errorMessage(err));
     } finally {

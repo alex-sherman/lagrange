@@ -1102,6 +1102,36 @@ export class Store {
     return row ? this.toScheduleRun(row) : null;
   }
 
+  private slugifyArtifactTitle(title: string): string {
+    return title
+      .toLowerCase()
+      .trim()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "");
+  }
+
+  private allocateShareId(title: string | null, currentId?: string): string {
+    const slug = title ? this.slugifyArtifactTitle(title) : "";
+    if (!slug) {
+      return crypto.randomBytes(16).toString("base64url");
+    }
+    let candidate = slug;
+    let suffix = 2;
+    while (true) {
+      if (candidate === currentId) {
+        return candidate;
+      }
+      const existing = this.db
+        .query<{ id: string }, [string]>("SELECT id FROM artifact_shares WHERE id = ?")
+        .get(candidate);
+      if (!existing) {
+        return candidate;
+      }
+      candidate = `${slug}-${suffix}`;
+      suffix += 1;
+    }
+  }
+
   getOrCreateArtifactShare(sessionId: string, artifactName: string): ArtifactShare {
     const existing = this.db
       .query<{ id: string; session_id: string; artifact_name: string; created_at: number }, [string, string]>(
@@ -1116,7 +1146,8 @@ export class Store {
         createdAt: existing.created_at,
       };
     }
-    const id = crypto.randomBytes(16).toString("base64url");
+    const title = this.getArtifactTitle(sessionId, artifactName);
+    const id = this.allocateShareId(title);
     const createdAt = Date.now();
     this.db.run(
       "INSERT INTO artifact_shares (id, session_id, artifact_name, created_at) VALUES (?, ?, ?, ?)",
@@ -1160,21 +1191,49 @@ export class Store {
     return res.changes > 0;
   }
 
-  setArtifactTitle(sessionId: string, artifactName: string, title: string | null): string | null {
+  setArtifactTitle(
+    sessionId: string,
+    artifactName: string,
+    title: string | null,
+  ): { title: string | null; share: ArtifactShare | null } {
     const trimmed = title?.trim() ?? "";
+    let nextTitle: string | null;
     if (!trimmed) {
       this.db
         .query("DELETE FROM artifact_titles WHERE session_id = ? AND artifact_name = ?")
         .run(sessionId, artifactName);
-      return null;
+      nextTitle = null;
+    } else {
+      this.db.run(
+        `INSERT INTO artifact_titles (session_id, artifact_name, title, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(session_id, artifact_name) DO UPDATE SET title = excluded.title, updated_at = excluded.updated_at`,
+        [sessionId, artifactName, trimmed, Date.now()],
+      );
+      nextTitle = trimmed;
     }
-    this.db.run(
-      `INSERT INTO artifact_titles (session_id, artifact_name, title, updated_at)
-       VALUES (?, ?, ?, ?)
-       ON CONFLICT(session_id, artifact_name) DO UPDATE SET title = excluded.title, updated_at = excluded.updated_at`,
-      [sessionId, artifactName, trimmed, Date.now()],
-    );
-    return trimmed;
+
+    const existing = this.db
+      .query<{ id: string; session_id: string; artifact_name: string; created_at: number }, [string, string]>(
+        "SELECT id, session_id, artifact_name, created_at FROM artifact_shares WHERE session_id = ? AND artifact_name = ?",
+      )
+      .get(sessionId, artifactName);
+    if (!existing) {
+      return { title: nextTitle, share: null };
+    }
+    const nextId = this.allocateShareId(nextTitle, existing.id);
+    if (nextId !== existing.id) {
+      this.db.run("UPDATE artifact_shares SET id = ? WHERE id = ?", [nextId, existing.id]);
+    }
+    return {
+      title: nextTitle,
+      share: {
+        id: nextId,
+        sessionId: existing.session_id,
+        artifactName: existing.artifact_name,
+        createdAt: existing.created_at,
+      },
+    };
   }
 
   getArtifactTitle(sessionId: string, artifactName: string): string | null {

@@ -214,14 +214,21 @@ describe("read-only artifact sharing", () => {
     };
     expect(before.artifacts.find((a) => a.name === "design_doc.md")?.title).toBeUndefined();
 
-    // Set custom title
+    // Set custom title (updates existing share ID to slugified title)
     const setRes = await fetch(`${baseUrl}/sessions/${sessionId}/artifacts/title`, {
       method: "POST",
       headers: authHeaders(),
       body: JSON.stringify({ name: "design_doc.md", title: "  Architecture Spec  " }),
     });
     expect(setRes.status).toBe(200);
-    expect(await setRes.json()).toEqual({ name: "design_doc.md", title: "Architecture Spec" });
+    const setBody = (await setRes.json()) as {
+      name: string;
+      title: string;
+      share: ArtifactShare;
+    };
+    expect(setBody.name).toBe("design_doc.md");
+    expect(setBody.title).toBe("Architecture Spec");
+    expect(setBody.share.id).toBe("architecture-spec");
 
     // Listing invalidates etag and includes custom title
     const afterRes = await fetch(
@@ -235,29 +242,38 @@ describe("read-only artifact sharing", () => {
     expect(after.unchanged).toBeUndefined();
     expect(after.artifacts.find((a) => a.name === "design_doc.md")?.title).toBe("Architecture Spec");
 
-    // Shared page & data reflect custom title
+    // Shared page & data use the slugified path and reflect custom title
     const shareRes = await fetch(`${baseUrl}/sessions/${sessionId}/artifacts/share`, {
       method: "POST",
       headers: authHeaders(),
       body: JSON.stringify({ name: "design_doc.md" }),
     });
     const { path: sharePath } = (await shareRes.json()) as ArtifactShareResponse;
+    expect(sharePath).toBe("/s/architecture-spec");
     const html = await (await fetch(`${baseUrl}${sharePath}`)).text();
     expect(html).toContain("<title>Architecture Spec</title>");
     const data = (await (await fetch(`${baseUrl}${sharePath}/data`)).json()) as { title: string };
     expect(data.title).toBe("Architecture Spec");
 
-    // Clearing title reverts to filename-derived title
+    // Clearing title reverts to filename-derived title and a random share ID
     const clearRes = await fetch(`${baseUrl}/sessions/${sessionId}/artifacts/title`, {
       method: "POST",
       headers: authHeaders(),
       body: JSON.stringify({ name: "design_doc.md", title: "   " }),
     });
     expect(clearRes.status).toBe(200);
-    expect(await clearRes.json()).toEqual({ name: "design_doc.md", title: null });
-    const clearedData = (await (await fetch(`${baseUrl}${sharePath}/data`)).json()) as {
+    const clearBody = (await clearRes.json()) as {
+      name: string;
+      title: null;
+      share: ArtifactShare;
+    };
+    expect(clearBody.name).toBe("design_doc.md");
+    expect(clearBody.title).toBeNull();
+    expect(clearBody.share.id).not.toBe("architecture-spec");
+    const clearedData = (await (await fetch(`${baseUrl}/s/${clearBody.share.id}/data`)).json()) as {
       title: string;
     };
     expect(clearedData.title).toBe("design doc");
+    expect((await fetch(`${baseUrl}/s/architecture-spec/data`)).status).toBe(404);
   });
 });

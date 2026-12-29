@@ -245,8 +245,8 @@ export async function handleSessionRoutes(
     if (!resolveArtifactInBrain(config.appDataDir, session.acpSessionId, name)) {
       return json({ error: "Artifact not found" }, 404);
     }
-    const title = store.setArtifactTitle(sessionId, name, body.title);
-    return json({ name, title });
+    const { title, share } = store.setArtifactTitle(sessionId, name, body.title);
+    return json(share ? { name, title, share } : { name, title });
   }
 
   const shareRouteRes = await handleSessionShareRoutes(req, url, parts, ctx, sessionId);
