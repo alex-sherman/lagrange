@@ -26,6 +26,7 @@ export const STATIC_CONTENT_TYPES: Record<string, string> = {
   ".svg": "image/svg+xml",
   ".stl": "model/stl",
   ".3mf": "model/3mf",
+  ".glb": "model/gltf-binary",
   ".ico": "image/x-icon",
 };
 

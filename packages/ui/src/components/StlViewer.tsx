@@ -4,6 +4,7 @@ import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { unzipSync } from "three/examples/jsm/libs/fflate.module.js";
 import { ThreeMFLoader } from "three/examples/jsm/loaders/3MFLoader.js";
+import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { STLLoader } from "three/examples/jsm/loaders/STLLoader.js";
 
 interface StlViewerProps {
@@ -20,8 +21,8 @@ function displayLabel(label: string | undefined, src: string): string {
 
 interface StlPalette {
   mesh: number;
-  roughness: number;
-  metalness: number;
+  specular: number;
+  shininess: number;
   gridMajor: number;
   gridMinor: number;
   gridMajorAlpha: number;
@@ -38,8 +39,8 @@ interface StlPalette {
 
 const LIGHT_PALETTE: StlPalette = {
   mesh: 0xc6c3bc,
-  roughness: 0.5,
-  metalness: 0.08,
+  specular: 0x2e2e2e,
+  shininess: 32,
   gridMajor: 0x1c1a16,
   gridMinor: 0x1c1a16,
   gridMajorAlpha: 0.16,
@@ -56,8 +57,8 @@ const LIGHT_PALETTE: StlPalette = {
 
 const DARK_PALETTE: StlPalette = {
   mesh: 0x9c9a94,
-  roughness: 0.44,
-  metalness: 0.14,
+  specular: 0x3a3a3a,
+  shininess: 38,
   gridMajor: 0xebe4d8,
   gridMinor: 0xebe4d8,
   gridMajorAlpha: 0.16,
@@ -77,6 +78,32 @@ function readStlThemePalette(): StlPalette {
   return isLight ? LIGHT_PALETTE : DARK_PALETTE;
 }
 
+function resolveModelFetchUrl(src: string): string {
+  if (!/\.3mf(?:$|[?&#])/i.test(src) || /[?&]format=/i.test(src)) {
+    return src;
+  }
+  if (/\/(?:artifacts\/file|s\/[^/]+\/asset)\?/i.test(src)) {
+    return `${src}&format=glb`;
+  }
+  return src;
+}
+
+function isGlb(src: string, contentType: string | null, buffer: ArrayBuffer): boolean {
+  if (contentType && /model\/gltf-binary/i.test(contentType)) {
+    return true;
+  }
+  if (/\.glb(?:$|[?&#])/i.test(src)) {
+    return true;
+  }
+  if (buffer.byteLength >= 4) {
+    const bytes = new Uint8Array(buffer, 0, 4);
+    if (bytes[0] === 0x67 && bytes[1] === 0x6c && bytes[2] === 0x54 && bytes[3] === 0x46) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function isThreeMf(src: string, contentType: string | null, buffer: ArrayBuffer): boolean {
   if (contentType && /model\/3mf/i.test(contentType)) {
     return true;
@@ -93,10 +120,10 @@ function isThreeMf(src: string, contentType: string | null, buffer: ArrayBuffer)
   return false;
 }
 
-function upgradeThreeMfMaterials(
+function prepareGlbMaterials(
   root: THREE.Object3D,
   palette: StlPalette,
-  themeMaterials: THREE.MeshStandardMaterial[],
+  themeMaterials: THREE.MeshPhongMaterial[],
 ): void {
   const converted = new Map<THREE.Material, THREE.Material>();
 
@@ -105,10 +132,9 @@ function upgradeThreeMfMaterials(
     if (existing) {
       return existing;
     }
-    if (mat instanceof THREE.MeshPhongMaterial) {
-      const isDefault =
-        mat.name === THREE.Loader.DEFAULT_MATERIAL_NAME && !mat.map && !mat.vertexColors;
-      const standard = new THREE.MeshStandardMaterial({
+    if (mat instanceof THREE.MeshStandardMaterial) {
+      const isDefault = Boolean(mat.userData?.lagrangeDefault);
+      const phong = new THREE.MeshPhongMaterial({
         name: mat.name,
         color: isDefault ? palette.mesh : mat.color.clone(),
         map: mat.map,
@@ -116,15 +142,15 @@ function upgradeThreeMfMaterials(
         transparent: mat.transparent || mat.opacity < 1,
         opacity: mat.opacity,
         flatShading: mat.flatShading,
-        roughness: palette.roughness,
-        metalness: palette.metalness,
+        specular: palette.specular,
+        shininess: palette.shininess,
       });
       if (isDefault) {
-        themeMaterials.push(standard);
+        themeMaterials.push(phong);
       }
-      converted.set(mat, standard);
+      converted.set(mat, phong);
       mat.dispose();
-      return standard;
+      return phong;
     }
     converted.set(mat, mat);
     return mat;
@@ -134,13 +160,47 @@ function upgradeThreeMfMaterials(
     if (!(obj instanceof THREE.Mesh)) {
       return;
     }
-    if (!obj.geometry.getAttribute("normal")) {
-      obj.geometry.computeVertexNormals();
-    }
     if (Array.isArray(obj.material)) {
       obj.material = obj.material.map(convertMaterial);
     } else if (obj.material) {
       obj.material = convertMaterial(obj.material);
+    }
+  });
+}
+
+function prepareThreeMfMaterials(
+  root: THREE.Object3D,
+  palette: StlPalette,
+  themeMaterials: THREE.MeshPhongMaterial[],
+): void {
+  const seen = new Set<THREE.Material>();
+
+  root.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) {
+      return;
+    }
+    if (!obj.geometry.getAttribute("normal")) {
+      obj.geometry.computeVertexNormals();
+    }
+    const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+    for (const mat of mats) {
+      if (!mat || seen.has(mat)) {
+        continue;
+      }
+      seen.add(mat);
+      if (mat instanceof THREE.MeshPhongMaterial) {
+        const isDefault =
+          mat.name === THREE.Loader.DEFAULT_MATERIAL_NAME && !mat.map && !mat.vertexColors;
+        if (isDefault) {
+          mat.color.setHex(palette.mesh);
+          themeMaterials.push(mat);
+        }
+        mat.specular.setHex(palette.specular);
+        mat.shininess = palette.shininess;
+        if (mat.opacity < 1) {
+          mat.transparent = true;
+        }
+      }
     }
   });
 }
@@ -203,18 +263,32 @@ export function parseThreeMfExplodeMetadata(buffer: ArrayBuffer): Map<string, TH
   return result;
 }
 
+function readUserDataExplode(obj: THREE.Object3D): THREE.Vector3 | null {
+  const raw = obj.userData?.explode;
+  if (
+    Array.isArray(raw) &&
+    raw.length === 3 &&
+    raw.every((n) => typeof n === "number" && Number.isFinite(n))
+  ) {
+    return new THREE.Vector3(raw[0], raw[1], raw[2]);
+  }
+  return null;
+}
+
 function collectExplodeParts(
   group: THREE.Group,
   assemblyCenter: THREE.Vector3,
   explodeVectors?: Map<string, THREE.Vector3>,
 ): ExplodePart[] {
+  let container: THREE.Object3D = group;
   let candidates: THREE.Object3D[] = group.children;
-  if (
+  while (
     candidates.length === 1 &&
     candidates[0] instanceof THREE.Group &&
-    candidates[0].children.length > 1
+    candidates[0].children.length > 0
   ) {
-    candidates = candidates[0].children;
+    container = candidates[0];
+    candidates = container.children;
   }
   if (candidates.length <= 1) {
     return [];
@@ -227,15 +301,15 @@ function collectExplodeParts(
 
   for (const obj of candidates) {
     const parent = obj.parent;
-    const explicit = explodeVectors?.get(obj.name.trim());
+    const explicit = readUserDataExplode(obj) ?? explodeVectors?.get(obj.name.trim());
     let offset: THREE.Vector3;
 
     if (explicit) {
-      if (parent === group || !parent) {
+      if (parent === container || parent === group || !parent) {
         offset = explicit.clone();
       } else {
-        const worldOrigin = group.localToWorld(new THREE.Vector3(0, 0, 0));
-        const worldTip = group.localToWorld(explicit.clone());
+        const worldOrigin = container.localToWorld(new THREE.Vector3(0, 0, 0));
+        const worldTip = container.localToWorld(explicit.clone());
         offset = parent.worldToLocal(worldTip).sub(parent.worldToLocal(worldOrigin));
       }
     } else {
@@ -266,7 +340,7 @@ function resolveHoveredPartName(hit: THREE.Object3D, stopAt: THREE.Object3D): st
   let cur: THREE.Object3D | null = hit;
   while (cur && cur !== stopAt) {
     const name = cur.name.trim();
-    if (name) {
+    if (name && !name.startsWith("__lagrange_")) {
       return name;
     }
     cur = cur.parent;
@@ -508,7 +582,7 @@ export function StlViewer({ src, label }: StlViewerProps) {
     let modelRoot: THREE.Group | null = null;
     let explodeParts: ExplodePart[] = [];
     let currentExplode = 0;
-    const themeMaterials: THREE.MeshStandardMaterial[] = [];
+    const themeMaterials: THREE.MeshPhongMaterial[] = [];
     let grid: FadedGrid | null = null;
     let contactShadow: ReturnType<typeof createContactShadow> | null = null;
 
@@ -526,8 +600,8 @@ export function StlViewer({ src, label }: StlViewerProps) {
       rimLight.intensity = palette.rimIntensity;
       for (const mat of themeMaterials) {
         mat.color.setHex(palette.mesh);
-        mat.roughness = palette.roughness;
-        mat.metalness = palette.metalness;
+        mat.specular.setHex(palette.specular);
+        mat.shininess = palette.shininess;
       }
       grid?.setPalette(palette);
       contactShadow?.setOpacity(palette.shadowOpacity * (1 - currentExplode * 0.7));
@@ -623,7 +697,8 @@ export function StlViewer({ src, label }: StlViewerProps) {
 
     void (async () => {
       try {
-        const res = await fetch(src, { signal: abort.signal });
+        const fetchUrl = resolveModelFetchUrl(src);
+        const res = await fetch(fetchUrl, { signal: abort.signal });
         if (!res.ok) {
           throw new Error(`HTTP ${res.status}`);
         }
@@ -632,13 +707,27 @@ export function StlViewer({ src, label }: StlViewerProps) {
           return;
         }
 
+        const contentType = res.headers.get("content-type");
         let loadedObject: THREE.Object3D;
         let loadedGroup: THREE.Group | null = null;
         let explodeVectors: Map<string, THREE.Vector3> | undefined;
-        if (isThreeMf(src, res.headers.get("content-type"), buffer)) {
+        let needsZUpRotation = true;
+
+        if (isGlb(fetchUrl, contentType, buffer)) {
+          const loader = new GLTFLoader();
+          const gltf = await loader.parseAsync(buffer, "");
+          if (disposed) {
+            disposeObject3D(gltf.scene);
+            return;
+          }
+          prepareGlbMaterials(gltf.scene, palette, themeMaterials);
+          loadedGroup = gltf.scene;
+          loadedObject = gltf.scene;
+          needsZUpRotation = false;
+        } else if (isThreeMf(fetchUrl, contentType, buffer)) {
           const loader = new ThreeMFLoader();
           const group = loader.parse(buffer);
-          upgradeThreeMfMaterials(group, palette, themeMaterials);
+          prepareThreeMfMaterials(group, palette, themeMaterials);
           explodeVectors = parseThreeMfExplodeMetadata(buffer);
           loadedGroup = group;
           loadedObject = group;
@@ -646,17 +735,19 @@ export function StlViewer({ src, label }: StlViewerProps) {
           const loader = new STLLoader();
           const geometry = loader.parse(buffer);
           geometry.computeVertexNormals();
-          const material = new THREE.MeshStandardMaterial({
+          const material = new THREE.MeshPhongMaterial({
             color: palette.mesh,
-            roughness: palette.roughness,
-            metalness: palette.metalness,
+            specular: palette.specular,
+            shininess: palette.shininess,
           });
           themeMaterials.push(material);
           loadedObject = new THREE.Mesh(geometry, material);
         }
 
         // Rotate CAD Z-up models onto Three.js Y-up floor, centered on X/Z with bottom at Y=0.
-        loadedObject.rotation.x = -Math.PI / 2;
+        if (needsZUpRotation) {
+          loadedObject.rotation.x = -Math.PI / 2;
+        }
         modelRoot = new THREE.Group();
         modelRoot.add(loadedObject);
         modelRoot.updateMatrixWorld(true);

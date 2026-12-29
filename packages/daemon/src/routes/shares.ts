@@ -10,6 +10,7 @@ import {
   STATIC_CONTENT_TYPES,
   staticResponse,
 } from "../http-helpers";
+import { serveThreeMfAsGlb } from "../three-mf-to-glb";
 import { readJsonFile } from "../utils";
 import type { RouteContext } from "./types";
 
@@ -148,6 +149,12 @@ export function handlePublicShareRoutes(
     const resolved = path.resolve(dir, rel);
     if (!isWithinDir(dir, resolved) || !existsSync(resolved)) {
       return notFoundResponse();
+    }
+    if (ext === ".3mf" && url.searchParams.get("format") === "glb") {
+      const glbRes = serveThreeMfAsGlb(req, resolved, NOINDEX_HEADERS);
+      if (glbRes) {
+        return glbRes;
+      }
     }
     return staticResponse(
       Bun.file(resolved),

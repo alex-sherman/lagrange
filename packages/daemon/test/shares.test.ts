@@ -160,6 +160,11 @@ describe("read-only artifact sharing", () => {
     expect(threeMfRes.status).toBe(200);
     expect(threeMfRes.headers.get("content-type")).toBe("model/3mf");
 
+    // Non-convertible stub 3MF falls back gracefully to model/3mf even when format=glb is requested
+    const fallbackRes = await fetch(`${baseUrl}${body1.path}/asset?name=part.3mf&format=glb`);
+    expect(fallbackRes.status).toBe(200);
+    expect(fallbackRes.headers.get("content-type")).toBe("model/3mf");
+
     // Non-asset files & path traversal are blocked
     const txtRes = await fetch(`${baseUrl}${body1.path}/asset?name=private.txt`);
     expect(txtRes.status).toBe(404);

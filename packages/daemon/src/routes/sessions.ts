@@ -12,6 +12,7 @@ import {
   STATIC_CONTENT_TYPES,
   staticResponse,
 } from "../http-helpers";
+import { serveThreeMfAsGlb } from "../three-mf-to-glb";
 import { generateTitleForPrompt, toWorktreeSlug } from "../title-generator";
 import { truncateTitle } from "../utils";
 import { handleSessionShareRoutes, resolveArtifactInBrain } from "./shares";
@@ -307,6 +308,12 @@ export async function handleSessionRoutes(
       return json({ error: "Artifact file not found" }, 404);
     }
     const ext = path.extname(resolved).toLowerCase();
+    if (ext === ".3mf" && url.searchParams.get("format") === "glb") {
+      const glbRes = serveThreeMfAsGlb(req, resolved, { "Access-Control-Allow-Origin": "*" });
+      if (glbRes) {
+        return glbRes;
+      }
+    }
     return staticResponse(
       Bun.file(resolved),
       STATIC_CONTENT_TYPES[ext] ?? "application/octet-stream",
