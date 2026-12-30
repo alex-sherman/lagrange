@@ -491,6 +491,8 @@ export interface ForkPickerProps {
   sessions: SessionSummary[];
   selectedSessionId: string | null;
   onSelectSession: (sessionId: string | null) => void;
+  copyArtifacts: boolean;
+  onToggleCopyArtifacts: (copy: boolean) => void;
 }
 
 function ForkDropdown({ sessions, selectedSessionId, onSelectSession }: ForkPickerProps) {
@@ -1084,6 +1086,19 @@ export function ChatView({
                 {projectPicker && <ProjectDropdown {...projectPicker} />}
                 {worktreePicker && <WorktreeDropdown {...worktreePicker} />}
                 {forkPicker && <ForkDropdown {...forkPicker} />}
+                {forkPicker?.selectedSessionId && (
+                  <label
+                    className="fork-copy-artifacts-toggle"
+                    title="Copy artifacts (and custom titles) from the forked conversation"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={forkPicker.copyArtifacts}
+                      onChange={(e) => forkPicker.onToggleCopyArtifacts(e.target.checked)}
+                    />
+                    <span>Copy artifacts</span>
+                  </label>
+                )}
                 {session.configOptions
                   .filter((opt) => opt.id !== "mode")
                   .map((opt) => (

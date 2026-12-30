@@ -89,6 +89,7 @@ export function useWorkspaceSessions({
   const [loadingExternal, setLoadingExternal] = useState(false);
   const [draftWorkspaceId, setDraftWorkspaceId] = useState<string | null>(null);
   const [draftForkSessionId, setDraftForkSessionId] = useState<string | null>(null);
+  const [draftForkCopyArtifacts, setDraftForkCopyArtifacts] = useState(false);
   const [draftConfig, setDraftConfig] = useState<Record<string, string>>({});
   const [draftWorktrees, setDraftWorktrees] = useState<WorkspaceWorktree[]>([]);
   const [draftWorktree, setDraftWorktree] = useState<DraftWorktreeSelection>({ mode: "main" });
@@ -137,6 +138,12 @@ export function useWorkspaceSessions({
     () => workspaces.find((w) => w.name === "General")?.id ?? null,
     [workspaces],
   );
+
+  useEffect(() => {
+    if (!draftForkSessionId) {
+      setDraftForkCopyArtifacts(false);
+    }
+  }, [draftForkSessionId]);
 
   const draftForkSession = useMemo(
     () => (draftForkSessionId ? (sessions.find((s) => s.id === draftForkSessionId) ?? null) : null),
@@ -479,6 +486,7 @@ export function useWorkspaceSessions({
         createWorktree?: boolean;
         promptText?: string;
         forkFromSessionId?: string;
+        copyArtifacts?: boolean;
       } = {};
       if (draftWorkspaceId && draftWorktrees.length > 0 && draftWorktree.mode === "new") {
         createOpts.createWorktree = true;
@@ -488,6 +496,9 @@ export function useWorkspaceSessions({
       }
       if (draftForkSessionId) {
         createOpts.forkFromSessionId = draftForkSessionId;
+        if (draftForkCopyArtifacts) {
+          createOpts.copyArtifacts = true;
+        }
       }
       const created = await client.createSession(
         draftWorkspaceId,
@@ -497,13 +508,22 @@ export function useWorkspaceSessions({
       );
       setDraftWorktree({ mode: "main" });
       setDraftForkSessionId(null);
+      setDraftForkCopyArtifacts(false);
       setDraftConfig({});
       setSessions((prev) => upsertSession(prev, created));
       client.subscribeSession(created.id, 0, INITIAL_MESSAGE_LIMIT);
       setActiveSessionId(created.id);
       await client.sendPrompt(created.id, payload);
     },
-    [client, draftWorkspaceId, draftConfigOptions, draftWorktrees, draftWorktree, draftForkSessionId],
+    [
+      client,
+      draftWorkspaceId,
+      draftConfigOptions,
+      draftWorktrees,
+      draftWorktree,
+      draftForkSessionId,
+      draftForkCopyArtifacts,
+    ],
   );
 
   const handleSelectSession = useCallback(
@@ -832,6 +852,8 @@ export function useWorkspaceSessions({
     draftForkSessions,
     draftForkSessionId,
     setDraftForkSessionId,
+    draftForkCopyArtifacts,
+    setDraftForkCopyArtifacts,
     draftSession,
     draftWorktrees,
     draftWorktree,

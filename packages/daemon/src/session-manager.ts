@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -37,6 +37,7 @@ import {
 } from "./antigravity-transcript";
 import type { DaemonConfig } from "./config";
 import { removeWorkspaceWorktree } from "./git";
+import { getSessionArtifactsDir } from "./http-helpers";
 import { LAGRANGE_SYSTEM_PROMPT_APPEND } from "./mcp-server";
 import { MockAcpSession } from "./mock-acp";
 import { cleanAgyConversation } from "./proc";
@@ -44,6 +45,43 @@ import type { Store } from "./store";
 import { generateTitleForPrompt } from "./title-generator";
 import { errorDetail, pathKey, truncateTitle } from "./utils";
 import { loadWorkspaceMcpServers } from "./workspace-mcp";
+
+const REWRITE_ARTIFACT_EXTS = new Set([".md", ".html", ".htm"]);
+
+export function copySessionArtifacts(
+  srcRoot: string,
+  dstRoot: string,
+  sourceAcpSessionId: string,
+  targetAcpSessionId: string,
+): void {
+  if (!existsSync(srcRoot)) {
+    return;
+  }
+  const copyDir = (srcDir: string, dstDir: string, isRoot: boolean) => {
+    const entries = readdirSync(srcDir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (isRoot && entry.name === ".system_generated") {
+        continue;
+      }
+      const srcPath = path.join(srcDir, entry.name);
+      const dstPath = path.join(dstDir, entry.name);
+      if (entry.isDirectory()) {
+        mkdirSync(dstPath, { recursive: true });
+        copyDir(srcPath, dstPath, false);
+      } else if (entry.isFile()) {
+        mkdirSync(dstDir, { recursive: true });
+        const ext = path.extname(entry.name).toLowerCase();
+        if (REWRITE_ARTIFACT_EXTS.has(ext)) {
+          const text = readFileSync(srcPath, "utf8");
+          writeFileSync(dstPath, text.replaceAll(sourceAcpSessionId, targetAcpSessionId), "utf8");
+        } else {
+          copyFileSync(srcPath, dstPath);
+        }
+      }
+    }
+  };
+  copyDir(srcRoot, dstRoot, true);
+}
 
 interface LiveSession {
   handle: AcpSessionHandle | null;
@@ -319,6 +357,7 @@ export class SessionManager {
       initialConfig?: Record<string, string>;
       cwd?: string | null;
       lockTitle?: boolean;
+      copyArtifacts?: boolean;
     },
   ): Promise<SessionSummary | null> {
     const source = this.store.getSession(sourceSessionId);
@@ -369,7 +408,23 @@ export class SessionManager {
         throw err;
       }
     }
-    return this.getSession(created.id);
+    const forked = this.getSession(created.id);
+    if (opts?.copyArtifacts && source.acpSessionId && forked?.acpSessionId && forked.acpSessionId !== source.acpSessionId) {
+      try {
+        copySessionArtifacts(
+          getSessionArtifactsDir(this.config.appDataDir, source.acpSessionId),
+          getSessionArtifactsDir(this.config.appDataDir, forked.acpSessionId),
+          source.acpSessionId,
+          forked.acpSessionId,
+        );
+        for (const [name, title] of this.store.getArtifactTitles(sourceSessionId)) {
+          this.store.setArtifactTitle(created.id, name, title);
+        }
+      } catch (err) {
+        logLine("WARN", `Failed to copy artifacts on fork (${sourceSessionId} -> ${created.id}): ${errorDetail(err)}`);
+      }
+    }
+    return forked;
   }
 
   async listAcpSessions(cwd: string): Promise<AcpListedSession[]> {

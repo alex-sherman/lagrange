@@ -490,9 +490,17 @@ function AppInner({ platform }: AppProps) {
             sessions: ws.draftForkSessions,
             selectedSessionId: ws.draftForkSessionId,
             onSelectSession: ws.setDraftForkSessionId,
+            copyArtifacts: ws.draftForkCopyArtifacts,
+            onToggleCopyArtifacts: ws.setDraftForkCopyArtifacts,
           }
         : undefined,
-    [ws.draftForkSessions, ws.draftForkSessionId, ws.setDraftForkSessionId],
+    [
+      ws.draftForkSessions,
+      ws.draftForkSessionId,
+      ws.setDraftForkSessionId,
+      ws.draftForkCopyArtifacts,
+      ws.setDraftForkCopyArtifacts,
+    ],
   );
 
   const sessionMeta = useMemo(

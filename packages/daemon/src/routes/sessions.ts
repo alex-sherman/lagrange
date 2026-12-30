@@ -88,6 +88,7 @@ export async function handleSessionRoutes(
         createWorktree?: boolean;
         promptText?: string;
         forkFromSessionId?: string;
+        copyArtifacts?: boolean;
       };
       let targetWorkspaceId = body.workspaceId ?? null;
       let targetWorkspace: Workspace | null = null;
@@ -137,6 +138,7 @@ export async function handleSessionRoutes(
           initialConfig: body.initialConfig,
           cwd: sessionCwd ?? (source.workspaceId === targetWorkspaceId ? source.cwd : null),
           lockTitle: Boolean(body.lockTitle && sessionTitle?.trim()),
+          copyArtifacts: Boolean(body.copyArtifacts),
         });
         if (!session) {
           return json({ error: "Source session not found" }, 404);

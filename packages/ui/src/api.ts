@@ -385,6 +385,7 @@ export class LagrangeClient {
       createWorktree?: boolean;
       promptText?: string;
       forkFromSessionId?: string;
+      copyArtifacts?: boolean;
     },
   ): Promise<SessionSummary> {
     const res = await this.request<{ session: SessionSummary }>("/sessions", {
@@ -398,6 +399,7 @@ export class LagrangeClient {
         createWorktree: options?.createWorktree,
         promptText: options?.promptText,
         forkFromSessionId: options?.forkFromSessionId,
+        copyArtifacts: options?.copyArtifacts,
       }),
     });
     return res.session;

@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { ConfigOption, SessionEvent, WsServerMessage } from "@lagrange/shared";
 import type { AcpClientCallbacks, AcpSessionHandle } from "../src/acp-client";
@@ -10,7 +10,7 @@ import {
 } from "../src/antigravity-transcript";
 import { loadConfig } from "../src/config";
 import { startDaemonServer, type RunningDaemon } from "../src/server";
-import { SessionManager } from "../src/session-manager";
+import { copySessionArtifacts, SessionManager } from "../src/session-manager";
 import { Store } from "../src/store";
 
 const tmpRoot = path.resolve(import.meta.dir, "../../../.test-tmp/daemon-suite");
@@ -1436,5 +1436,44 @@ describe("transcript model derivation", () => {
 
     const unchanged = applyTranscriptModelToConfigOptions(applied.options, "gemini-helium-xhigh");
     expect(unchanged.changed).toBe(false);
+  });
+});
+
+describe("copySessionArtifacts", () => {
+  test("copies user artifacts, skips .system_generated, and rewrites brain session IDs in markdown/html", () => {
+    const appDataDir = path.join(tmpRoot, "copy-artifacts-test");
+    const srcId = "11111111-1111-4111-8111-111111111111";
+    const dstId = "22222222-2222-4222-8222-222222222222";
+    const srcDir = path.join(appDataDir, "brain", srcId);
+    const dstDir = path.join(appDataDir, "brain", dstId);
+    rmSync(appDataDir, { recursive: true, force: true });
+    mkdirSync(path.join(srcDir, "sub"), { recursive: true });
+    mkdirSync(path.join(srcDir, ".system_generated", "logs"), { recursive: true });
+
+    try {
+      writeFileSync(
+        path.join(srcDir, "spec.md"),
+        `![img](file:///C:/app/brain/${srcId}/sub/pic.png)\n`,
+        "utf8",
+      );
+      writeFileSync(path.join(srcDir, "preview.html"), `<img src="/brain/${srcId}/sub/pic.png">`, "utf8");
+      writeFileSync(path.join(srcDir, "sub", "pic.png"), Buffer.from([1, 2, 3, 4]));
+      writeFileSync(path.join(srcDir, ".system_generated", "logs", "transcript.jsonl"), "secret\n", "utf8");
+
+      copySessionArtifacts(srcDir, dstDir, srcId, dstId);
+
+      expect(readFileSync(path.join(dstDir, "spec.md"), "utf8")).toBe(
+        `![img](file:///C:/app/brain/${dstId}/sub/pic.png)\n`,
+      );
+      expect(readFileSync(path.join(dstDir, "preview.html"), "utf8")).toBe(
+        `<img src="/brain/${dstId}/sub/pic.png">`,
+      );
+      expect(Buffer.from(readFileSync(path.join(dstDir, "sub", "pic.png")))).toEqual(
+        Buffer.from([1, 2, 3, 4]),
+      );
+      expect(existsSync(path.join(dstDir, ".system_generated"))).toBe(false);
+    } finally {
+      rmSync(appDataDir, { recursive: true, force: true });
+    }
   });
 });
