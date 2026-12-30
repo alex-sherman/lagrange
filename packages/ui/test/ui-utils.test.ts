@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { GitCommitSummary, GitRepoSummary, SessionEvent } from "@lagrange/shared";
+import * as THREE from "three";
 import { strToU8, zipSync } from "three/examples/jsm/libs/fflate.module.js";
 import { buildTimeline, formatToolDuration } from "../src/components/chat-timeline";
 import {
@@ -16,7 +17,7 @@ import {
   formatReviewPrompt,
   toUnifiedLines,
 } from "../src/components/review-utils";
-import { parseThreeMfExplodeMetadata } from "../src/components/StlViewer";
+import { collectExplodeParts, parseThreeMfExplodeMetadata } from "../src/components/StlViewer";
 import { resolveSessionVcsStatus } from "../src/components/VcsIndicators";
 import { resolveSessionAssetSrc } from "../src/utils";
 
@@ -419,5 +420,33 @@ describe("parseThreeMfExplodeMetadata", () => {
   test("returns an empty map for non-ZIP or metadata-less buffers", () => {
     const nonZip = new TextEncoder().encode("solid test\nendsolid test\n");
     expect(parseThreeMfExplodeMetadata(nonZip.buffer as ArrayBuffer).size).toBe(0);
+  });
+});
+
+describe("collectExplodeParts", () => {
+  test("unwraps GLTFLoader Object3D root wrapper and reads userData.explode vectors", () => {
+    const scene = new THREE.Group();
+    const gltfRoot = new THREE.Object3D();
+    gltfRoot.name = "__lagrange_3mf_root__";
+    gltfRoot.rotation.x = -Math.PI / 2;
+
+    const partA = new THREE.Mesh(new THREE.BoxGeometry(10, 10, 10));
+    partA.name = "Shell";
+    partA.userData = { explode: [0, 0, -25] };
+
+    const partB = new THREE.Mesh(new THREE.BoxGeometry(10, 10, 10));
+    partB.name = "Bezel";
+    partB.userData = { explode: [0, 0, 35] };
+
+    gltfRoot.add(partA, partB);
+    scene.add(gltfRoot);
+    scene.updateMatrixWorld(true);
+
+    const parts = collectExplodeParts(scene, new THREE.Vector3(0, 0, 0));
+    expect(parts).toHaveLength(2);
+    expect(parts[0]?.object).toBe(partA);
+    expect(parts[0]?.offset.toArray()).toEqual([0, 0, -25]);
+    expect(parts[1]?.object).toBe(partB);
+    expect(parts[1]?.offset.toArray()).toEqual([0, 0, 35]);
   });
 });

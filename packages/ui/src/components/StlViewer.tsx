@@ -275,7 +275,7 @@ function readUserDataExplode(obj: THREE.Object3D): THREE.Vector3 | null {
   return null;
 }
 
-function collectExplodeParts(
+export function collectExplodeParts(
   group: THREE.Group,
   assemblyCenter: THREE.Vector3,
   explodeVectors?: Map<string, THREE.Vector3>,
@@ -284,10 +284,10 @@ function collectExplodeParts(
   let candidates: THREE.Object3D[] = group.children;
   while (
     candidates.length === 1 &&
-    candidates[0] instanceof THREE.Group &&
-    candidates[0].children.length > 0
+    !(candidates[0] instanceof THREE.Mesh) &&
+    candidates[0]!.children.length > 0
   ) {
-    container = candidates[0];
+    container = candidates[0]!;
     candidates = container.children;
   }
   if (candidates.length <= 1) {
