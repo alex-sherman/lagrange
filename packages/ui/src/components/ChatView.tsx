@@ -569,6 +569,29 @@ interface ChatViewProps {
   resolveImageSrc?: (src: string) => string;
 }
 
+const IMAGE_EXT_MIME: Record<string, string> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+};
+
+function resolveImageMime(file: File): string | null {
+  if (file.type.startsWith("image/")) {
+    return file.type;
+  }
+  const dot = file.name.lastIndexOf(".");
+  if (dot === -1) {
+    return null;
+  }
+  return IMAGE_EXT_MIME[file.name.slice(dot).toLowerCase()] ?? null;
+}
+
+function isFileDrag(e: DragEvent): boolean {
+  return Array.from(e.dataTransfer?.types ?? []).includes("Files");
+}
+
 export function ChatView({
   hidden = false,
   session,
@@ -601,6 +624,8 @@ export function ChatView({
   );
   const [sendError, setSendError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
+  const dragDepthRef = useRef(0);
   const streamRef = useRef<HTMLDivElement | null>(null);
   const prevSessionIdRef = useRef<string | null>(null);
   const prevDraftKeyRef = useRef<string>(draftKey);
@@ -630,13 +655,94 @@ export function ChatView({
     saveComposerDraft(draftKeyRef.current, { text: next, attachments: attachmentsRef.current });
   };
 
-  const updateAttachments = (updater: (prev: PromptAttachment[]) => PromptAttachment[]) => {
+  const updateAttachments = useCallback((updater: (prev: PromptAttachment[]) => PromptAttachment[]) => {
     setAttachments((prev) => {
       const next = updater(prev);
       saveComposerDraft(draftKeyRef.current, { text: textRef.current, attachments: next });
       return next;
     });
-  };
+  }, []);
+
+  const attachImageFiles = useCallback(
+    (files: Iterable<File>, fallbackName: string) => {
+      for (const file of files) {
+        const mimeType = resolveImageMime(file);
+        if (!mimeType) continue;
+        const reader = new FileReader();
+        reader.onload = () => {
+          const result = String(reader.result ?? "");
+          const comma = result.indexOf(",");
+          if (comma === -1) return;
+          updateAttachments((prev) => [
+            ...prev,
+            {
+              type: "image",
+              mimeType,
+              data: result.slice(comma + 1),
+              name: file.name || fallbackName,
+            },
+          ]);
+        };
+        reader.readAsDataURL(file);
+      }
+    },
+    [updateAttachments],
+  );
+
+  useEffect(() => {
+    const canAttach = !hidden && !session.archived;
+    if (!canAttach) {
+      setIsDraggingFile(false);
+      dragDepthRef.current = 0;
+    }
+
+    const onDragEnter = (e: DragEvent) => {
+      if (!isFileDrag(e)) return;
+      e.preventDefault();
+      dragDepthRef.current += 1;
+      if (canAttach) {
+        setIsDraggingFile(true);
+      }
+    };
+
+    const onDragOver = (e: DragEvent) => {
+      if (!isFileDrag(e)) return;
+      e.preventDefault();
+      if (e.dataTransfer) {
+        e.dataTransfer.dropEffect = canAttach ? "copy" : "none";
+      }
+    };
+
+    const onDragLeave = (e: DragEvent) => {
+      if (!isFileDrag(e)) return;
+      dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+      if (dragDepthRef.current === 0) {
+        setIsDraggingFile(false);
+      }
+    };
+
+    const onDrop = (e: DragEvent) => {
+      if (!isFileDrag(e)) return;
+      e.preventDefault();
+      dragDepthRef.current = 0;
+      setIsDraggingFile(false);
+      if (canAttach && e.dataTransfer?.files?.length) {
+        attachImageFiles(e.dataTransfer.files, "dropped-image.png");
+      }
+    };
+
+    window.addEventListener("dragenter", onDragEnter);
+    window.addEventListener("dragover", onDragOver);
+    window.addEventListener("dragleave", onDragLeave);
+    window.addEventListener("drop", onDrop);
+    return () => {
+      dragDepthRef.current = 0;
+      window.removeEventListener("dragenter", onDragEnter);
+      window.removeEventListener("dragover", onDragOver);
+      window.removeEventListener("dragleave", onDragLeave);
+      window.removeEventListener("drop", onDrop);
+    };
+  }, [hidden, session.archived, attachImageFiles]);
 
   useLayoutEffect(() => {
     const el = streamRef.current;
@@ -759,26 +865,14 @@ export function ChatView({
   const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
     const items = e.clipboardData?.items;
     if (!items) return;
+    const files: File[] = [];
     for (const item of items) {
       if (!item.type.startsWith("image/")) continue;
       const file = item.getAsFile();
-      if (!file) continue;
-      const reader = new FileReader();
-      reader.onload = () => {
-        const result = String(reader.result ?? "");
-        const comma = result.indexOf(",");
-        if (comma === -1) return;
-        updateAttachments((prev) => [
-          ...prev,
-          {
-            type: "image",
-            mimeType: file.type,
-            data: result.slice(comma + 1),
-            name: file.name || "pasted-image.png",
-          },
-        ]);
-      };
-      reader.readAsDataURL(file);
+      if (file) files.push(file);
+    }
+    if (files.length > 0) {
+      attachImageFiles(files, "pasted-image.png");
     }
   };
 
@@ -958,7 +1052,7 @@ export function ChatView({
             </button>
           </div>
         ) : (
-          <div className="composer-inner">
+          <div className={`composer-inner${isDraggingFile ? " drop-target" : ""}`}>
             {sendError && (
               <div style={{ color: "var(--danger-text)", fontSize: 12, fontFamily: "var(--font-mono)" }}>
                 {sendError}

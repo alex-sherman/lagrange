@@ -529,6 +529,12 @@
   border-left-color: var(--composer-accent-focus);
 }
 
+.composer-inner.drop-target {
+  border-color: var(--accent);
+  border-left-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
 .composer-textarea {
   width: 100%;
   background: transparent;
