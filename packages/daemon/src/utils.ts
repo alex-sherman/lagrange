@@ -41,15 +41,44 @@ export function errorDetail(err: unknown): string {
   return err instanceof Error ? (err.stack ?? err.message) : String(err);
 }
 
-export function parseStringRecord(raw: unknown): Record<string, string> | undefined {
+export function parseStringRecord(
+  raw: unknown,
+  options?: { trim?: boolean },
+): Record<string, string> | undefined {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     return undefined;
   }
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-    if (typeof v === "string") {
+    if (typeof v !== "string") {
+      continue;
+    }
+    if (options?.trim) {
+      const trimmed = v.trim();
+      if (trimmed) {
+        out[k] = trimmed;
+      }
+    } else {
       out[k] = v;
     }
   }
   return out;
+}
+
+export function resolvePublicHost(
+  dataDir: string,
+  override?: string,
+  fileCfg?: { publicHost?: string } | null,
+): string | undefined {
+  const cfg = fileCfg ?? readJsonFile<{ publicHost?: string }>(path.join(dataDir, "config.json"));
+  const raw = override ?? process.env.LAGRANGE_PUBLIC_HOST ?? cfg?.publicHost;
+  return typeof raw === "string" ? raw.trim() || undefined : undefined;
+}
+
+export function formatPublicEndpoint(publicHost: string, port: number): string {
+  const trimmed = publicHost.trim().replace(/\/+$/, "");
+  if (/^https?:\/\//i.test(trimmed)) {
+    return trimmed;
+  }
+  return /:\d+$/.test(trimmed) ? `http://${trimmed}` : `http://${trimmed}:${port}`;
 }

@@ -147,6 +147,7 @@ export interface SessionManagerOptions {
     cwd: string;
     allowEmpty: boolean;
   }) => void;
+  onGitDirty?: (info: { workspaceId: string; sessionId?: string }) => void;
   createHandle?: (opts: {
     sessionId: string;
     cwd: string;
@@ -183,6 +184,7 @@ export class SessionManager {
   private onSessionIdle?: () => void;
   private onSessionTurnFinished?: SessionManagerOptions["onSessionTurnFinished"];
   private onSessionRepoMutation?: SessionManagerOptions["onSessionRepoMutation"];
+  private onGitDirty?: SessionManagerOptions["onGitDirty"];
   private createHandleOverride?: SessionManagerOptions["createHandle"];
   private reapTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -200,6 +202,7 @@ export class SessionManager {
     this.onSessionIdle = options?.onSessionIdle;
     this.onSessionTurnFinished = options?.onSessionTurnFinished;
     this.onSessionRepoMutation = options?.onSessionRepoMutation;
+    this.onGitDirty = options?.onGitDirty;
     this.createHandleOverride = options?.createHandle;
 
     if (this.reapIntervalMs > 0) {
@@ -943,7 +946,7 @@ export class SessionManager {
                 });
               }
             }
-            this.broadcast({ type: "git_dirty", workspaceId: workspace.id, sessionId });
+            this.onGitDirty?.({ workspaceId: workspace.id, sessionId });
           }
         }
       },
@@ -951,7 +954,6 @@ export class SessionManager {
         if (isSpawning) {
           return;
         }
-        this.emitEvent(sessionId, { type: "config_update", configOptions: options });
         this.updateAndBroadcast(sessionId, { configOptions: options });
       },
       onUsageUpdate: (usage) => {
@@ -975,11 +977,6 @@ export class SessionManager {
           live.approvalResolver = (optionId: string) => {
             live.pendingApproval = null;
             live.approvalResolver = null;
-            this.emitEvent(sessionId, {
-              type: "permission_resolved",
-              requestId: approval.requestId,
-              optionId,
-            });
             this.updateAndBroadcast(sessionId, { status: "running" });
             resolve(optionId);
           };
@@ -1219,7 +1216,7 @@ export class SessionManager {
         touchUpdatedAt: true,
       });
       if (finished) {
-        this.broadcast({ type: "git_dirty", workspaceId: finished.workspaceId, sessionId });
+        this.onGitDirty?.({ workspaceId: finished.workspaceId, sessionId });
       }
     } catch (err) {
       const message = errorMessage(err);

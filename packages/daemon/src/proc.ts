@@ -67,67 +67,19 @@ export interface RunProcessOptions {
   label?: string;
 }
 
-export function runProcess(
+export async function runProcess(
   bin: string,
   args: string[],
   options: RunProcessOptions = {},
 ): Promise<ProcessResult> {
-  const timeoutMs = options.timeoutMs ?? 15_000;
-  return new Promise((resolve) => {
-    const proc = spawn(bin, args, {
-      cwd: options.cwd,
-      env: options.env,
-      stdio: [options.stdin !== undefined ? "pipe" : "ignore", "pipe", "pipe"],
-      windowsHide: shouldHideChildWindow(),
-    });
-    const outChunks: Buffer[] = [];
-    const errChunks: Buffer[] = [];
-    let settled = false;
-
-    const finish = (res: ProcessResult) => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      clearTimeout(timer);
-      resolve(res);
-    };
-
-    const timer = setTimeout(() => {
-      try {
-        proc.kill();
-      } catch {
-        // Ignore kill error
-      }
-      finish({
-        code: -1,
-        stdout: Buffer.concat(outChunks).toString("utf8"),
-        stderr: `${options.label ?? bin} command timed out`,
-        timedOut: true,
-      });
-    }, timeoutMs);
-
-    proc.stdout?.on("data", (d: Buffer) => outChunks.push(d));
-    proc.stderr?.on("data", (d: Buffer) => errChunks.push(d));
-    proc.on("error", (err: NodeJS.ErrnoException) => {
-      finish({ code: -1, stdout: "", stderr: err.message, notFound: err.code === "ENOENT" });
-    });
-    proc.on("close", (code) => {
-      finish({
-        code: code ?? -1,
-        stdout: Buffer.concat(outChunks).toString("utf8"),
-        stderr: Buffer.concat(errChunks).toString("utf8"),
-      });
-    });
-
-    if (options.stdin !== undefined && proc.stdin) {
-      try {
-        proc.stdin.end(options.stdin);
-      } catch {
-        finish({ code: -1, stdout: "", stderr: "Failed to write stdin" });
-      }
-    }
-  });
+  const res = await runProcessBuffer(bin, args, { ...options, maxBytes: Infinity });
+  return {
+    code: res.code,
+    stdout: res.stdout.toString("utf8"),
+    stderr: res.stderr,
+    ...(res.timedOut ? { timedOut: true } : {}),
+    ...(res.notFound ? { notFound: true } : {}),
+  };
 }
 
 export interface ProcessBufferResult {
@@ -175,7 +127,7 @@ export function runProcessBuffer(
       }
       finish({
         code: -1,
-        stdout: Buffer.alloc(0),
+        stdout: Buffer.concat(outChunks),
         stderr: `${options.label ?? bin} command timed out`,
         timedOut: true,
       });

@@ -14,7 +14,6 @@ import {
   DiscordBridge,
   hasDiscordBotMention,
   resolveModelId,
-  splitDiscordMessage,
   stripDiscordBotMention,
   type WebSocketLike,
 } from "../../src/remote/discord-bridge";
@@ -291,17 +290,6 @@ describe("Discord bridge pure helpers", () => {
     expect(cleanDiscordMarkdown(input)).toBe(
       "Check `bot.py`, `app.tsx`, and `file:///C:/foo.txt`.",
     );
-  });
-
-  test("splitDiscordMessage splits cleanly and preserves fenced code blocks", () => {
-    const body = "```ts\n" + "const x = 1;\n".repeat(40) + "```";
-    const parts = splitDiscordMessage(body, 150);
-    expect(parts.length).toBeGreaterThan(1);
-    for (const part of parts) {
-      expect(part.length).toBeLessThanOrEqual(150);
-      const fences = (part.match(/```/g) ?? []).length;
-      expect(fences % 2).toBe(0);
-    }
   });
 
   test("resolveModelId maps aliases and ignores default/inherit", () => {

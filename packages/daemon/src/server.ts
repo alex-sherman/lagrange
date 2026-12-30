@@ -282,16 +282,6 @@ export function startDaemonServer(options: {
       if (sessionId && !ws.data.subscriptions.has(sessionId)) continue;
       sendRaw(ws, raw);
     }
-    if (msg.type === "git_dirty") {
-      scheduleWorkspaceVcsRefresh(msg.workspaceId);
-      if (msg.sessionId) {
-        const s = store.getSession(msg.sessionId);
-        const ws = s ? store.getWorkspace(s.workspaceId) : null;
-        if (s && isWorktreeSession(s, ws)) {
-          scheduleSessionVcsRefresh(msg.sessionId);
-        }
-      }
-    }
   };
 
   let boundPort = options.config.port;
@@ -341,6 +331,16 @@ export function startDaemonServer(options: {
     },
     onSessionRepoMutation: (info) => {
       void handleSessionRepoMutation(info);
+    },
+    onGitDirty: ({ workspaceId, sessionId }) => {
+      scheduleWorkspaceVcsRefresh(workspaceId);
+      if (sessionId) {
+        const s = store.getSession(sessionId);
+        const ws = s ? store.getWorkspace(s.workspaceId) : null;
+        if (s && isWorktreeSession(s, ws)) {
+          scheduleSessionVcsRefresh(sessionId);
+        }
+      }
     },
   });
   sessions.syncFromAntigravityIndex();
@@ -450,7 +450,7 @@ export function startDaemonServer(options: {
         return json({ ok: true, pid: process.pid, mock: options.config.mock });
       }
 
-      const webRes = await tryServeWebApp(req, url, token);
+      const webRes = tryServeWebApp(req, url);
       if (webRes) {
         return webRes;
       }

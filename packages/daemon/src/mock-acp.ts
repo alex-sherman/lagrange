@@ -47,13 +47,6 @@ export class MockAcpSession implements AcpSessionHandle {
     this.cancelled = false;
     const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-    this.callbacks.onEvent({
-      type: "agent_thought_chunk",
-      text: `Analyzing request in ${this.cwd}: "${payload.text.slice(0, 80)}"`,
-    });
-    await sleep(15);
-    if (this.cancelled) return { stopReason: "cancelled" };
-
     const callId = `tc-${crypto.randomUUID().slice(0, 8)}`;
     this.callbacks.onEvent({
       type: "tool_call",

@@ -42,12 +42,4 @@ copyFileSync(
   path.resolve(mobileDir, "../../assets/lagrange-icon.ico"),
   path.join(distDir, "favicon.ico"),
 );
-copyFileSync(
-  path.join(mobileDir, "src/manifest.webmanifest"),
-  path.join(distDir, "manifest.webmanifest"),
-);
-copyFileSync(
-  path.join(mobileDir, "android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png"),
-  path.join(distDir, "apple-touch-icon.png"),
-);
 console.log("Built @lagrange/mobile cleanly.");

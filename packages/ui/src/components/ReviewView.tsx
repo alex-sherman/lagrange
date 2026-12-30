@@ -34,7 +34,6 @@ interface ReviewViewProps {
   workspace: Workspace;
   activeSessionId: string | null;
   compact?: boolean;
-  hidden?: boolean;
   comments: ReviewComment[];
   onCommentsChange: (updater: (prev: ReviewComment[]) => ReviewComment[]) => void;
   onTreeOpenChange?: (open: boolean) => void;
@@ -46,7 +45,6 @@ export const ReviewView = memo(function ReviewView({
   workspace,
   activeSessionId,
   compact = false,
-  hidden = false,
   comments,
   onCommentsChange,
   onTreeOpenChange,
@@ -420,7 +418,7 @@ export const ReviewView = memo(function ReviewView({
 
   // Lazily fetch diffs as file cards approach the review viewport.
   useEffect(() => {
-    if (hidden || flatFiles.length === 0) {
+    if (flatFiles.length === 0) {
       return;
     }
     const root = feedScrollRef.current;
@@ -451,7 +449,7 @@ export const ReviewView = memo(function ReviewView({
     }
 
     return () => observer.disconnect();
-  }, [flatFiles, hidden, observerNonce, requestDiff]);
+  }, [flatFiles, observerNonce, requestDiff]);
 
   const toggleCollapse = useCallback(
     (key: string) => {
@@ -683,9 +681,6 @@ export const ReviewView = memo(function ReviewView({
   // Keyboard navigation in Review mode:
   // j/k (or ←/→) next/prev file, ↑/↓ & PgUp/PgDn scroll feed, Enter collapse file, Ctrl+Enter collapse all, Ctrl+Alt+M merge, o open focused file, r refresh
   useEffect(() => {
-    if (hidden) {
-      return;
-    }
     const onKeyDown = (e: KeyboardEvent) => {
       if (isTypingTarget(e.target)) {
         return;
@@ -797,7 +792,6 @@ export const ReviewView = memo(function ReviewView({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
-    hidden,
     flatFiles,
     jumpFile,
     resolveActiveFileIndex,
@@ -845,10 +839,7 @@ export const ReviewView = memo(function ReviewView({
   }, [onTreeOpenChange]);
 
   return (
-    <div
-      className={`review-view${compact ? " compact" : ""}`}
-      style={hidden ? { display: "none" } : undefined}
-    >
+    <div className={`review-view${compact ? " compact" : ""}`}>
       <div className="review-toolbar">
         <div className="review-toolbar-summary">
           {loadingRepos

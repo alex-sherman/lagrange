@@ -205,7 +205,6 @@ export const SidePanel = memo(function SidePanel({
             workspace={workspace}
             activeSessionId={sessionId}
             compact={compact}
-            hidden={false}
             comments={reviewComments}
             onCommentsChange={onReviewCommentsChange}
             onTreeOpenChange={onReviewTreeOpenChange}

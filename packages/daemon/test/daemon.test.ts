@@ -93,7 +93,6 @@ describe("daemon HTTP + WebSocket + mock ACP", () => {
 
     const types = received.map((e) => e.type);
     expect(types).toContain("user_message");
-    expect(types).toContain("agent_thought_chunk");
     expect(types).toContain("tool_call");
     expect(types).toContain("tool_call_update");
     expect(types).toContain("agent_message_chunk");

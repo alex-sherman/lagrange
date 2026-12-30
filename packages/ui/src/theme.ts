@@ -273,10 +273,8 @@ export function useTheme(): {
   minimalFont: MinimalFontId;
   setMinimalFont: (next: MinimalFontId) => void;
   cycleMinimalFont: () => void;
-  fontSizeDelta: number;
   setFontSizeDelta: (delta: number) => void;
   stepFontSizeDelta: (step: number) => void;
-  sidebarFontSizeDelta: number;
   setSidebarFontSizeDelta: (delta: number) => void;
   stepSidebarFontSizeDelta: (step: number) => void;
   backdropOpacity: number;
@@ -361,10 +359,8 @@ export function useTheme(): {
     minimalFont,
     setMinimalFont,
     cycleMinimalFont,
-    fontSizeDelta: fontSize.delta,
     setFontSizeDelta: fontSize.set,
     stepFontSizeDelta: fontSize.step,
-    sidebarFontSizeDelta: sidebarFontSize.delta,
     setSidebarFontSizeDelta: sidebarFontSize.set,
     stepSidebarFontSizeDelta: sidebarFontSize.step,
     backdropOpacity,

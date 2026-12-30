@@ -371,7 +371,6 @@ function AppInner({ platform }: AppProps) {
     activePanelTab: effectivePanelTab,
     hasProjectActions: visibleProjectActions.length > 0,
     isMobile,
-    isCompact,
     canPickWorkspaceFolder: Boolean(platform.pickWorkspaceFolder),
     onNewSession: handleNewSession,
     onNewGeneralSession: ws.handleNewGeneralSession,
@@ -387,7 +386,6 @@ function AppInner({ platform }: AppProps) {
     onOpenModelPicker: handleOpenModelPicker,
     onToggleSidebar: toggleSidebar,
     onToggleSidebarMode: toggleSidebarMode,
-    onCloseSidebar: closeSidebar,
     onEditConnection: openConnectionEditor,
     onRestartDaemon: platform.restartDaemon
       ? () => {

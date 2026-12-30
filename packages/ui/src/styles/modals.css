@@ -688,15 +688,6 @@
   cursor: pointer;
 }
 
-.settings-status {
-  font-size: 12px;
-  color: var(--green-text);
-  background: var(--accent-soft);
-  border: 1px solid var(--green-border);
-  border-radius: 6px;
-  padding: 7px 10px;
-}
-
 .settings-footer {
   display: flex;
   align-items: center;
@@ -895,16 +886,6 @@
 }
 
 /* Schedules Modal */
-.schedules-modal {
-  width: min(620px, 94vw);
-}
-
-.schedules-header-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
 .schedules-toolbar {
   display: flex;
   align-items: center;

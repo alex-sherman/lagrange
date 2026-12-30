@@ -121,10 +121,6 @@ export function cleanDiscordMarkdown(text: string): string {
   return out;
 }
 
-export function splitDiscordMessage(text: string, limit = DEFAULT_MAX_CHUNK_LENGTH): string[] {
-  return chunkMarkdownText(cleanDiscordMarkdown(text), limit);
-}
-
 export function hasDiscordBotMention(text: string, botUserId?: string | null): boolean {
   if (!botUserId) {
     return false;

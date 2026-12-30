@@ -448,9 +448,6 @@ export class AcpClient implements AcpSessionHandle {
       }
       const text = extractTextContent(update.content);
       if (text) this.callbacks.onEvent({ type: "agent_message_chunk", text });
-    } else if (kind === "agent_thought_chunk") {
-      const text = extractTextContent(update.content);
-      if (text) this.callbacks.onEvent({ type: "agent_thought_chunk", text });
     } else if (kind === "tool_call") {
       this.callbacks.onEvent({
         type: "tool_call",

@@ -142,7 +142,6 @@ export function extractQuestionsFromInput(rawInput: unknown): AgentQuestionItem[
 export type SessionEventPayload =
   | { type: "user_message"; text: string; attachments?: PromptAttachment[] }
   | { type: "agent_message_chunk"; text: string }
-  | { type: "agent_thought_chunk"; text: string }
   | { type: "agent_question"; questions: AgentQuestionItem[] }
   | {
       type: "tool_call";
@@ -164,9 +163,7 @@ export type SessionEventPayload =
     }
   | { type: "turn_start" }
   | { type: "turn_end"; stopReason?: string }
-  | { type: "config_update"; configOptions: ConfigOption[] }
   | { type: "permission_request"; approval: PendingApproval }
-  | { type: "permission_resolved"; requestId: string; optionId: string }
   | { type: "error"; message: string };
 
 export type SessionEvent = SessionEventPayload & {
@@ -278,7 +275,6 @@ export interface GitFileDiff {
   isBinary: boolean;
   isTooLarge?: boolean;
   totalLines?: number;
-  isUntracked: boolean;
   additions: number;
   deletions: number;
   hunks: SideBySideHunk[];
@@ -364,7 +360,6 @@ export type WsServerMessage =
   | { type: "session_vcs_updated"; status: SessionVcsStatus }
   | { type: "chat_bindings_updated"; bindings: ChatBinding[] }
   | { type: "schedules_updated"; schedules: Schedule[] }
-  | { type: "git_dirty"; workspaceId: string; sessionId?: string }
   | { type: "pong" };
 
 export interface DaemonInfo {

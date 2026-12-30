@@ -11,7 +11,7 @@ import {
   staticResponse,
 } from "../http-helpers";
 import { serveThreeMfAsGlb } from "../three-mf-to-glb";
-import { readJsonFile } from "../utils";
+import { formatPublicEndpoint, resolvePublicHost } from "../utils";
 import type { RouteContext } from "./types";
 
 const SHAREABLE_ASSET_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg", ".stl", ".3mf"]);
@@ -43,19 +43,6 @@ export function resolveArtifactInBrain(
     return null;
   }
   return resolved;
-}
-
-function resolveShareBaseUrl(dataDir: string, requestOrigin: string, port: number): string {
-  const fileCfg = readJsonFile<{ publicHost?: string }>(path.join(dataDir, "config.json")) ?? {};
-  const rawPublic = (process.env.LAGRANGE_PUBLIC_HOST ?? fileCfg.publicHost)?.trim();
-  if (!rawPublic) {
-    return requestOrigin;
-  }
-  const trimmed = rawPublic.replace(/\/+$/, "");
-  if (/^https?:\/\//i.test(trimmed)) {
-    return trimmed;
-  }
-  return /:\d+$/.test(trimmed) ? `http://${trimmed}` : `http://${trimmed}:${port}`;
 }
 
 function notFoundResponse(): Response {
@@ -105,7 +92,7 @@ export function handlePublicShareRoutes(
   // GET /s/_app/<relpath> — serve static web bundle assets so /s/* is self-contained behind a proxy
   if (parts[1] === "_app" && parts.length >= 3) {
     const relPath = parts.slice(2).join("/");
-    if (!relPath || relPath === "manifest.webmanifest") {
+    if (!relPath) {
       return notFoundResponse();
     }
     const distDir = resolveWebDistDir();
@@ -238,7 +225,8 @@ export async function handleSessionShareRoutes(
     const share = ctx.store.getOrCreateArtifactShare(sessionId, name);
     const sharePath = `/s/${share.id}`;
     const port = Number(url.port) || ctx.config.port;
-    const baseUrl = resolveShareBaseUrl(ctx.dataDir, url.origin, port);
+    const publicHost = resolvePublicHost(ctx.dataDir);
+    const baseUrl = publicHost ? formatPublicEndpoint(publicHost, port) : url.origin;
     const payload: ArtifactShareResponse = {
       share,
       path: sharePath,

@@ -15,7 +15,6 @@ export const STATIC_CONTENT_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
   ".js": "application/javascript; charset=utf-8",
   ".css": "text/css; charset=utf-8",
-  ".webmanifest": "application/manifest+json; charset=utf-8",
   ".json": "application/json; charset=utf-8",
   ".png": "image/png",
   ".jpg": "image/jpeg",
@@ -163,11 +162,7 @@ export function listSessionArtifactsOnDisk(
   return artifacts;
 }
 
-export async function tryServeWebApp(
-  req: Request,
-  url: URL,
-  daemonToken: string,
-): Promise<Response | null> {
+export function tryServeWebApp(req: Request, url: URL): Response | null {
   if (req.method !== "GET" && req.method !== "HEAD") {
     return null;
   }
@@ -195,26 +190,6 @@ export async function tryServeWebApp(
       );
     }
     return new Response("Not Found", { status: 404 });
-  }
-
-  const queryToken = (url.searchParams.get("t") ?? url.searchParams.get("token") ?? "").trim();
-  const hasValidToken = queryToken.length > 0 && queryToken === daemonToken;
-
-  // Preserve the pairing token across iOS Safari's "Add to Home Screen":
-  // iOS launches the manifest's `start_url` in an isolated storage container, so
-  // propagate `?t=<token>` into the linked manifest URL and its `start_url`.
-  if (relPath === "index.html" && hasValidToken) {
-    const html = (await Bun.file(resolved).text()).replace(
-      'href="./manifest.webmanifest"',
-      `href="./manifest.webmanifest?t=${encodeURIComponent(daemonToken)}"`,
-    );
-    return staticResponse(html, STATIC_CONTENT_TYPES[".html"]!);
-  }
-
-  if (relPath === "manifest.webmanifest" && hasValidToken) {
-    const manifest = (await Bun.file(resolved).json()) as Record<string, unknown>;
-    manifest.start_url = `/app/?t=${encodeURIComponent(daemonToken)}`;
-    return staticResponse(JSON.stringify(manifest), STATIC_CONTENT_TYPES[".webmanifest"]!);
   }
 
   const ext = path.extname(resolved).toLowerCase();

@@ -26,7 +26,6 @@ interface UseAppShortcutsOptions {
   activePanelTab: SidePanelTab | null;
   hasProjectActions: boolean;
   isMobile: boolean;
-  isCompact: boolean;
   canPickWorkspaceFolder: boolean;
   onNewSession: () => void;
   onNewGeneralSession: () => void;
@@ -42,7 +41,6 @@ interface UseAppShortcutsOptions {
   onOpenModelPicker: () => void;
   onToggleSidebar: () => void;
   onToggleSidebarMode: () => void;
-  onCloseSidebar: () => void;
   onEditConnection: () => void;
   onRestartDaemon?: () => void;
   onFocusComposer: () => void;
@@ -71,7 +69,6 @@ export function useAppShortcuts({
   activePanelTab,
   hasProjectActions,
   isMobile,
-  isCompact,
   canPickWorkspaceFolder,
   onNewSession,
   onNewGeneralSession,
@@ -87,7 +84,6 @@ export function useAppShortcuts({
   onOpenModelPicker,
   onToggleSidebar,
   onToggleSidebarMode,
-  onCloseSidebar,
   onEditConnection,
   onRestartDaemon,
   onFocusComposer,
@@ -141,9 +137,6 @@ export function useAppShortcuts({
             onCloseArtifacts();
           } else if (activeSessionId) {
             onOpenArtifacts();
-            if (isCompact) {
-              onCloseSidebar();
-            }
           }
         },
         onHotkey: () => {
@@ -161,9 +154,6 @@ export function useAppShortcuts({
             }
           } else if (activeSessionId) {
             onOpenArtifacts();
-            if (isCompact) {
-              onCloseSidebar();
-            }
           }
         },
       },
@@ -379,7 +369,6 @@ export function useAppShortcuts({
     activePanelTab,
     hasProjectActions,
     isMobile,
-    isCompact,
     canPickWorkspaceFolder,
     onNewSession,
     onNewGeneralSession,
@@ -395,7 +384,6 @@ export function useAppShortcuts({
     onOpenModelPicker,
     onToggleSidebar,
     onToggleSidebarMode,
-    onCloseSidebar,
     onEditConnection,
     onRestartDaemon,
     onFocusComposer,

@@ -65,39 +65,6 @@ function fmt(n: number): string {
   return Number(n.toFixed(4)).toString();
 }
 
-function buildLogoSvg(): string {
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" fill="none">
-  <defs>
-    <!-- Negative-space cutout mask around orbiting nodes -->
-    <mask id="orbit-cutout">
-      <rect width="64" height="64" fill="#ffffff" />
-      <circle cx="${L4_X}" cy="${L4_Y}" r="${L4_CUTOUT_R}" fill="#000000" />
-      <circle cx="${fmt(SEC_X)}" cy="${fmt(SEC_Y)}" r="${SEC_CUTOUT_R}" fill="#000000" />
-    </mask>
-
-    <!-- Whisper luminous halo behind the L4 equilibrium node -->
-    <radialGradient id="l4-glow" cx="50%" cy="50%" r="50%">
-      <stop offset="0%" stop-color="${HEX_NODE_GREEN}" stop-opacity="0.38" />
-      <stop offset="55%" stop-color="${HEX_NODE_GREEN}" stop-opacity="0.12" />
-      <stop offset="100%" stop-color="${HEX_NODE_GREEN}" stop-opacity="0" />
-    </radialGradient>
-  </defs>
-
-  <!-- Bold Dynamic Lagrange Point mark (${TILT_DEG} deg orbital tilt, containerless) -->
-  <g transform="translate(256 256) scale(${DESKTOP_MARK_SCALE}) translate(-32 -32) rotate(${TILT_DEG} 32 32)">
-    <g mask="url(#orbit-cutout)">
-      <circle cx="${CX}" cy="${CY}" r="${ORBIT_R}" stroke="${HEX_MARK_FG}" stroke-width="${RING_STROKE}" opacity="${RING_OPACITY}" />
-      <path d="M${L4_X} ${L4_Y} A${ORBIT_R} ${ORBIT_R} 0 0 1 ${fmt(SEC_X)} ${fmt(SEC_Y)}" stroke="${HEX_MARK_FG}" stroke-width="${ARC_STROKE}" stroke-linecap="round" />
-    </g>
-    <circle cx="${CX}" cy="${CY}" r="${PRIMARY_R}" fill="${HEX_MARK_FG}" />
-    <circle cx="${fmt(SEC_X)}" cy="${fmt(SEC_Y)}" r="${SEC_R}" fill="${HEX_MARK_FG}" />
-    <circle cx="${L4_X}" cy="${L4_Y}" r="${L4_GLOW_R}" fill="url(#l4-glow)" />
-    <circle cx="${L4_X}" cy="${L4_Y}" r="${L4_R}" fill="${HEX_NODE_GREEN}" />
-  </g>
-</svg>
-`;
-}
-
 function buildFaviconSvg(): string {
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none">
   <style>
@@ -396,7 +363,6 @@ export function ensureIcons(options: { force?: boolean } = {}): boolean {
   const iosIconPath = path.join(iosIconDir, "AppIcon-512@2x.png");
 
   const expectedOutputs = [
-    path.join(assetsDir, "lagrange-logo.svg"),
     path.join(assetsDir, "lagrange-favicon.svg"),
     path.join(assetsDir, "lagrange-icon.png"),
     path.join(assetsDir, "lagrange-icon.ico"),
@@ -423,7 +389,6 @@ export function ensureIcons(options: { force?: boolean } = {}): boolean {
   }
 
   mkdirSync(assetsDir, { recursive: true });
-  writeFileSync(path.join(assetsDir, "lagrange-logo.svg"), buildLogoSvg());
   writeFileSync(path.join(assetsDir, "lagrange-favicon.svg"), buildFaviconSvg());
 
   const sizes = [16, 24, 32, 48, 64, 128, 256];

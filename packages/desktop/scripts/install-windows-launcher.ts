@@ -18,17 +18,6 @@ if (!existsSync(electronExe)) {
   process.exit(1);
 }
 
-if (!existsSync(iconPath)) {
-  const gen = spawnSync("bun", ["run", path.join(import.meta.dir, "generate-icons.ts")], {
-    cwd: repoRoot,
-    stdio: "inherit",
-    windowsHide: true,
-  });
-  if (gen.status !== 0) {
-    process.exit(gen.status ?? 1);
-  }
-}
-
 const build = spawnSync("bun", ["run", path.join(import.meta.dir, "build.ts")], {
   cwd: repoRoot,
   stdio: "inherit",

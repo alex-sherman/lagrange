@@ -15,9 +15,7 @@
   --topbar-border: var(--border-hairline);
   --topbar-btn-bg: transparent;
   --topbar-btn-hover: var(--bg-hover);
-  --topbar-toggle-bg: transparent;
   --topbar-toggle-active-bg: var(--bg-hover);
-  --topbar-toggle-fg: var(--text-muted);
   --user-msg-border: var(--border-hairline);
   --composer-accent: 1px solid var(--border-strong);
   --composer-accent-focus: var(--text-heading);

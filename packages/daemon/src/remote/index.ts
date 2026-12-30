@@ -14,7 +14,7 @@ import type {
   RemoteRuntime,
   RemoteServerContext,
 } from "../remote-types";
-import { readJsonFile } from "../utils";
+import { formatPublicEndpoint, readJsonFile, resolvePublicHost } from "../utils";
 import {
   type ChatBindingController,
   type DiscordBridgeConfig,
@@ -27,7 +27,6 @@ import {
 } from "./config";
 import { startDiscordBridge } from "./discord-bridge";
 import {
-  formatPublicEndpoint,
   handleLanInfoRoute,
   logLanStartupInfo,
   resolveNetworkConfig,
@@ -44,11 +43,11 @@ export function createRuntime(options: {
 }): RemoteRuntime {
   const fileCfg =
     readJsonFile<RemoteBridgeFileConfig>(path.join(options.dataDir, "config.json")) ?? {};
-  const rawPublicHost =
-    (typeof options.overrides?.publicHost === "string" ? options.overrides.publicHost : undefined) ??
-    process.env.LAGRANGE_PUBLIC_HOST ??
-    fileCfg.publicHost;
-  let publicHost = typeof rawPublicHost === "string" ? rawPublicHost.trim() || undefined : undefined;
+  let publicHost = resolvePublicHost(
+    options.dataDir,
+    typeof options.overrides?.publicHost === "string" ? options.overrides.publicHost : undefined,
+    fileCfg,
+  );
   let slackConfig = loadSlackConfig(
     options.dataDir,
     options.overrides?.slack as Partial<SlackBridgeConfig> | undefined,

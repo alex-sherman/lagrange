@@ -4,20 +4,10 @@ import { isWildcardHost, type LanInfo } from "@lagrange/shared";
 import type { DaemonConfig } from "../config";
 import { json } from "../http-helpers";
 import type { RemoteServerContext } from "../remote-types";
-import { readJsonFile } from "../utils";
+import { formatPublicEndpoint, readJsonFile } from "../utils";
 
 interface RemoteFileNetworkConfig {
   host?: string;
-  publicHost?: string;
-}
-
-export function formatPublicEndpoint(publicHost: string, port: number): string {
-  const trimmed = publicHost.trim().replace(/\/+$/, "");
-  if (/^https?:\/\//i.test(trimmed)) {
-    return trimmed;
-  }
-  const hasPort = /:\d+$/.test(trimmed);
-  return hasPort ? `http://${trimmed}` : `http://${trimmed}:${port}`;
 }
 
 export function getLanAddresses(): string[] {
@@ -52,11 +42,6 @@ export function resolveNetworkConfig(
   const defaultHost = lanMode ? "0.0.0.0" : "127.0.0.1";
   const host = options?.host ?? process.env.LAGRANGE_HOST ?? fileCfg.host ?? defaultHost;
   return { ...config, host };
-}
-
-export function loadPublicHost(dataDir: string, override?: string): string | undefined {
-  const fileCfg = readJsonFile<RemoteFileNetworkConfig>(path.join(dataDir, "config.json")) ?? {};
-  return (override ?? process.env.LAGRANGE_PUBLIC_HOST ?? fileCfg.publicHost)?.trim() || undefined;
 }
 
 export function logLanStartupInfo(

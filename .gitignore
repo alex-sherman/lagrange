@@ -1,5 +1,6 @@
 node_modules/
 dist/
+.test-tmp/
 *.log
 .DS_Store
 Thumbs.db
@@ -23,7 +24,6 @@ packages/mobile/ios/App/App/public/
 *.mobileprovision
 
 # Generated brand assets (rebuilt automatically from packages/desktop/scripts/generate-icons.ts)
-assets/lagrange-logo.svg
 assets/lagrange-favicon.svg
 assets/lagrange-icon.png
 assets/lagrange-icon.ico

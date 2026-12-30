@@ -1,19 +1,7 @@
 import { errorMessage } from "@lagrange/shared";
 import { json } from "../http-helpers";
+import { parseStringRecord } from "../utils";
 import type { RouteContext } from "./types";
-
-function parseConfigOptions(raw: unknown): Record<string, string> | undefined {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-    return undefined;
-  }
-  const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-    if (typeof v === "string" && v.trim()) {
-      out[k] = v.trim();
-    }
-  }
-  return out;
-}
 
 export async function handleScheduleRoutes(
   req: Request,
@@ -56,7 +44,7 @@ export async function handleScheduleRoutes(
           cron: body.cron,
           enabled: body.enabled,
           cwd: body.cwd ?? null,
-          configOptions: parseConfigOptions(body.configOptions),
+          configOptions: parseStringRecord(body.configOptions, { trim: true }),
         });
         return json({ schedule }, 201);
       } catch (err) {
@@ -70,13 +58,6 @@ export async function handleScheduleRoutes(
 
   // /schedules/:id
   if (parts.length === 2) {
-    if (req.method === "GET") {
-      const schedule = scheduler.getSchedule(scheduleId);
-      if (!schedule) {
-        return json({ error: "Schedule not found" }, 404);
-      }
-      return json({ schedule });
-    }
     if (req.method === "PATCH") {
       const body = (await req.json()) as {
         workspaceId?: string;
@@ -98,7 +79,7 @@ export async function handleScheduleRoutes(
           ...(body.enabled !== undefined ? { enabled: Boolean(body.enabled) } : {}),
           ...(body.cwd !== undefined ? { cwd: body.cwd } : {}),
           ...(body.configOptions !== undefined
-            ? { configOptions: parseConfigOptions(body.configOptions) ?? {} }
+            ? { configOptions: parseStringRecord(body.configOptions, { trim: true }) ?? {} }
             : {}),
         });
         if (!updated) {

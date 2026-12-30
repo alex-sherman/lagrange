@@ -317,7 +317,6 @@ export async function handleWorkspaceRoutes(
     if (!result.ok) {
       return json({ error: result.error }, 409);
     }
-    broadcast({ type: "git_dirty", workspaceId: workspace.id });
     if (!config.mock) {
       void ctx.refreshWorkspaceVcs(workspace.id);
     }
@@ -336,7 +335,6 @@ export async function handleWorkspaceRoutes(
     if (!result.ok) {
       return json({ error: result.error }, 409);
     }
-    broadcast({ type: "git_dirty", workspaceId: workspace.id });
     if (!config.mock) {
       void ctx.refreshWorkspaceVcs(workspace.id);
     }
@@ -360,7 +358,6 @@ export async function handleWorkspaceRoutes(
     if (!result.ok) {
       return json({ error: result.error }, 409);
     }
-    broadcast({ type: "git_dirty", workspaceId: workspace.id });
     if (!config.mock) {
       void ctx.refreshWorkspaceVcs(workspace.id);
     }

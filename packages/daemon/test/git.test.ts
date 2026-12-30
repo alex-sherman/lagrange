@@ -118,7 +118,6 @@ describe("multi-repo git discovery & diffs", () => {
     expect(diff.hunks[0]?.rows[0]?.right.kind).toBe("add");
 
     const untrackedDiff = await getGitFileDiff(beta.absPath, "new-file.txt", "untracked");
-    expect(untrackedDiff.isUntracked).toBe(true);
     expect(untrackedDiff.additions).toBe(1);
   });
 });

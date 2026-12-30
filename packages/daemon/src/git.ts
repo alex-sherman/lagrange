@@ -958,7 +958,6 @@ export async function getGitFileDiff(
     filePath,
     absPath: absFile,
     isBinary: false,
-    isUntracked: section === "untracked",
     additions: 0,
     deletions: 0,
     hunks: [],

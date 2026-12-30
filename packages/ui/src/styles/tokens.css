@@ -37,9 +37,7 @@
   --topbar-border: var(--border-hairline);
   --topbar-btn-bg: transparent;
   --topbar-btn-hover: var(--bg-hover);
-  --topbar-toggle-bg: rgba(255, 250, 242, 0.04);
   --topbar-toggle-active-bg: rgba(255, 250, 242, 0.1);
-  --topbar-toggle-fg: var(--text-muted);
   --btn-primary-bg: #262522;
   --btn-primary-hover: #302e2a;
   --btn-primary-fg: var(--text-heading);
