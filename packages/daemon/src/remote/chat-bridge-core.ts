@@ -1305,7 +1305,7 @@ export interface BridgeCommandContext {
   daemon: DaemonBridgeClient;
   bindingStore: ChatBindingStore;
   relay: SessionEventRelay;
-  onBind: (targetId: string, session: EnrichedSession) => void;
+  onBind: (targetId: string, session: EnrichedSession) => void | Promise<void>;
   onUnbind: (targetId: string) => string | undefined;
   onNew: (prompt: string) => Promise<void>;
   getStatusInfo: (targetId: string) => Promise<BridgeCommandStatusInfo>;
@@ -1364,7 +1364,7 @@ export async function handleBridgeCommand(
           );
           return true;
         }
-        ctx.onBind(ctx.targetId, matched);
+        await ctx.onBind(ctx.targetId, matched);
         await ctx.relay.sendChunked(
           ctx.targetId,
           `🔗 Bound this channel to **${matched.title}** (\`${matched.id}\`) in workspace \`${matched.workspaceName}\`.\n` +

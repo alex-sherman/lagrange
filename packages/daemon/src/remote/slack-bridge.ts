@@ -185,6 +185,7 @@ export class SlackBridge extends BaseChatBridge implements ChatBindingController
     this.log("INFO", "Starting Slack Socket Mode bridge");
     const initialSessions = Array.from(this.bindingStore.values(), (b) => b.sessionId);
     void this.resolveBotUserId();
+    void this.refreshBindingNames();
     this.daemon.start(initialSessions);
     void this.connectSlackSocket();
   }
@@ -417,17 +418,39 @@ export class SlackBridge extends BaseChatBridge implements ChatBindingController
     return this.resolveConfiguredWorkspace();
   }
 
-  private async resolveChannelTitle(channel: string, userId?: string): Promise<string> {
+  private async fetchChannelTitle(
+    channel: string,
+    userId?: string,
+  ): Promise<{ title: string; resolved: boolean }> {
     const cacheKey = channel.startsWith("D") && userId ? `${channel}:${userId}` : channel;
     const cached = this.channelTitleCache.get(cacheKey);
     if (cached) {
-      return cached;
+      return { title: cached, resolved: true };
     }
 
-    let title: string;
     if (channel.startsWith("D")) {
+      let targetUserId = userId;
+      if (!targetUserId) {
+        try {
+          const res = await this.slackApiGet<{ channel?: { user?: string } }>(
+            "conversations.info",
+            { channel },
+          );
+          if (res.ok && res.channel?.user) {
+            targetUserId = res.channel.user.trim();
+          } else if (!res.ok) {
+            this.log(
+              "WARN",
+              `Slack conversations.info failed (${channel}): ${res.error ?? "unknown"}`,
+            );
+          }
+        } catch (err) {
+          this.log("WARN", `Slack conversations.info error (${channel}): ${String(err)}`);
+        }
+      }
+
       let userName = "";
-      if (userId) {
+      if (targetUserId) {
         try {
           const res = await this.slackApiGet<{
             user?: {
@@ -435,7 +458,7 @@ export class SlackBridge extends BaseChatBridge implements ChatBindingController
               real_name?: string;
               profile?: { display_name?: string; real_name?: string };
             };
-          }>("users.info", { user: userId });
+          }>("users.info", { user: targetUserId });
           if (res.ok && res.user) {
             userName = (
               res.user.profile?.display_name ||
@@ -444,29 +467,76 @@ export class SlackBridge extends BaseChatBridge implements ChatBindingController
               res.user.name ||
               ""
             ).trim();
+          } else if (!res.ok) {
+            this.log("WARN", `Slack users.info failed (${targetUserId}): ${res.error ?? "unknown"}`);
           }
-        } catch {
-          // Fall back to userId/channel if users:read scope is unavailable
+        } catch (err) {
+          this.log("WARN", `Slack users.info error (${targetUserId}): ${String(err)}`);
         }
       }
-      title = `DM (${userName || userId || channel})`;
-    } else {
-      let channelName = "";
-      try {
-        const res = await this.slackApiGet<{ channel?: { name?: string } }>("conversations.info", {
-          channel,
-        });
-        if (res.ok && res.channel?.name) {
-          channelName = res.channel.name.trim();
+
+      const title = `DM (${userName || targetUserId || channel})`;
+      if (userName) {
+        this.channelTitleCache.set(channel, title);
+        if (targetUserId) {
+          this.channelTitleCache.set(`${channel}:${targetUserId}`, title);
         }
-      } catch {
-        // Fall back to channel ID if channels:read scope is unavailable
+        return { title, resolved: true };
       }
-      title = `#${channelName || channel}`;
+      return { title, resolved: false };
     }
 
-    this.channelTitleCache.set(cacheKey, title);
-    return title;
+    let channelName = "";
+    try {
+      const res = await this.slackApiGet<{ channel?: { name?: string } }>("conversations.info", {
+        channel,
+      });
+      if (res.ok && res.channel?.name) {
+        channelName = res.channel.name.trim();
+      } else if (!res.ok) {
+        this.log("WARN", `Slack conversations.info failed (${channel}): ${res.error ?? "unknown"}`);
+      }
+    } catch (err) {
+      this.log("WARN", `Slack conversations.info error (${channel}): ${String(err)}`);
+    }
+
+    const title = `#${channelName || channel}`;
+    if (channelName) {
+      this.channelTitleCache.set(channel, title);
+      return { title, resolved: true };
+    }
+    return { title, resolved: false };
+  }
+
+  private async resolveChannelTitle(channel: string, userId?: string): Promise<string> {
+    return (await this.fetchChannelTitle(channel, userId)).title;
+  }
+
+  private async refreshBindingNames(): Promise<void> {
+    let changed = false;
+    const seen = new Map<string, { title: string; resolved: boolean }>();
+    for (const [targetId, binding] of this.bindingStore.entries()) {
+      if (this.stopped) {
+        return;
+      }
+      const { channel, threadTs } = parseSlackTarget(targetId);
+      if (threadTs) {
+        continue;
+      }
+      let result = seen.get(channel);
+      if (!result) {
+        result = await this.fetchChannelTitle(channel);
+        seen.set(channel, result);
+      }
+      if (result.resolved && binding.channelName !== result.title) {
+        binding.channelName = result.title;
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.bindingStore.save();
+      this.bindingStore.emitChanged();
+    }
   }
 
   private bindTargetToSession(targetId: string, sessionId: string, channelName: string): void {
@@ -515,13 +585,19 @@ export class SlackBridge extends BaseChatBridge implements ChatBindingController
       return;
     }
     try {
-      await this.slackApi("reactions.add", {
+      const res = await this.slackApi("reactions.add", {
         channel,
         timestamp: ts,
         name: "eyes",
       });
-    } catch {
-      // Best-effort; ignore missing scope or reaction errors
+      if (!res.ok) {
+        this.log(
+          "WARN",
+          `Slack reactions.add failed (${channel}/${ts}): ${res.error ?? "unknown"}`,
+        );
+      }
+    } catch (err) {
+      this.log("WARN", `Slack reactions.add error (${channel}/${ts}): ${String(err)}`);
     }
   }
 
@@ -615,12 +691,11 @@ export class SlackBridge extends BaseChatBridge implements ChatBindingController
         daemon: this.daemon,
         bindingStore: this.bindingStore,
         relay: this.relay,
-        onBind: (tid, matched) => {
-          const existingName = this.bindingStore.get(tid)?.channelName;
-          const fallbackName = isThread
+        onBind: async (tid, matched) => {
+          const bindingName = isThread
             ? `Thread: ${matched.title}`
-            : this.channelTitleCache.get(channel) || (isDm ? `DM (${event.user})` : `#${channel}`);
-          this.bindTargetToSession(tid, matched.id, existingName || fallbackName);
+            : await this.resolveChannelTitle(channel, event.user);
+          this.bindTargetToSession(tid, matched.id, bindingName);
         },
         onUnbind: (tid) => this.unbindTarget(tid),
         onNew: (prompt) => this.handleNewCommand(channel, isDm, event.ts, prompt, event.user),

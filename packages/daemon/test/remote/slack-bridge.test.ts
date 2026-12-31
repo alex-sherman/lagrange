@@ -113,6 +113,9 @@ function createHarness(options?: {
     }
     if (url.startsWith("https://slack.com/api/conversations.info")) {
       const ch = new URL(url).searchParams.get("channel") ?? "";
+      if (ch === "D200") {
+        return jsonRes({ ok: true, channel: { id: ch, is_im: true, user: "UALLOWED1" } });
+      }
       return jsonRes({ ok: true, channel: { id: ch, name: ch === "C100" ? "engineering" : ch } });
     }
     if (url.startsWith("https://slack.com/api/users.info")) {
@@ -214,7 +217,7 @@ function createHarness(options?: {
     maxChunkLength: options?.maxChunkLength ?? 3500,
   });
 
-  return { bridge, dataDir, calls, slackSockets, daemonSockets };
+  return { bridge, dataDir, calls, slackSockets, daemonSockets, fetchImpl, webSocketFactory };
 }
 
 beforeEach(() => {
@@ -964,6 +967,62 @@ describe("loadSlackConfig support", () => {
       } else {
         delete process.env.LAGRANGE_SLACK_MODEL;
       }
+    }
+  });
+
+  test("refreshes stale channel and DM names on startup using conversations.info and users.info", async () => {
+    const harness = createHarness();
+    writeFileSync(
+      path.join(harness.dataDir, "slack-map.json"),
+      JSON.stringify({
+        C100: { sessionId: "sess-1", channelName: "#old-name", paused: false },
+        D200: { sessionId: "sess-2", channelName: "DM (D200)", paused: false },
+        "C100:1700000000.123": {
+          sessionId: "sess-3",
+          channelName: "Thread: Keep me",
+          paused: false,
+        },
+      }),
+      "utf8",
+    );
+
+    const bridge = new SlackBridge({
+      daemonUrl: "http://127.0.0.1:4555",
+      daemonToken: "test-token",
+      dataDir: harness.dataDir,
+      config: {
+        enabled: true,
+        appToken: "xapp-test",
+        botToken: "xoxb-test",
+        allowedUserIds: ["UALLOWED1"],
+        model: DEFAULT_SLACK_MODEL,
+      },
+      fetchImpl: harness.fetchImpl,
+      webSocketFactory: harness.webSocketFactory,
+      log: () => {},
+    });
+
+    const changed = new Promise<void>((resolve) => {
+      bridge.onBindingsChanged((bindings) => {
+        const c100 = bindings.find((b) => b.channelId === "C100");
+        const d200 = bindings.find((b) => b.channelId === "D200");
+        if (c100?.channelName === "#engineering" && d200?.channelName === "DM (Alice)") {
+          resolve();
+        }
+      });
+    });
+
+    bridge.start();
+    try {
+      await changed;
+      const saved = JSON.parse(
+        readFileSync(path.join(harness.dataDir, "slack-map.json"), "utf8"),
+      ) as Record<string, { channelName: string }>;
+      expect(saved.C100?.channelName).toBe("#engineering");
+      expect(saved.D200?.channelName).toBe("DM (Alice)");
+      expect(saved["C100:1700000000.123"]?.channelName).toBe("Thread: Keep me");
+    } finally {
+      bridge.stop();
     }
   });
 });
