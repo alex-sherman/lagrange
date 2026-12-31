@@ -10,7 +10,7 @@ const REMARK_PLUGINS = [remarkGfm];
 
 function allowSafeUrl(url: string, key?: string): string {
   const trimmed = url.trim();
-  if (/^(https?:|mailto:|file:|vscode:|obsidian:)/i.test(trimmed)) {
+  if (/^(https?:|mailto:|file:|vscode:|obsidian:|flint:)/i.test(trimmed)) {
     return trimmed;
   }
   if (key === "src" && trimmed && !/^javascript:/i.test(trimmed)) {
