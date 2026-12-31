@@ -997,9 +997,14 @@ export function ChatView({
           );
         })}
 
-        {session.status === "running" &&
+        {(session.status === "running" || Boolean(session.statusText)) &&
           (timeline.length === 0 || timeline[timeline.length - 1]!.kind !== "tools") && (
-            <ToolActivityBar calls={[]} active={true} onStop={onCancel} />
+            <ToolActivityBar
+              calls={[]}
+              active={true}
+              fallbackLabel={session.statusText ?? undefined}
+              onStop={session.status === "running" ? onCancel : undefined}
+            />
           )}
         </div>
       </div>

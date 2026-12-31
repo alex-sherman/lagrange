@@ -8,10 +8,12 @@ import {
 export function ToolActivityBar({
   calls,
   active,
+  fallbackLabel,
   onStop,
 }: {
   calls: ToolCallEntry[];
   active: boolean;
+  fallbackLabel?: string;
   onStop?: () => Promise<void> | void;
 }) {
   const [expanded, setExpanded] = useState(false);
@@ -76,7 +78,7 @@ export function ToolActivityBar({
     return Number.isFinite(minStart) && maxEnd >= minStart ? maxEnd - minStart : null;
   }, [active, currentCall, calls, now]);
 
-  const label = currentCall ? currentCall.title : "Working...";
+  const label = currentCall ? currentCall.title : (fallbackLabel || "Working...");
 
   return (
     <div className={`tool-activity${active ? " active" : ""}${expanded ? " expanded" : ""}`}>

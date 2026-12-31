@@ -546,6 +546,7 @@ export class Store {
     id: string,
     patch: Partial<{
       acpSessionId: string | null;
+      cwd: string | null;
       title: string;
       lockTitle: boolean;
       status: SessionStatus;
@@ -570,9 +571,12 @@ export class Store {
         : nextPinned
           ? current.pinnedOrder
           : null;
+    const nextCwd =
+      patch.cwd !== undefined ? (patch.cwd ? path.resolve(patch.cwd) : null) : current.cwd;
     const next: SessionSummary = {
       ...current,
       acpSessionId: patch.acpSessionId !== undefined ? patch.acpSessionId : current.acpSessionId,
+      cwd: nextCwd,
       title: patch.title ?? current.title,
       status: patch.status ?? current.status,
       unread: patch.unread ?? current.unread,
@@ -587,10 +591,11 @@ export class Store {
     };
     this.db.run(
       `UPDATE sessions
-       SET acp_session_id = ?, title = ?, title_locked = CASE WHEN ? = 1 THEN 1 ELSE title_locked END, status = ?, unread = ?, archived = ?, pinned = ?, pinned_order = ?, resolved = ?, config_options = ?, touched_files = ?, context_usage = ?, updated_at = ?
+       SET acp_session_id = ?, cwd = ?, title = ?, title_locked = CASE WHEN ? = 1 THEN 1 ELSE title_locked END, status = ?, unread = ?, archived = ?, pinned = ?, pinned_order = ?, resolved = ?, config_options = ?, touched_files = ?, context_usage = ?, updated_at = ?
        WHERE id = ?`,
       [
         next.acpSessionId,
+        next.cwd,
         next.title,
         patch.lockTitle ? 1 : 0,
         next.status,

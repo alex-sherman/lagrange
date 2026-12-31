@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { PromptPayload, SessionSummary, Workspace } from "@lagrange/shared";
-import { createWorkspaceWorktree } from "../git";
+import { createWorkspaceWorktree, removeWorkspaceWorktree } from "../git";
 import {
   computeArtifactsEtag,
   getSessionArtifactsDir,
@@ -90,75 +90,98 @@ export async function handleSessionRoutes(
         forkFromSessionId?: string;
         copyArtifacts?: boolean;
       };
-      let targetWorkspaceId = body.workspaceId ?? null;
-      let targetWorkspace: Workspace | null = null;
-      if (!targetWorkspaceId) {
+      let targetWorkspace: Workspace;
+      if (!body.workspaceId) {
         targetWorkspace = store.upsertWorkspace(os.homedir(), "General");
         broadcast({ type: "workspace_updated", workspace: targetWorkspace });
-        targetWorkspaceId = targetWorkspace.id;
       } else {
-        targetWorkspace = store.getWorkspace(targetWorkspaceId);
-        if (!targetWorkspace) {
+        const found = store.getWorkspace(body.workspaceId);
+        if (!found) {
           return json({ error: "Workspace not found" }, 404);
         }
+        targetWorkspace = found;
       }
 
-      let sessionTitle = body.title;
-      let sessionCwd = body.cwd ?? null;
-      let createdWorktree = null;
+      const createWorktree = Boolean(body.createWorktree);
+      const promptText = body.promptText?.trim() ?? "";
+      const fallbackLine = promptText.split(/\r?\n/)[0]?.trim() ?? "";
+      const explicitTitle = body.title?.trim() ?? "";
+      const sessionTitle =
+        explicitTitle || (createWorktree && fallbackLine ? truncateTitle(fallbackLine) : body.title);
+      const lockTitle = Boolean(body.lockTitle && explicitTitle);
+      const copyArtifacts = Boolean(body.copyArtifacts);
 
-      if (body.createWorktree && targetWorkspace) {
-        const promptText = body.promptText?.trim() ?? "";
-        const generated = promptText
-          ? await generateTitleForPrompt({
-              agyPath: config.agyPath,
-              promptText,
-              mock: config.mock,
-            })
-          : null;
-        const fallbackLine = promptText.split(/\r?\n/)[0]?.trim() ?? "";
-        const fallbackTitle = fallbackLine ? truncateTitle(fallbackLine) : undefined;
-        const slug = generated?.slug ?? toWorktreeSlug(fallbackLine || "worktree");
-        createdWorktree = await createWorkspaceWorktree(targetWorkspace.path, slug);
-        sessionCwd = createdWorktree.path;
-        if (!sessionTitle && (generated?.title || fallbackTitle)) {
-          sessionTitle = generated?.title ?? fallbackTitle;
-        }
+      const forkSource = body.forkFromSessionId ? store.getSession(body.forkFromSessionId) : null;
+      if (body.forkFromSessionId && !forkSource) {
+        return json({ error: "Source session not found" }, 404);
       }
 
-      let session: SessionSummary | null = null;
-      if (body.forkFromSessionId) {
-        const source = store.getSession(body.forkFromSessionId);
-        if (!source) {
-          return json({ error: "Source session not found" }, 404);
-        }
-        session = await sessions.forkSession(body.forkFromSessionId, {
-          workspaceId: targetWorkspaceId,
-          title: sessionTitle,
-          initialConfig: body.initialConfig,
-          cwd: sessionCwd ?? (source.workspaceId === targetWorkspaceId ? source.cwd : null),
-          lockTitle: Boolean(body.lockTitle && sessionTitle?.trim()),
-          copyArtifacts: Boolean(body.copyArtifacts),
-        });
-        if (!session) {
-          return json({ error: "Source session not found" }, 404);
-        }
-      } else {
-        session = sessions.createSession(
-          targetWorkspaceId,
-          sessionTitle,
-          body.initialConfig,
-          sessionCwd,
-          Boolean(body.lockTitle && sessionTitle?.trim()),
-        );
+      const initialCwd = createWorktree
+        ? null
+        : (body.cwd ?? (forkSource?.workspaceId === targetWorkspace.id ? forkSource.cwd : null));
+      let session = forkSource
+        ? await sessions.forkSession(forkSource.id, {
+            workspaceId: targetWorkspace.id,
+            title: sessionTitle,
+            initialConfig: body.initialConfig,
+            cwd: initialCwd,
+            lockTitle,
+            copyArtifacts,
+            deferSpawn: createWorktree,
+          })
+        : sessions.createSession(
+            targetWorkspace.id,
+            sessionTitle,
+            body.initialConfig,
+            initialCwd,
+            lockTitle,
+          );
+      if (!session) {
+        return json({ error: "Source session not found" }, 404);
       }
-      if (!config.mock && ctx.isWorktreeSession(session, targetWorkspace)) {
+
+      if (createWorktree) {
+        const createdId = session.id;
+        session =
+          sessions.runSetup(createdId, "Creating workspace...", async () => {
+            const generated = promptText
+              ? await generateTitleForPrompt({
+                  agyPath: config.agyPath,
+                  promptText,
+                  mock: config.mock,
+                })
+              : null;
+            const slug = generated?.slug ?? toWorktreeSlug(fallbackLine || "worktree");
+            const createdWorktree = await createWorkspaceWorktree(targetWorkspace.path, slug);
+            if (!store.getSession(createdId)) {
+              void removeWorkspaceWorktree(targetWorkspace.path, createdWorktree.path).catch(
+                () => {},
+              );
+              return;
+            }
+            const shouldUpdateTitle = Boolean(
+              generated?.title && !explicitTitle && !store.isTitleLocked(createdId),
+            );
+            sessions.patchSession(createdId, {
+              cwd: createdWorktree.path,
+              ...(shouldUpdateTitle ? { title: generated!.title, lockTitle: true } : {}),
+            });
+            if (forkSource) {
+              await sessions.spawnForkedHandle(
+                createdId,
+                forkSource.id,
+                forkSource.acpSessionId,
+                copyArtifacts,
+              );
+            }
+            if (!config.mock) {
+              void ctx.refreshSessionVcs(createdId);
+            }
+          }) ?? session;
+      } else if (!config.mock && ctx.isWorktreeSession(session, targetWorkspace)) {
         void ctx.refreshSessionVcs(session.id);
       }
-      return json(
-        createdWorktree ? { session, worktree: createdWorktree } : { session },
-        201,
-      );
+      return json({ session }, 201);
     }
     return null;
   }

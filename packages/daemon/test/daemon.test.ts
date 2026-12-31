@@ -9,6 +9,7 @@ import {
   parseTranscriptModel,
 } from "../src/antigravity-transcript";
 import { loadConfig } from "../src/config";
+import { createWorkspaceWorktree } from "../src/git";
 import { startDaemonServer, type RunningDaemon } from "../src/server";
 import {
   readAntigravityProjects,
@@ -1591,6 +1592,154 @@ describe("workspace root & Antigravity project folders", () => {
     } finally {
       await running.stop();
       rmSync(suiteDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("async workspace setup on session creation", () => {
+  function createWorktreeTestHarness(prefix: string) {
+    const suiteDir = path.join(tmpRoot, `${prefix}-${crypto.randomUUID().slice(0, 8)}`);
+    const repoDir = path.join(suiteDir, "repo");
+    const dataDir = path.join(suiteDir, "data");
+    mkdirSync(repoDir, { recursive: true });
+    mkdirSync(dataDir, { recursive: true });
+
+    const runGit = (args: string[]) => {
+      const proc = Bun.spawnSync(["git", ...args], {
+        cwd: repoDir,
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      if (proc.exitCode !== 0) {
+        throw new Error(`git ${args.join(" ")} failed: ${proc.stderr.toString()}`);
+      }
+    };
+    runGit(["init"]);
+    runGit(["config", "user.email", "test@example.com"]);
+    runGit(["config", "user.name", "Test"]);
+    writeFileSync(path.join(repoDir, "README.md"), "hello\n", "utf8");
+    runGit(["add", "."]);
+    runGit(["commit", "-m", "initial"]);
+
+    const store = new Store(path.join(dataDir, "lagrange.sqlite"));
+    const cfg = loadConfig(dataDir, { mock: true });
+    const seenStatusTexts: Array<string | null | undefined> = [];
+    const spawnCalls: Array<{ cwd: string; forkFromAcpSessionId?: string | null }> = [];
+    let resolveTurn!: (info: { status: string; error?: string }) => void;
+    const turnDone = new Promise<{ status: string; error?: string }>((r) => {
+      resolveTurn = r;
+    });
+
+    const manager = new SessionManager(
+      store,
+      cfg,
+      (msg) => {
+        if (msg.type === "session_updated") {
+          seenStatusTexts.push(msg.session.statusText);
+        }
+      },
+      undefined,
+      {
+        onSessionTurnFinished: (info) => resolveTurn(info),
+        createHandle: ({ sessionId, cwd, forkFromAcpSessionId, callbacks }) => {
+          spawnCalls.push({ cwd, forkFromAcpSessionId });
+          return {
+            acpSessionId: `acp-${sessionId.slice(0, 8)}`,
+            configOptions: [],
+            async prompt() {
+              callbacks.onEvent({ type: "agent_message_chunk", text: "ok" });
+              return { stopReason: "end_turn" };
+            },
+            async setConfigOption() {
+              return [];
+            },
+            async cancel() {},
+            close() {},
+          };
+        },
+      },
+    );
+
+    return {
+      repoDir,
+      store,
+      manager,
+      seenStatusTexts,
+      spawnCalls,
+      turnDone,
+      cleanup() {
+        manager.closeAll();
+        store.close();
+        rmSync(suiteDir, { recursive: true, force: true });
+      },
+    };
+  }
+
+  test("creates session immediately with statusText, then runs prompt in newly created worktree", async () => {
+    const h = createWorktreeTestHarness("async-wt");
+    try {
+      const ws = h.store.upsertWorkspace(h.repoDir, "AsyncRepo");
+      const created = h.manager.createSession(ws.id, "Fix login bug");
+      h.manager.runSetup(created.id, "Creating workspace...", async () => {
+        const wt = await createWorkspaceWorktree(ws.path, "fix-login-bug");
+        h.manager.patchSession(created.id, { cwd: wt.path });
+      });
+
+      const immediate = h.manager.getSession(created.id);
+      expect(immediate?.statusText).toBe("Creating workspace...");
+      expect(immediate?.cwd).toBeNull();
+      expect(h.manager.listActiveSessions().some((s) => s.id === created.id)).toBe(true);
+
+      await h.manager.sendPrompt(created.id, { text: "Fix login bug" });
+      const result = await h.turnDone;
+      expect(result.status).toBe("idle");
+
+      const finalSession = h.manager.getSession(created.id);
+      expect(finalSession?.statusText).toBeNull();
+      expect(finalSession?.cwd).toBeTruthy();
+      expect(finalSession?.cwd).not.toBe(path.resolve(h.repoDir));
+      expect(h.spawnCalls.map((c) => c.cwd)).toEqual([finalSession!.cwd!]);
+      expect(h.seenStatusTexts).toContain("Creating workspace...");
+      expect(h.seenStatusTexts[h.seenStatusTexts.length - 1]).toBeNull();
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  test("async fork defers handle spawn until worktree is ready", async () => {
+    const h = createWorktreeTestHarness("async-fork");
+    try {
+      const ws = h.store.upsertWorkspace(h.repoDir, "ForkRepo");
+      const source = h.manager.createSession(ws.id, "Original");
+      h.store.updateSession(source.id, { acpSessionId: "acp-source" });
+
+      const fresh = await h.manager.forkSession(source.id, {
+        title: "Fresh fork",
+        copyArtifacts: false,
+        deferSpawn: true,
+      });
+      expect(fresh).not.toBeNull();
+
+      h.manager.runSetup(fresh!.id, "Creating workspace...", async () => {
+        const wt = await createWorkspaceWorktree(ws.path, "first-fork-prompt");
+        h.manager.patchSession(fresh!.id, { cwd: wt.path });
+        await h.manager.spawnForkedHandle(fresh!.id, source.id, "acp-source", false);
+      });
+      expect(h.manager.getSession(fresh!.id)?.statusText).toBe("Creating workspace...");
+
+      await h.manager.sendPrompt(fresh!.id, { text: "First fork prompt" });
+      const result = await h.turnDone;
+      expect(result.status).toBe("idle");
+
+      const finalFresh = h.manager.getSession(fresh!.id);
+      expect(finalFresh?.statusText).toBeNull();
+      expect(finalFresh?.cwd).toBeTruthy();
+      expect(finalFresh?.cwd).not.toBe(path.resolve(h.repoDir));
+      expect(h.spawnCalls).toEqual([
+        { cwd: finalFresh!.cwd!, forkFromAcpSessionId: "acp-source" },
+      ]);
+    } finally {
+      h.cleanup();
     }
   });
 });

@@ -86,6 +86,8 @@ export function copySessionArtifacts(
 interface LiveSession {
   handle: AcpSessionHandle | null;
   spawning: Promise<AcpSessionHandle> | null;
+  setupPromise: Promise<void> | null;
+  statusText: string | null;
   running: boolean;
   autoCompacting: boolean;
   compacting: boolean;
@@ -219,6 +221,8 @@ export class SessionManager {
       entry = {
         handle: null,
         spawning: null,
+        setupPromise: null,
+        statusText: null,
         running: false,
         autoCompacting: false,
         compacting: false,
@@ -296,7 +300,13 @@ export class SessionManager {
   listActiveSessions(): SessionSummary[] {
     const active: SessionSummary[] = [];
     for (const [sessionId, live] of this.live) {
-      if (live.running || live.spawning || live.pendingApproval || live.queue.length > 0) {
+      if (
+        live.running ||
+        live.spawning ||
+        live.setupPromise ||
+        live.pendingApproval ||
+        live.queue.length > 0
+      ) {
         const s = this.getSession(sessionId);
         if (s) {
           active.push(s);
@@ -315,6 +325,7 @@ export class SessionManager {
     if (!live) return summary;
     return {
       ...summary,
+      statusText: live.statusText,
       queuedCount: live.queue.length,
       pendingApproval: live.pendingApproval,
     };
@@ -352,6 +363,42 @@ export class SessionManager {
     return created;
   }
 
+  async spawnForkedHandle(
+    sessionId: string,
+    sourceSessionId: string,
+    sourceAcpSessionId: string | null,
+    copyArtifacts: boolean,
+  ): Promise<void> {
+    if (sourceAcpSessionId || this.config.mock) {
+      await this.ensureHandle(sessionId, false, sourceAcpSessionId);
+    }
+    const forked = this.store.getSession(sessionId);
+    if (
+      !copyArtifacts ||
+      !sourceAcpSessionId ||
+      !forked?.acpSessionId ||
+      forked.acpSessionId === sourceAcpSessionId
+    ) {
+      return;
+    }
+    try {
+      copySessionArtifacts(
+        getSessionArtifactsDir(this.config.appDataDir, sourceAcpSessionId),
+        getSessionArtifactsDir(this.config.appDataDir, forked.acpSessionId),
+        sourceAcpSessionId,
+        forked.acpSessionId,
+      );
+      for (const [name, title] of this.store.getArtifactTitles(sourceSessionId)) {
+        this.store.setArtifactTitle(sessionId, name, title);
+      }
+    } catch (err) {
+      logLine(
+        "WARN",
+        `Failed to copy artifacts on fork (${sourceSessionId} -> ${sessionId}): ${errorDetail(err)}`,
+      );
+    }
+  }
+
   async forkSession(
     sourceSessionId: string,
     opts?: {
@@ -361,6 +408,7 @@ export class SessionManager {
       cwd?: string | null;
       lockTitle?: boolean;
       copyArtifacts?: boolean;
+      deferSpawn?: boolean;
     },
   ): Promise<SessionSummary | null> {
     const source = this.store.getSession(sourceSessionId);
@@ -403,31 +451,62 @@ export class SessionManager {
     }
     this.broadcastSession(created);
 
-    if (source.acpSessionId || this.config.mock) {
+    if (!opts?.deferSpawn) {
       try {
-        await this.ensureHandle(created.id, false, source.acpSessionId);
+        await this.spawnForkedHandle(
+          created.id,
+          sourceSessionId,
+          source.acpSessionId,
+          Boolean(opts?.copyArtifacts),
+        );
       } catch (err) {
         this.deleteSession(created.id, false);
         throw err;
       }
     }
-    const forked = this.getSession(created.id);
-    if (opts?.copyArtifacts && source.acpSessionId && forked?.acpSessionId && forked.acpSessionId !== source.acpSessionId) {
+    return this.getSession(created.id);
+  }
+
+  runSetup(
+    sessionId: string,
+    statusText: string,
+    task: () => Promise<void>,
+  ): SessionSummary | null {
+    const live = this.getLive(sessionId);
+    live.statusText = statusText;
+    const initial = this.store.getSession(sessionId);
+    const hydrated = initial ? this.broadcastSession(initial) : null;
+
+    const promise = (async () => {
       try {
-        copySessionArtifacts(
-          getSessionArtifactsDir(this.config.appDataDir, source.acpSessionId),
-          getSessionArtifactsDir(this.config.appDataDir, forked.acpSessionId),
-          source.acpSessionId,
-          forked.acpSessionId,
-        );
-        for (const [name, title] of this.store.getArtifactTitles(sourceSessionId)) {
-          this.store.setArtifactTitle(created.id, name, title);
-        }
+        await task();
       } catch (err) {
-        logLine("WARN", `Failed to copy artifacts on fork (${sourceSessionId} -> ${created.id}): ${errorDetail(err)}`);
+        if (!live.running && this.store.getSession(sessionId)) {
+          logLine("ERROR", `Session setup failed (session=${sessionId}): ${errorDetail(err)}`);
+          this.emitEvent(sessionId, { type: "error", message: errorMessage(err) });
+          this.store.updateSession(sessionId, { status: "error" });
+        }
+        throw err;
+      } finally {
+        live.statusText = null;
+        live.setupPromise = null;
+        const latest = this.store.getSession(sessionId);
+        if (latest) {
+          this.broadcastSession(latest);
+        }
       }
-    }
-    return forked;
+    })();
+
+    live.setupPromise = promise;
+    promise.catch(() => {});
+    return hydrated;
+  }
+
+  patchSession(
+    sessionId: string,
+    patch: Parameters<Store["updateSession"]>[1],
+  ): SessionSummary | null {
+    return this.updateAndBroadcast(sessionId, patch);
   }
 
   async listAcpSessions(cwd: string): Promise<AcpListedSession[]> {
@@ -1173,7 +1252,7 @@ export class SessionManager {
     const isCompact = isCompactPrompt(payload.text);
     live.compacting = isCompact;
     const shouldAutoName = Boolean(
-      existing && existing.title === "New session" && payload.text.trim(),
+      !live.setupPromise && existing && existing.title === "New session" && payload.text.trim(),
     );
     const titlePatch = shouldAutoName ? { title: deriveTitle(payload.text) } : {};
 
@@ -1199,6 +1278,9 @@ export class SessionManager {
     let turnStopReason: string | null = null;
     let turnError: string | undefined;
     try {
+      if (live.setupPromise) {
+        await live.setupPromise;
+      }
       const handle = await this.ensureHandle(sessionId);
       const res = await handle.prompt(payload);
       const stopReason = res.stopReason ?? "end_turn";

@@ -73,6 +73,7 @@ export interface SessionSummary {
   scheduleId?: string | null;
   title: string;
   status: SessionStatus;
+  statusText?: string | null;
   unread: boolean;
   archived: boolean;
   pinned: boolean;
