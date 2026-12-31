@@ -1,4 +1,4 @@
-import { memo, useEffect } from "react";
+import { memo, useEffect, useState } from "react";
 import type {
   ProjectAction,
   ProjectActionRun,
@@ -80,6 +80,13 @@ export const SidePanel = memo(function SidePanel({
   const hasWorkspace = Boolean(workspace);
   const hasActions = projectActions.length > 0;
   const effectiveTab = resolveSidePanelTab(activeTab, hasSession, hasWorkspace, hasActions);
+  const [confirmingActionId, setConfirmingActionId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open || effectiveTab !== "actions") {
+      setConfirmingActionId(null);
+    }
+  }, [open, effectiveTab]);
 
   const runningActions = projectActions.filter(
     (a) => projectActionRuns[a.id]?.status === "running",
@@ -108,12 +115,16 @@ export const SidePanel = memo(function SidePanel({
       }
       if (e.key === "Escape") {
         e.preventDefault();
+        if (confirmingActionId) {
+          setConfirmingActionId(null);
+          return;
+        }
         onClose();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, effectiveTab, onClose]);
+  }, [open, effectiveTab, onClose, confirmingActionId]);
 
   if (!effectiveTab) {
     return null;
@@ -254,15 +265,29 @@ export const SidePanel = memo(function SidePanel({
                       <button
                         type="button"
                         className="secondary-btn"
+                        style={
+                          confirmingActionId === action.id
+                            ? { borderColor: "var(--danger-text)", color: "var(--danger-text)" }
+                            : undefined
+                        }
                         disabled={isRunning}
+                        onBlur={() => {
+                          setConfirmingActionId((prev) => (prev === action.id ? null : prev));
+                        }}
                         onClick={() => {
-                          if (action.confirm && !window.confirm(`Run "${action.label}"?`)) {
+                          if (action.confirm && confirmingActionId !== action.id) {
+                            setConfirmingActionId(action.id);
                             return;
                           }
+                          setConfirmingActionId(null);
                           onRunProjectAction(action);
                         }}
                       >
-                        {isRunning ? "Running..." : "Run"}
+                        {isRunning
+                          ? "Running..."
+                          : confirmingActionId === action.id
+                            ? "Confirm?"
+                            : "Run"}
                       </button>
                     </div>
                     {run?.output && (
