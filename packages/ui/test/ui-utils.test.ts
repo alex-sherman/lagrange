@@ -10,6 +10,7 @@ import {
   saveComposerDraft,
 } from "../src/components/composer-drafts";
 import { buildHtmlPreviewSrcDoc } from "../src/components/HtmlPreviewBlock";
+import { parseLagrangeConvUrl } from "../src/platform";
 import {
   buildRepoFileTree,
   computeCommitGraph,
@@ -448,5 +449,17 @@ describe("collectExplodeParts", () => {
     expect(parts[0]?.offset.toArray()).toEqual([0, 0, -25]);
     expect(parts[1]?.object).toBe(partB);
     expect(parts[1]?.offset.toArray()).toEqual([0, 0, 35]);
+  });
+});
+
+describe("parseLagrangeConvUrl", () => {
+  test("extracts session id from lagrange://conv/{id} and ignores non-conv URLs", () => {
+    expect(parseLagrangeConvUrl("lagrange://conv/30694186-3c0d-4e75-ab78-bcd769017d0c")).toBe(
+      "30694186-3c0d-4e75-ab78-bcd769017d0c",
+    );
+    expect(parseLagrangeConvUrl("LAGRANGE://CONV/abc-123/?foo=bar#hash")).toBe("abc-123");
+    expect(parseLagrangeConvUrl("lagrange://pair?u=http://localhost&t=secret")).toBeNull();
+    expect(parseLagrangeConvUrl("lagrange://conv/")).toBeNull();
+    expect(parseLagrangeConvUrl("https://example.com/conv/abc")).toBeNull();
   });
 });

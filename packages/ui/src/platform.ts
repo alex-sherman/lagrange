@@ -24,6 +24,8 @@ export interface PlatformAdapter {
   openInEditor?: (absPath: string, line?: number) => Promise<boolean>;
   openExternal?: (url: string) => Promise<boolean>;
   copyText: (text: string) => Promise<boolean>;
+  consumePendingOpenUrl?: () => Promise<string | null>;
+  onOpenUrl?: (listener: (url: string) => void) => () => void;
   scanPairingQr?: () => Promise<string | null>;
   windowControls?: WindowControls;
 }
@@ -57,6 +59,19 @@ export function daemonInfoToConnection(info: { host: string; port: number; token
     baseUrl: `http://${host}:${info.port}`,
     token: info.token,
   };
+}
+
+export function parseLagrangeConvUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  const match = /^lagrange:\/\/conv\/([^/?#\s]+)/i.exec(trimmed);
+  if (!match?.[1]) {
+    return null;
+  }
+  try {
+    return decodeURIComponent(match[1]).trim() || null;
+  } catch {
+    return match[1].trim() || null;
+  }
 }
 
 export function encodePairingPayload(conn: DaemonConnection): string {

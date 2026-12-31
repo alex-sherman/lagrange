@@ -17,7 +17,7 @@ import { useMobileDrawers } from "./hooks/useMobileDrawers";
 import { useReviewComments } from "./hooks/useReviewComments";
 import { useSessionEvents } from "./hooks/useSessionEvents";
 import { useWorkspaceSessions } from "./hooks/useWorkspaceSessions";
-import { PlatformProvider, type PlatformAdapter } from "./platform";
+import { parseLagrangeConvUrl, PlatformProvider, type PlatformAdapter } from "./platform";
 import { useTheme } from "./theme";
 import { readStorage, resolveSessionAssetSrc, writeStorage } from "./utils";
 
@@ -174,6 +174,48 @@ function AppInner({ platform }: AppProps) {
   const activeWorkspaceId = ws.activeWorkspace?.id ?? null;
   const activeSessionId = ws.activeSessionId;
   const reviewComments = useReviewComments(activeWorkspaceId, ws.draftWorkspaceId);
+
+  const pendingDeepLinkRef = useRef<string | null>(null);
+  const tryOpenDeepLink = useCallback(
+    (targetId: string) => {
+      const matched = ws.sessions.find((s) => s.id === targetId || s.acpSessionId === targetId);
+      if (matched) {
+        pendingDeepLinkRef.current = null;
+        ws.handleSelectSession(matched);
+        return true;
+      }
+      pendingDeepLinkRef.current = targetId;
+      return false;
+    },
+    [ws.sessions, ws.handleSelectSession],
+  );
+
+  useEffect(() => {
+    const pending = pendingDeepLinkRef.current;
+    if (pending) {
+      tryOpenDeepLink(pending);
+    }
+  }, [ws.sessions, tryOpenDeepLink]);
+
+  useEffect(() => {
+    const handleUrl = (url: string) => {
+      const targetId = parseLagrangeConvUrl(url);
+      if (targetId) {
+        tryOpenDeepLink(targetId);
+      }
+    };
+    const unsub = platform.onOpenUrl?.(handleUrl);
+    if (platform.consumePendingOpenUrl) {
+      void platform.consumePendingOpenUrl().then((url) => {
+        if (url) {
+          handleUrl(url);
+        }
+      });
+    }
+    return () => {
+      unsub?.();
+    };
+  }, [platform, tryOpenDeepLink]);
 
   const [projectActions, setProjectActions] = useState<ProjectAction[]>([]);
   const [projectActionRuns, setProjectActionRuns] = useState<Record<string, ProjectActionRun>>({});

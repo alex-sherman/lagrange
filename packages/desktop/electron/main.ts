@@ -59,6 +59,42 @@ async function listActiveSessionTitles(info: DaemonInfo | null): Promise<string[
 let ownedDaemonChild: ChildProcess | null = null;
 let isQuitting = false;
 let isManualRestart = false;
+let pendingOpenUrl: string | null = null;
+
+function findLagrangeUrlArg(argv: string[]): string | null {
+  for (const arg of argv) {
+    if (/^lagrange:\/\//i.test(arg.trim())) {
+      return arg.trim();
+    }
+  }
+  return null;
+}
+
+function focusMainWindow(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    return;
+  }
+  if (mainWindow.isMinimized()) {
+    mainWindow.restore();
+  }
+  mainWindow.show();
+  mainWindow.focus();
+}
+
+function dispatchOpenUrl(url: string): void {
+  const trimmed = url.trim();
+  if (!/^lagrange:\/\//i.test(trimmed)) {
+    return;
+  }
+  if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isLoading()) {
+    focusMainWindow();
+    mainWindow.webContents.send("lagrange:openUrl", trimmed);
+    return;
+  }
+  pendingOpenUrl = trimmed;
+}
+
+pendingOpenUrl = findLagrangeUrlArg(process.argv);
 
 function stopOwnedDaemon(): void {
   const child = ownedDaemonChild;
@@ -408,6 +444,10 @@ async function openFileInVsCode(absPath: string, line?: number): Promise<boolean
 }
 
 async function openExternalOrFileUrl(url: string): Promise<boolean> {
+  if (/^lagrange:\/\/conv\//i.test(url.trim())) {
+    dispatchOpenUrl(url);
+    return true;
+  }
   const parsedFile = parseFileUrl(url);
   if (parsedFile) {
     return openFileInVsCode(parsedFile.filePath, parsedFile.line);
@@ -458,6 +498,12 @@ ipcMain.handle("lagrange:copyText", (_ev, text: string) => {
   return true;
 });
 
+ipcMain.handle("lagrange:consumePendingOpenUrl", () => {
+  const url = pendingOpenUrl;
+  pendingOpenUrl = null;
+  return url;
+});
+
 ipcMain.handle("lagrange:windowMinimize", () => {
   mainWindow?.minimize();
 });
@@ -476,43 +522,68 @@ if (process.platform === "win32") {
   app.setAppUserModelId("io.asherman.lagrange");
 }
 
-app.whenReady().then(() => {
-  // Strip default Reload / Force Reload and Minimize (Ctrl+M) menu accelerators so they reach the renderer.
-  Menu.setApplicationMenu(
-    Menu.buildFromTemplate([
-      ...(process.platform === "darwin" ? [{ role: "appMenu" as const }] : []),
-      { role: "editMenu" },
-      {
-        label: "View",
-        submenu: [
-          { role: "toggleDevTools" },
-          { type: "separator" },
-          { role: "resetZoom" },
-          { role: "zoomIn" },
-          { role: "zoomOut" },
-          { type: "separator" },
-          { role: "togglefullscreen" },
-        ],
-      },
-      {
-        label: "Window",
-        submenu: [
-          {
-            label: "Minimize",
-            click: (_item, win) => {
-              (win as BrowserWindow | undefined)?.minimize();
-            },
-          },
-          { role: "close" },
-        ],
-      },
-    ]),
-  );
-  void createWindow();
-  app.on("activate", () => {
-    if (BrowserWindow.getAllWindows().length === 0) void createWindow();
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on("second-instance", (_event, argv) => {
+    const url = findLagrangeUrlArg(argv);
+    if (url) {
+      dispatchOpenUrl(url);
+    } else {
+      focusMainWindow();
+    }
   });
-});
+
+  app.on("open-url", (event, url) => {
+    event.preventDefault();
+    dispatchOpenUrl(url);
+  });
+
+  app.whenReady().then(() => {
+    if (process.defaultApp && process.argv.length >= 2) {
+      app.setAsDefaultProtocolClient("lagrange", process.execPath, [path.resolve(process.argv[1]!)]);
+    } else {
+      app.setAsDefaultProtocolClient("lagrange");
+    }
+
+    // Strip default Reload / Force Reload and Minimize (Ctrl+M) menu accelerators so they reach the renderer.
+    Menu.setApplicationMenu(
+      Menu.buildFromTemplate([
+        ...(process.platform === "darwin" ? [{ role: "appMenu" as const }] : []),
+        { role: "editMenu" },
+        {
+          label: "View",
+          submenu: [
+            { role: "toggleDevTools" },
+            { type: "separator" },
+            { role: "resetZoom" },
+            { role: "zoomIn" },
+            { role: "zoomOut" },
+            { type: "separator" },
+            { role: "togglefullscreen" },
+          ],
+        },
+        {
+          label: "Window",
+          submenu: [
+            {
+              label: "Minimize",
+              click: (_item, win) => {
+                (win as BrowserWindow | undefined)?.minimize();
+              },
+            },
+            { role: "close" },
+          ],
+        },
+      ]),
+    );
+    void createWindow();
+    app.on("activate", () => {
+      if (BrowserWindow.getAllWindows().length === 0) void createWindow();
+    });
+  });
+}
 
 app.on("before-quit", () => {
   isQuitting = true;

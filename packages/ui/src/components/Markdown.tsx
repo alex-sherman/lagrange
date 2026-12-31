@@ -10,13 +10,10 @@ const REMARK_PLUGINS = [remarkGfm];
 
 function allowSafeUrl(url: string, key?: string): string {
   const trimmed = url.trim();
-  if (/^(https?:|mailto:|file:|vscode:|obsidian:|flint:)/i.test(trimmed)) {
-    return trimmed;
+  if (!trimmed || /^(?:javascript|vbscript|data):/i.test(trimmed)) {
+    return key === "src" && /^data:image\//i.test(trimmed) ? trimmed : "";
   }
-  if (key === "src" && trimmed && !/^javascript:/i.test(trimmed)) {
-    return trimmed;
-  }
-  return "";
+  return trimmed;
 }
 
 function extractArtifactNameFromPath(filePath: string): string | null {

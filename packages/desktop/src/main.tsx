@@ -13,6 +13,8 @@ const desktopPlatform: PlatformAdapter = {
   openInEditor: (absPath, line) => window.lagrange.openInEditor(absPath, line),
   openExternal: (url) => window.lagrange.openExternal(url),
   copyText: (text) => window.lagrange.copyText(text),
+  consumePendingOpenUrl: () => window.lagrange.consumePendingOpenUrl(),
+  onOpenUrl: (listener) => window.lagrange.onOpenUrl(listener),
   windowControls: {
     minimize: () => window.lagrange.windowMinimize(),
     toggleMaximize: () => window.lagrange.windowToggleMaximize(),
