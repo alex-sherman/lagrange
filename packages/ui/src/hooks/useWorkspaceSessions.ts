@@ -125,18 +125,19 @@ export function useWorkspaceSessions({
     return found;
   }, [sessions, activeSessionId, fallbackConfigOptions]);
 
+  const generalWorkspaceId = useMemo(
+    () => workspaces.find((w) => w.name === "General")?.id ?? null,
+    [workspaces],
+  );
+
   const activeWorkspace = useMemo(
     () =>
       workspaces.find((w) => w.id === activeSession?.workspaceId) ??
       (draftWorkspaceId ? workspaces.find((w) => w.id === draftWorkspaceId) : null) ??
+      (generalWorkspaceId ? workspaces.find((w) => w.id === generalWorkspaceId) : null) ??
       workspaces[0] ??
       null,
-    [workspaces, activeSession, draftWorkspaceId],
-  );
-
-  const generalWorkspaceId = useMemo(
-    () => workspaces.find((w) => w.name === "General")?.id ?? null,
-    [workspaces],
+    [workspaces, activeSession, draftWorkspaceId, generalWorkspaceId],
   );
 
   useEffect(() => {
