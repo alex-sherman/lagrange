@@ -228,6 +228,9 @@ export function SettingsModal({
   const [slack, setSlack] = useState<EditableSlackConfig>(EMPTY_SLACK);
   const [slackUsersText, setSlackUsersText] = useState("");
   const [slackDirty, setSlackDirty] = useState(false);
+  const [foldersBusy, setFoldersBusy] = useState(false);
+  const [pathInputMode, setPathInputMode] = useState<null | "root" | "add">(null);
+  const [pathInputValue, setPathInputValue] = useState("");
 
   useEffect(() => {
     let active = true;
@@ -322,6 +325,65 @@ export function SettingsModal({
       setError(errorMessage(err));
     } finally {
       setSaving(false);
+    }
+  };
+
+  const applyWorkspaceFolders = async (
+    workspaceId: string,
+    body: { path?: string; folders?: string[] },
+  ) => {
+    setFoldersBusy(true);
+    setError(null);
+    try {
+      await client.updateWorkspaceFolders(workspaceId, body);
+      const refreshed = await client.getProjectSettings();
+      setProjectData(refreshed);
+      setPathInputMode(null);
+      setPathInputValue("");
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setFoldersBusy(false);
+    }
+  };
+
+  const handleChangeRoot = async (project: ProjectsSettingsResponse["projects"][number]) => {
+    if (platform.pickWorkspaceFolder) {
+      const picked = await platform.pickWorkspaceFolder();
+      if (picked) {
+        await applyWorkspaceFolders(project.workspaceId, { path: picked });
+      }
+    } else {
+      setPathInputMode("root");
+      setPathInputValue(project.path);
+    }
+  };
+
+  const handleAddFolder = async (project: ProjectsSettingsResponse["projects"][number]) => {
+    if (platform.pickWorkspaceFolder) {
+      const picked = await platform.pickWorkspaceFolder();
+      if (picked) {
+        await applyWorkspaceFolders(project.workspaceId, {
+          folders: [...project.folders, picked],
+        });
+      }
+    } else {
+      setPathInputMode("add");
+      setPathInputValue("");
+    }
+  };
+
+  const handleSubmitPathInput = async (project: ProjectsSettingsResponse["projects"][number]) => {
+    const trimmed = pathInputValue.trim();
+    if (!trimmed) {
+      return;
+    }
+    if (pathInputMode === "root") {
+      await applyWorkspaceFolders(project.workspaceId, { path: trimmed });
+    } else if (pathInputMode === "add") {
+      await applyWorkspaceFolders(project.workspaceId, {
+        folders: [...project.folders, trimmed],
+      });
     }
   };
 
@@ -648,7 +710,11 @@ export function SettingsModal({
                   <select
                     className="settings-input"
                     value={selectedProject ? selectedProject.workspaceId : "__global__"}
-                    onChange={(e) => setSelectedProjectId(e.target.value)}
+                    onChange={(e) => {
+                      setSelectedProjectId(e.target.value);
+                      setPathInputMode(null);
+                      setPathInputValue("");
+                    }}
                   >
                     <option value="__global__">Global (All Projects)</option>
                     {projectData.projects.map((p) => (
@@ -664,14 +730,114 @@ export function SettingsModal({
                     <div className="settings-info-card">
                       <div className="settings-info-row">
                         <span className="settings-info-key">Root</span>
-                        <span className="settings-info-val">{selectedProject.path}</span>
+                        <span className="settings-info-val" title={selectedProject.path}>
+                          {selectedProject.path}
+                        </span>
+                        <button
+                          type="button"
+                          className="settings-inline-btn"
+                          disabled={foldersBusy}
+                          onClick={() => void handleChangeRoot(selectedProject)}
+                        >
+                          Change
+                        </button>
                       </div>
-                      {selectedProject.folders.length > 1 && (
-                        <div className="settings-info-row">
-                          <span className="settings-info-key">Folders</span>
-                          <span className="settings-info-val">
-                            {selectedProject.folders.join(", ")}
+                      {(selectedProject.antigravityProjectId || selectedProject.folders.length > 1) && (
+                        <div className="settings-info-row" style={{ alignItems: "flex-start" }}>
+                          <span className="settings-info-key" style={{ paddingTop: 2 }}>
+                            Folders
                           </span>
+                          <div className="settings-folder-list">
+                            {selectedProject.folders.slice(1).map((folder) => (
+                              <div key={folder} className="settings-folder-item">
+                                <span className="settings-info-val" title={folder}>
+                                  {folder}
+                                </span>
+                                <div className="settings-folder-actions">
+                                  <button
+                                    type="button"
+                                    className="settings-inline-btn"
+                                    disabled={foldersBusy}
+                                    title="Make this the project's main directory"
+                                    onClick={() =>
+                                      void applyWorkspaceFolders(selectedProject.workspaceId, {
+                                        path: folder,
+                                        folders: [
+                                          folder,
+                                          ...selectedProject.folders.filter((f) => f !== folder),
+                                        ],
+                                      })
+                                    }
+                                  >
+                                    Set root
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="settings-inline-btn"
+                                    disabled={foldersBusy}
+                                    title="Remove folder from project"
+                                    onClick={() =>
+                                      void applyWorkspaceFolders(selectedProject.workspaceId, {
+                                        folders: selectedProject.folders.filter((f) => f !== folder),
+                                      })
+                                    }
+                                  >
+                                    ×
+                                  </button>
+                                </div>
+                              </div>
+                            ))}
+                            <div>
+                              <button
+                                type="button"
+                                className="settings-inline-btn"
+                                disabled={foldersBusy}
+                                onClick={() => void handleAddFolder(selectedProject)}
+                              >
+                                + Add folder
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                      {pathInputMode && (
+                        <div className="settings-inline-path-row">
+                          <input
+                            type="text"
+                            className="settings-input"
+                            placeholder={
+                              pathInputMode === "root"
+                                ? "New root directory path"
+                                : "Additional directory path"
+                            }
+                            value={pathInputValue}
+                            onChange={(e) => setPathInputValue(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") {
+                                e.preventDefault();
+                                void handleSubmitPathInput(selectedProject);
+                              } else if (e.key === "Escape") {
+                                setPathInputMode(null);
+                              }
+                            }}
+                            autoFocus
+                          />
+                          <button
+                            type="button"
+                            className="secondary-btn"
+                            disabled={foldersBusy || !pathInputValue.trim()}
+                            onClick={() => void handleSubmitPathInput(selectedProject)}
+                          >
+                            Apply
+                          </button>
+                          <button
+                            type="button"
+                            className="secondary-btn"
+                            disabled={foldersBusy}
+                            onClick={() => setPathInputMode(null)}
+                          >
+                            Cancel
+                          </button>
                         </div>
                       )}
                       {selectedProject.antigravityProjectId && (

@@ -551,6 +551,19 @@ export class LagrangeClient {
     return res.workspace;
   }
 
+  async updateWorkspaceFolders(
+    workspaceId: string,
+    body: { path?: string; folders?: string[] },
+  ): Promise<{ workspace: Workspace; folders: string[] }> {
+    return this.request<{ workspace: Workspace; folders: string[] }>(
+      `/workspaces/${workspaceId}/folders`,
+      {
+        method: "POST",
+        body: JSON.stringify(body),
+      },
+    );
+  }
+
   async setWorkspaceArchived(workspaceId: string, archived: boolean): Promise<Workspace> {
     const res = await this.request<{ workspace: Workspace }>(`/workspaces/${workspaceId}/archive`, {
       method: "POST",

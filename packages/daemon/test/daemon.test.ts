@@ -10,6 +10,10 @@ import {
 } from "../src/antigravity-transcript";
 import { loadConfig } from "../src/config";
 import { startDaemonServer, type RunningDaemon } from "../src/server";
+import {
+  readAntigravityProjects,
+  updateAntigravityProjectFolders,
+} from "../src/antigravity-index";
 import { copySessionArtifacts, SessionManager } from "../src/session-manager";
 import { Store } from "../src/store";
 
@@ -1473,6 +1477,120 @@ describe("copySessionArtifacts", () => {
       expect(existsSync(path.join(dstDir, ".system_generated"))).toBe(false);
     } finally {
       rmSync(appDataDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("workspace root & Antigravity project folders", () => {
+  test("updateAntigravityProjectFolders reorders, adds, removes, and preserves gitFolder entries", () => {
+    const projDir = path.join(tmpRoot, "agy-projects-update");
+    const dirA = path.join(projDir, "dirA");
+    const dirB = path.join(projDir, "dirB");
+    const dirC = path.join(projDir, "dirC");
+    rmSync(projDir, { recursive: true, force: true });
+    mkdirSync(dirA, { recursive: true });
+    mkdirSync(dirB, { recursive: true });
+    mkdirSync(dirC, { recursive: true });
+
+    try {
+      const jsonPath = path.join(projDir, "proj-1.json");
+      writeFileSync(
+        jsonPath,
+        JSON.stringify({
+          id: "proj-1",
+          name: "Demo",
+          archived: false,
+          projectResources: {
+            resources: [
+              { folderUri: `file:///${dirA.replace(/\\/g, "/")}` },
+              { gitFolder: { folderUri: `file:///${dirB.replace(/\\/g, "/")}` } },
+            ],
+          },
+        }),
+        "utf8",
+      );
+
+      expect(updateAntigravityProjectFolders(dirA, [dirB, dirC], projDir)).toBe(true);
+
+      const projects = readAntigravityProjects(projDir);
+      const updated = projects.get("proj-1");
+      expect(updated?.primaryPath).toBe(path.resolve(dirB));
+      expect(updated?.folderPaths).toEqual([path.resolve(dirB), path.resolve(dirC)]);
+
+      const raw = JSON.parse(readFileSync(jsonPath, "utf8")) as {
+        projectResources: { resources: Array<Record<string, unknown>> };
+      };
+      expect(raw.projectResources.resources[0]).toHaveProperty("gitFolder");
+      expect(raw.projectResources.resources[1]).toHaveProperty("folderUri");
+    } finally {
+      rmSync(projDir, { recursive: true, force: true });
+    }
+  });
+
+  test("POST /workspaces/:id/folders updates workspace root and rejects conflicts or missing dirs", async () => {
+    const suiteDir = path.join(tmpRoot, "workspace-folders-http");
+    const dirA = path.join(suiteDir, "dirA");
+    const dirB = path.join(suiteDir, "dirB");
+    const dirOther = path.join(suiteDir, "dirOther");
+    rmSync(suiteDir, { recursive: true, force: true });
+    mkdirSync(dirA, { recursive: true });
+    mkdirSync(dirB, { recursive: true });
+    mkdirSync(dirOther, { recursive: true });
+    mkdirSync(path.join(suiteDir, "data"), { recursive: true });
+
+    const cfg = loadConfig(path.join(suiteDir, "data"), { port: 0, mock: true });
+    const running = startDaemonServer({ config: cfg, dataDir: path.join(suiteDir, "data") });
+    const url = `http://127.0.0.1:${running.info.port}`;
+    const headers = {
+      Authorization: `Bearer ${running.info.token}`,
+      "Content-Type": "application/json",
+    };
+
+    try {
+      const wsA = (
+        (await (
+          await fetch(`${url}/workspaces`, {
+            method: "POST",
+            headers,
+            body: JSON.stringify({ path: dirA, name: "Alpha" }),
+          })
+        ).json()) as { workspace: { id: string; path: string } }
+      ).workspace;
+      await fetch(`${url}/workspaces`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ path: dirOther, name: "Other" }),
+      });
+
+      const updateRes = await fetch(`${url}/workspaces/${wsA.id}/folders`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ path: dirB }),
+      });
+      expect(updateRes.status).toBe(200);
+      const updated = (await updateRes.json()) as {
+        workspace: { id: string; path: string };
+        folders: string[];
+      };
+      expect(updated.workspace.path).toBe(path.resolve(dirB));
+      expect(updated.folders).toEqual([path.resolve(dirB)]);
+
+      const conflictRes = await fetch(`${url}/workspaces/${wsA.id}/folders`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ path: dirOther }),
+      });
+      expect(conflictRes.status).toBe(409);
+
+      const missingRes = await fetch(`${url}/workspaces/${wsA.id}/folders`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ path: path.join(suiteDir, "does-not-exist") }),
+      });
+      expect(missingRes.status).toBe(400);
+    } finally {
+      await running.stop();
+      rmSync(suiteDir, { recursive: true, force: true });
     }
   });
 });

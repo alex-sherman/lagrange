@@ -1,8 +1,8 @@
 import { Database } from "bun:sqlite";
-import { existsSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { getAntigravityTranscriptMtime } from "./antigravity-transcript";
 import {
   antigravityDataPath,
@@ -170,6 +170,70 @@ export function getAntigravityProjectFoldersForPath(
     }
   }
   return out;
+}
+
+export function updateAntigravityProjectFolders(
+  currentWorkspacePath: string,
+  nextFolders: string[],
+  projDirOverride?: string,
+): boolean {
+  const projDir = projDirOverride ?? geminiPath("config", "projects");
+  if (!existsSync(projDir) || nextFolders.length === 0) {
+    return false;
+  }
+  const targetKey = pathKey(currentWorkspacePath);
+  try {
+    for (const file of readdirSync(projDir)) {
+      if (!file.endsWith(".json")) {
+        continue;
+      }
+      const filePath = path.join(projDir, file);
+      const raw = readJsonFile<Record<string, unknown>>(filePath);
+      if (!raw?.id || raw.sidecar || raw.archived || raw.isArchived) {
+        continue;
+      }
+      const projectResources = (raw.projectResources ?? {}) as {
+        resources?: Array<{ folderUri?: string; gitFolder?: { folderUri?: string } }>;
+      };
+      const existingResources = Array.isArray(projectResources.resources)
+        ? projectResources.resources
+        : [];
+      const existingByKey = new Map<
+        string,
+        { folderUri?: string; gitFolder?: { folderUri?: string } }
+      >();
+      for (const res of existingResources) {
+        const uri = res?.folderUri ?? res?.gitFolder?.folderUri ?? "";
+        const resolved = parseUriToPath(uri);
+        if (resolved) {
+          existingByKey.set(pathKey(resolved), res);
+        }
+      }
+      if (!existingByKey.has(targetKey)) {
+        continue;
+      }
+
+      const nextResources: Array<{ folderUri?: string; gitFolder?: { folderUri?: string } }> = [];
+      const seen = new Set<string>();
+      for (const folder of nextFolders) {
+        const resolved = path.resolve(folder);
+        const key = pathKey(resolved);
+        if (seen.has(key)) {
+          continue;
+        }
+        seen.add(key);
+        const existing = existingByKey.get(key);
+        nextResources.push(existing ?? { folderUri: pathToFileURL(resolved).href });
+      }
+
+      raw.projectResources = { ...projectResources, resources: nextResources };
+      writeFileSync(filePath, `${JSON.stringify(raw, null, 2)}\n`, "utf8");
+      return true;
+    }
+  } catch {
+    // Ignore write errors
+  }
+  return false;
 }
 
 function summaryDbPath(appDataDir: string): string {

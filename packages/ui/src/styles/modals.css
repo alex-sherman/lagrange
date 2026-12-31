@@ -715,6 +715,7 @@
 
 .settings-info-row {
   display: flex;
+  align-items: center;
   gap: 10px;
   font-size: 12px;
   min-width: 0;
@@ -733,6 +734,58 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   min-width: 0;
+  flex: 1;
+}
+
+.settings-folder-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1;
+  min-width: 0;
+}
+
+.settings-folder-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.settings-folder-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.settings-inline-btn {
+  border: 1px solid var(--border-hairline);
+  background: transparent;
+  color: var(--text-muted);
+  border-radius: 5px;
+  padding: 2px 7px;
+  font-size: 11px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.settings-inline-btn:hover:not(:disabled) {
+  color: var(--text-heading);
+  border-color: var(--border-strong);
+  background: var(--bg-hover);
+}
+
+.settings-inline-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.settings-inline-path-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
 }
 
 .settings-mcp-list {

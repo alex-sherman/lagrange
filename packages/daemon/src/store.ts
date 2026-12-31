@@ -363,6 +363,29 @@ export class Store {
     return { ...existing, name: trimmed, updatedAt: now };
   }
 
+  updateWorkspacePath(id: string, rawPath: string): Workspace | null {
+    const existing = this.getWorkspace(id);
+    if (!existing) {
+      return null;
+    }
+    const resolved = path.resolve(rawPath);
+    const conflict = this.db
+      .query<{ id: string }, [string, string]>(
+        "SELECT id FROM workspaces WHERE lower(path) = lower(?) AND id != ?",
+      )
+      .get(resolved, id);
+    if (conflict) {
+      throw new Error("A project already exists for that directory");
+    }
+    const now = Date.now();
+    this.db.run("UPDATE workspaces SET path = ?, updated_at = ? WHERE id = ?", [
+      resolved,
+      now,
+      id,
+    ]);
+    return { ...existing, path: resolved, updatedAt: now };
+  }
+
   setWorkspaceArchived(id: string, archived: boolean): Workspace | null {
     const existing = this.getWorkspace(id);
     if (!existing) {

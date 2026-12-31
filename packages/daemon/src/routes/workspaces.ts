@@ -1,6 +1,7 @@
-import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import type { GitFileSection, Workspace } from "@lagrange/shared";
+import { errorMessage, type GitFileSection, type Workspace } from "@lagrange/shared";
+import { updateAntigravityProjectFolders } from "../antigravity-index";
 import { saveConfigPatch } from "../config";
 import {
   checkoutJjCommit,
@@ -175,6 +176,80 @@ export async function handleWorkspaceRoutes(
     const updated = store.renameWorkspace(workspaceId, name)!;
     broadcast({ type: "workspace_updated", workspace: updated });
     return json({ workspace: updated });
+  }
+
+  // /workspaces/:id/folders
+  if (parts[2] === "folders" && parts.length === 3 && req.method === "POST") {
+    const body = (await req.json().catch(() => ({}))) as { path?: string; folders?: unknown };
+    const hasPath = typeof body.path === "string" && body.path.trim().length > 0;
+    const hasFolders = Array.isArray(body.folders);
+    if (!hasPath && !hasFolders) {
+      return json({ error: "path or folders is required" }, 400);
+    }
+
+    const nextPath = hasPath ? path.resolve(body.path!.trim()) : workspace.path;
+    if (!existsSync(nextPath) || !statSync(nextPath).isDirectory()) {
+      return json({ error: `Directory does not exist: ${nextPath}` }, 400);
+    }
+
+    const oldPath = workspace.path;
+    const oldRoots = ctx.resolveWorkspaceScanRoots(oldPath);
+
+    let normalizedFolders: string[] | null = null;
+    if (hasFolders) {
+      const seen = new Set<string>([pathKey(nextPath)]);
+      normalizedFolders = [nextPath];
+      for (const item of body.folders as unknown[]) {
+        if (typeof item !== "string" || !item.trim()) {
+          continue;
+        }
+        const resolved = path.resolve(item.trim());
+        if (!existsSync(resolved) || !statSync(resolved).isDirectory()) {
+          return json({ error: `Directory does not exist: ${resolved}` }, 400);
+        }
+        const key = pathKey(resolved);
+        if (!seen.has(key)) {
+          seen.add(key);
+          normalizedFolders.push(resolved);
+        }
+      }
+    }
+
+    let updated = workspace;
+    const pathChanged = pathKey(nextPath) !== pathKey(oldPath);
+    if (pathChanged) {
+      try {
+        updated = store.updateWorkspacePath(workspaceId, nextPath)!;
+      } catch (err) {
+        return json({ error: errorMessage(err) }, 409);
+      }
+      if (config.workspaceOrder.length > 0) {
+        const oldKey = pathKey(oldPath);
+        const nextOrder = config.workspaceOrder.map((p) => (pathKey(p) === oldKey ? updated.path : p));
+        config.workspaceOrder = nextOrder;
+        saveConfigPatch(ctx.dataDir, { workspaceOrder: nextOrder });
+      }
+    }
+
+    if (!config.mock) {
+      if (normalizedFolders) {
+        updateAntigravityProjectFolders(oldPath, normalizedFolders);
+      } else if (pathChanged) {
+        const nextAgyFolders = [
+          updated.path,
+          ...oldRoots.filter((p) => pathKey(p) !== pathKey(oldPath) && pathKey(p) !== pathKey(updated.path)),
+        ];
+        updateAntigravityProjectFolders(oldPath, nextAgyFolders);
+      }
+    }
+
+    const nextRoots = ctx.resolveWorkspaceScanRoots(updated.path);
+    invalidateRepoDiscoveryCache([...oldRoots, ...nextRoots]);
+    if (!config.mock) {
+      void ctx.refreshWorkspaceVcs(workspaceId);
+    }
+    broadcast({ type: "workspace_updated", workspace: updated });
+    return json({ workspace: updated, folders: nextRoots });
   }
 
   // /workspaces/:id/archive
