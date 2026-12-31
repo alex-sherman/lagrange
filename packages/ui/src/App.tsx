@@ -579,7 +579,10 @@ function AppInner({ platform }: AppProps) {
   const scrollKeysEnabled = !modalMode && shouldAutoFocusComposer && !reviewVisible;
 
   const activeBackdropUrl =
-    daemon.client && ws.activeWorkspace?.backdropUpdatedAt && backdropOpacity > 0
+    daemon.client &&
+    (ws.activeSession || ws.draftWorkspaceId) &&
+    ws.activeWorkspace?.backdropUpdatedAt &&
+    backdropOpacity > 0
       ? daemon.client.getWorkspaceBackdropUrl(
           ws.activeWorkspace.id,
           ws.activeWorkspace.backdropUpdatedAt,
