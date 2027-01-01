@@ -588,6 +588,40 @@
   flex-wrap: wrap;
 }
 
+.composer-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+.composer-send-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 7px;
+  background: var(--btn-primary-bg);
+  border: 1px solid var(--btn-primary-border);
+  color: var(--btn-primary-fg);
+  box-shadow: var(--specular-top);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 80ms ease-out, border-color 80ms ease-out, opacity 80ms ease-out;
+}
+
+.composer-send-btn:hover:not(:disabled) {
+  background: var(--btn-primary-hover);
+}
+
+.composer-send-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
 .context-ring {
   position: relative;
   display: inline-flex;

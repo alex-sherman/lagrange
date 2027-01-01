@@ -12,6 +12,7 @@ import {
   type Workspace,
   type WorkspaceWorktree,
 } from "@lagrange/shared";
+import { usePlatform } from "../platform";
 import { handleScrollKey, isTypingTarget } from "../utils";
 import { buildTimeline } from "./chat-timeline";
 import {
@@ -619,6 +620,8 @@ export function ChatView({
   contextSoftLimit,
   resolveImageSrc,
 }: ChatViewProps) {
+  const platform = usePlatform();
+  const isMobile = platform.kind === "mobile";
   const draftKey = getComposerDraftKey(session);
   const [text, setText] = useState(() => loadComposerDraft(draftKey).text);
   const [attachments, setAttachments] = useState<PromptAttachment[]>(
@@ -1074,12 +1077,12 @@ export function ChatView({
               ref={composerRef}
               rows={1}
               className="composer-textarea"
-              enterKeyHint="send"
+              enterKeyHint={isMobile ? "enter" : "send"}
               value={text}
               onChange={(e) => updateText(e.target.value)}
               onPaste={handlePaste}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey) {
+                if (!isMobile && e.key === "Enter" && !e.shiftKey) {
                   e.preventDefault();
                   void submit();
                 }
@@ -1119,12 +1122,42 @@ export function ChatView({
                 )}
               </div>
 
-              {session.contextUsage && session.contextUsage.size > 0 && (
-                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                  <ContextUsageRing
-                    usage={session.contextUsage}
-                    softLimit={contextSoftLimit}
-                  />
+              {(isMobile || (session.contextUsage && session.contextUsage.size > 0)) && (
+                <div className="composer-right">
+                  {session.contextUsage && session.contextUsage.size > 0 && (
+                    <ContextUsageRing
+                      usage={session.contextUsage}
+                      softLimit={contextSoftLimit}
+                    />
+                  )}
+                  {isMobile && (
+                    <button
+                      type="button"
+                      className="composer-send-btn"
+                      aria-label="Send message"
+                      disabled={
+                        sending ||
+                        (!text.trim() && attachments.length === 0 && reviewComments.length === 0)
+                      }
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => void submit()}
+                    >
+                      <svg
+                        width="15"
+                        height="15"
+                        viewBox="0 0 16 16"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.9"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        <path d="M3 8h10" />
+                        <path d="M9 4l4 4-4 4" />
+                      </svg>
+                    </button>
+                  )}
                 </div>
               )}
             </div>
