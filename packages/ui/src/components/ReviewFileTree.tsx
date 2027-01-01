@@ -1,6 +1,5 @@
 import type React from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { GitRepoSummary } from "@lagrange/shared";
 import { useClickOutside } from "../utils";
 import {
   statusClass,
@@ -89,7 +88,7 @@ interface ReviewFileTreeProps {
   className?: string;
   style?: React.CSSProperties;
   ariaHidden?: boolean;
-  repoTrees: Array<{ repo: GitRepoSummary; nodes: DiffTreeNode[] }>;
+  nodes: DiffTreeNode[];
   focusedIdx: number;
   collapsedDirs: Record<string, boolean>;
   commentsByFile: Map<string, ReviewComment[]>;
@@ -121,7 +120,7 @@ export function ReviewFileTree({
   className,
   style,
   ariaHidden,
-  repoTrees,
+  nodes,
   focusedIdx,
   collapsedDirs,
   commentsByFile,
@@ -209,22 +208,10 @@ export function ReviewFileTree({
       aria-hidden={ariaHidden || undefined}
     >
       <div className="review-tree-files">
-        {repoTrees.length === 0 ? (
+        {nodes.length === 0 ? (
           <div className="review-tree-empty">No changed files</div>
         ) : (
-          repoTrees.map(({ repo, nodes }) => (
-            <div key={repo.id} className="review-tree-repo">
-              {repoTrees.length > 1 && (
-                <div className="review-tree-repo-head" title={repo.absPath}>
-                  <span className="review-tree-name">
-                    {repo.relPath === "." ? repo.name : repo.relPath}
-                  </span>
-                  <span className="review-tree-count">{repo.changedCount}</span>
-                </div>
-              )}
-              {renderNodes(nodes, 0)}
-            </div>
-          ))
+          renderNodes(nodes, 0)
         )}
       </div>
 

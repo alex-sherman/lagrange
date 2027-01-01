@@ -333,8 +333,30 @@
 }
 
 .review-toolbar-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
   font-size: 12.5px;
   color: var(--text-muted);
+}
+
+.review-repo-select {
+  background: var(--bg-card);
+  border: 1px solid var(--border-hairline);
+  border-radius: 6px;
+  color: var(--text-heading);
+  font-size: 12px;
+  font-weight: 500;
+  padding: 3px 8px;
+  max-width: 240px;
+  cursor: pointer;
+}
+
+.review-repo-select:hover,
+.review-repo-select:focus {
+  border-color: var(--border-strong);
+  outline: none;
 }
 
 .review-toolbar-actions {
@@ -469,7 +491,7 @@
   padding: 8px 6px 12px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 1px;
 }
 
 .review-tree-empty {
@@ -638,30 +660,6 @@
 
 .review-view.compact .review-tree.dragging {
   transition: none;
-}
-
-.review-tree-repo {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-}
-
-.review-tree-repo-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  padding: 4px 8px;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--text-muted);
-}
-
-.review-tree-count {
-  font-size: 11px;
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
-  color: var(--text-muted);
 }
 
 .review-tree-dir,

@@ -54,6 +54,7 @@ export const ReviewView = memo(function ReviewView({
 }: ReviewViewProps) {
   const platform = usePlatform();
   const [repos, setRepos] = useState<GitRepoSummary[]>([]);
+  const [selectedRepoId, setSelectedRepoId] = useState<string | null>(null);
   const [loadingRepos, setLoadingRepos] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [diffsByKey, setDiffsByKey] = useState<Record<string, DiffEntryState>>({});
@@ -132,6 +133,9 @@ export const ReviewView = memo(function ReviewView({
         );
         if (reqId === reqIdRef.current) {
           setRepos(data);
+          setSelectedRepoId((prev) =>
+            prev && data.some((r) => r.id === prev) ? prev : (data[0]?.id ?? null),
+          );
           setDiffsByKey({});
         }
       } catch (err) {
@@ -148,6 +152,7 @@ export const ReviewView = memo(function ReviewView({
   );
 
   useEffect(() => {
+    setSelectedRepoId(null);
     setSelectedRev(null);
     setLogScope("stack");
     setLogCommits([]);
@@ -158,17 +163,44 @@ export const ReviewView = memo(function ReviewView({
     void loadRepos();
   }, [loadRepos]);
 
-  const primaryJjRepo = useMemo(
-    () => repos.find((r) => r.vcs === "jj") ?? null,
-    [repos],
-  );
+  const activeRepo = useMemo(() => {
+    if (repos.length === 0) {
+      return null;
+    }
+    if (selectedRepoId) {
+      const match = repos.find((r) => r.id === selectedRepoId);
+      if (match) {
+        return match;
+      }
+    }
+    return repos[0] ?? null;
+  }, [repos, selectedRepoId]);
+
+  const activeJjRepo = activeRepo?.vcs === "jj" ? activeRepo : null;
+
+  const handleSelectRepo = useCallback((repoId: string) => {
+    setSelectedRepoId(repoId);
+    setSelectedRev(null);
+    setLogScope("stack");
+    setLogCommits([]);
+    setLogHasMore(false);
+    setFocusedIdx(0);
+    setCollapsedDirs({});
+    if (feedScrollRef.current) {
+      feedScrollRef.current.scrollTop = 0;
+    }
+  }, []);
 
   useEffect(() => {
-    if (!primaryJjRepo) {
+    if (!activeJjRepo) {
+      logReqIdRef.current += 1;
+      setLogCommits([]);
+      setLogHasMore(false);
+      setLoadingLog(false);
       return;
     }
-    void loadLog(primaryJjRepo.absPath, logScope, 0);
-  }, [primaryJjRepo?.absPath, logScope, loadLog]);
+    void loadLog(activeJjRepo.absPath, logScope, 0);
+  }, [activeJjRepo?.absPath, logScope, loadLog]);
 
   const graphLayout = useMemo(() => computeCommitGraph(logCommits), [logCommits]);
   const selectedCommit = useMemo(
@@ -177,7 +209,7 @@ export const ReviewView = memo(function ReviewView({
   );
 
   const canCommitJj = useMemo(() => {
-    if (!primaryJjRepo) {
+    if (!activeJjRepo) {
       return false;
     }
     if (selectedCommit) {
@@ -188,55 +220,55 @@ export const ReviewView = memo(function ReviewView({
         !selectedCommit.bookmarks.includes("master")
       );
     }
-    return primaryJjRepo.isDirty;
-  }, [primaryJjRepo, selectedCommit]);
+    return activeJjRepo.isDirty;
+  }, [activeJjRepo, selectedCommit]);
 
   const handleCommitToMain = useCallback(async () => {
-    if (!primaryJjRepo || committing) {
+    if (!activeJjRepo || committing) {
       return;
     }
     setCommitting(true);
     setErrorMsg(null);
     try {
-      await client.commitJjToMain(workspace.id, primaryJjRepo.absPath, selectedRev ?? undefined);
+      await client.commitJjToMain(workspace.id, activeJjRepo.absPath, selectedRev ?? undefined);
       setSelectedRev(null);
       setUncommittedOnly(false);
       void loadRepos(true);
-      void loadLog(primaryJjRepo.absPath, logScope, 0);
+      void loadLog(activeJjRepo.absPath, logScope, 0);
     } catch (err) {
       setErrorMsg(errorMessage(err));
       void loadRepos(true);
-      void loadLog(primaryJjRepo.absPath, logScope, 0);
+      void loadLog(activeJjRepo.absPath, logScope, 0);
     } finally {
       setCommitting(false);
     }
-  }, [primaryJjRepo, committing, client, workspace.id, selectedRev, loadRepos, loadLog, logScope]);
+  }, [activeJjRepo, committing, client, workspace.id, selectedRev, loadRepos, loadLog, logScope]);
 
   const handleCheckoutCommit = useCallback(
     async (commitId: string) => {
-      if (!primaryJjRepo || committing) {
+      if (!activeJjRepo || committing) {
         return;
       }
       setCommitting(true);
       setErrorMsg(null);
       try {
-        await client.checkoutJjCommit(workspace.id, primaryJjRepo.absPath, commitId);
+        await client.checkoutJjCommit(workspace.id, activeJjRepo.absPath, commitId);
         setSelectedRev(null);
         setUncommittedOnly(false);
         void loadRepos(true);
-        void loadLog(primaryJjRepo.absPath, logScope, 0);
+        void loadLog(activeJjRepo.absPath, logScope, 0);
       } catch (err) {
         setErrorMsg(errorMessage(err));
       } finally {
         setCommitting(false);
       }
     },
-    [primaryJjRepo, committing, client, workspace.id, loadRepos, loadLog, logScope],
+    [activeJjRepo, committing, client, workspace.id, loadRepos, loadLog, logScope],
   );
 
   const handleRebaseCommit = useCallback(
     async (sourceCommitId: string, destCommitId: string) => {
-      if (!primaryJjRepo || committing) {
+      if (!activeJjRepo || committing) {
         return;
       }
       setCommitting(true);
@@ -244,86 +276,75 @@ export const ReviewView = memo(function ReviewView({
       try {
         await client.rebaseJjCommit(
           workspace.id,
-          primaryJjRepo.absPath,
+          activeJjRepo.absPath,
           sourceCommitId,
           destCommitId,
         );
         void loadRepos(true);
-        void loadLog(primaryJjRepo.absPath, logScope, 0);
+        void loadLog(activeJjRepo.absPath, logScope, 0);
       } catch (err) {
         setErrorMsg(errorMessage(err));
         void loadRepos(true);
-        void loadLog(primaryJjRepo.absPath, logScope, 0);
+        void loadLog(activeJjRepo.absPath, logScope, 0);
       } finally {
         setCommitting(false);
       }
     },
-    [primaryJjRepo, committing, client, workspace.id, loadRepos, loadLog, logScope],
+    [activeJjRepo, committing, client, workspace.id, loadRepos, loadLog, logScope],
   );
 
   const handleAbandonCommit = useCallback(
     async (commitId: string) => {
-      if (!primaryJjRepo || committing) {
+      if (!activeJjRepo || committing) {
         return;
       }
       setCommitting(true);
       setErrorMsg(null);
       try {
-        await client.abandonJjCommit(workspace.id, primaryJjRepo.absPath, commitId);
+        await client.abandonJjCommit(workspace.id, activeJjRepo.absPath, commitId);
         setSelectedRev((prev) => (prev === commitId ? null : prev));
         void loadRepos(true);
-        void loadLog(primaryJjRepo.absPath, logScope, 0);
+        void loadLog(activeJjRepo.absPath, logScope, 0);
       } catch (err) {
         setErrorMsg(errorMessage(err));
         void loadRepos(true);
-        void loadLog(primaryJjRepo.absPath, logScope, 0);
+        void loadLog(activeJjRepo.absPath, logScope, 0);
       } finally {
         setCommitting(false);
       }
     },
-    [primaryJjRepo, committing, client, workspace.id, loadRepos, loadLog, logScope],
+    [activeJjRepo, committing, client, workspace.id, loadRepos, loadLog, logScope],
   );
 
   const handleForgetWorkspace = useCallback(
     async (workspaceName: string) => {
-      if (!primaryJjRepo || committing) {
+      if (!activeJjRepo || committing) {
         return;
       }
       setCommitting(true);
       setErrorMsg(null);
       try {
-        await client.forgetJjWorkspace(workspace.id, primaryJjRepo.absPath, workspaceName);
+        await client.forgetJjWorkspace(workspace.id, activeJjRepo.absPath, workspaceName);
         void loadRepos(true);
-        void loadLog(primaryJjRepo.absPath, logScope, 0);
+        void loadLog(activeJjRepo.absPath, logScope, 0);
       } catch (err) {
         setErrorMsg(errorMessage(err));
         void loadRepos(true);
-        void loadLog(primaryJjRepo.absPath, logScope, 0);
+        void loadLog(activeJjRepo.absPath, logScope, 0);
       } finally {
         setCommitting(false);
       }
     },
-    [primaryJjRepo, committing, client, workspace.id, loadRepos, loadLog, logScope],
+    [activeJjRepo, committing, client, workspace.id, loadRepos, loadLog, logScope],
   );
 
-  const visibleRepos = useMemo(() => repos.filter((r) => r.isDirty), [repos]);
-
-  const { repoTrees, flatFiles } = useMemo(() => {
-    const trees: Array<{
-      repo: GitRepoSummary;
-      nodes: DiffTreeNode[];
-      files: FlatFileItem[];
-      startIdx: number;
-    }> = [];
-    const all: FlatFileItem[] = [];
-    for (const repo of visibleRepos) {
-      const startIdx = all.length;
-      const { nodes, files } = buildRepoFileTree(repo, startIdx);
-      trees.push({ repo, nodes, files, startIdx });
-      all.push(...files);
+  const { treeNodes, flatFiles } = useMemo(() => {
+    if (!activeRepo || !activeRepo.isDirty) {
+      return { treeNodes: [] as DiffTreeNode[], flatFiles: [] as FlatFileItem[] };
     }
-    return { repoTrees: trees, flatFiles: all };
-  }, [visibleRepos]);
+    const { nodes, files } = buildRepoFileTree(activeRepo, 0);
+    return { treeNodes: nodes, flatFiles: files };
+  }, [activeRepo]);
 
   flatFilesByKeyRef.current = useMemo(
     () => new Map(flatFiles.map((item) => [item.key, item])),
@@ -734,7 +755,7 @@ export const ReviewView = memo(function ReviewView({
       }
 
       if ((e.ctrlKey || e.metaKey) && e.altKey && !e.shiftKey && e.key.toLowerCase() === "m") {
-        if (!primaryJjRepo || !canCommitJj || committing || loadingRepos) {
+        if (!activeJjRepo || !canCommitJj || committing || loadingRepos) {
           return;
         }
         e.preventDefault();
@@ -799,8 +820,8 @@ export const ReviewView = memo(function ReviewView({
       } else if (e.key === "r") {
         e.preventDefault();
         void loadRepos(true);
-        if (primaryJjRepo) {
-          void loadLog(primaryJjRepo.absPath, logScope, 0);
+        if (activeJjRepo) {
+          void loadLog(activeJjRepo.absPath, logScope, 0);
         }
       } else if (e.key === "u") {
         e.preventDefault();
@@ -846,7 +867,7 @@ export const ReviewView = memo(function ReviewView({
     toggleAllCollapsed,
     loadRepos,
     loadLog,
-    primaryJjRepo,
+    activeJjRepo,
     canCommitJj,
     committing,
     loadingRepos,
@@ -863,7 +884,7 @@ export const ReviewView = memo(function ReviewView({
     onClose,
   ]);
 
-  const hasCommitLog = Boolean(primaryJjRepo && logCommits.length > 0);
+  const hasCommitLog = Boolean(activeJjRepo && logCommits.length > 0);
   const canShowSidebar = flatFiles.length > 0 || hasCommitLog;
 
   const treeDrawerWidth =
@@ -885,17 +906,41 @@ export const ReviewView = memo(function ReviewView({
     return () => onTreeOpenChange?.(false);
   }, [onTreeOpenChange]);
 
+  const fileCountLabel = `${flatFiles.length} changed ${flatFiles.length === 1 ? "file" : "files"}`;
+  const summaryText = loadingRepos
+    ? repos.length > 1
+      ? "Scanning..."
+      : "Scanning repositories..."
+    : selectedCommit
+      ? `${selectedCommit.changeId}: ${fileCountLabel}`
+      : flatFiles.length === 0
+        ? repos.length > 1
+          ? "Clean"
+          : "Working tree clean"
+        : fileCountLabel;
+
   return (
     <div className={`review-view${compact ? " compact" : ""}`}>
       <div className="review-toolbar">
         <div className="review-toolbar-summary">
-          {loadingRepos
-            ? "Scanning repositories..."
-            : selectedCommit
-              ? `${selectedCommit.changeId}: ${flatFiles.length} changed ${flatFiles.length === 1 ? "file" : "files"}`
-              : flatFiles.length === 0
-                ? "Working tree clean"
-                : `${flatFiles.length} changed ${flatFiles.length === 1 ? "file" : "files"} across ${visibleRepos.length} ${visibleRepos.length === 1 ? "repo" : "repos"}`}
+          {repos.length > 1 && activeRepo && (
+            <select
+              className="review-repo-select"
+              aria-label="Repository"
+              value={activeRepo.id}
+              onChange={(e) => handleSelectRepo(e.target.value)}
+            >
+              {repos.map((r) => {
+                const label = r.relPath === "." ? r.name : r.relPath;
+                return (
+                  <option key={r.id} value={r.id}>
+                    {r.changedCount > 0 ? `${label} (${r.changedCount})` : label}
+                  </option>
+                );
+              })}
+            </select>
+          )}
+          <span>{summaryText}</span>
         </div>
         <div className="review-toolbar-actions">
           {!hasCommitLog && (
@@ -936,11 +981,11 @@ export const ReviewView = memo(function ReviewView({
               </button>
             </>
           )}
-          {primaryJjRepo && canCommitJj && (
+          {activeJjRepo && canCommitJj && (
             <button
               type="button"
               className="secondary-btn"
-              title={`Rebase ${selectedCommit ? selectedCommit.changeId : "@"} onto ${primaryJjRepo.baseBranch ?? "main"}, move bookmark, push, and update (Ctrl+Alt+M)`}
+              title={`Rebase ${selectedCommit ? selectedCommit.changeId : "@"} onto ${activeJjRepo.baseBranch ?? "main"}, move bookmark, push, and update (Ctrl+Alt+M)`}
               onClick={() => void handleCommitToMain()}
               disabled={committing || loadingRepos}
             >
@@ -950,7 +995,12 @@ export const ReviewView = memo(function ReviewView({
           <button
             type="button"
             className="secondary-btn"
-            onClick={() => void loadRepos(true)}
+            onClick={() => {
+              void loadRepos(true);
+              if (activeJjRepo) {
+                void loadLog(activeJjRepo.absPath, logScope, 0);
+              }
+            }}
             disabled={loadingRepos}
           >
             Refresh
@@ -988,7 +1038,7 @@ export const ReviewView = memo(function ReviewView({
                 : undefined
             }
             ariaHidden={compact && !treeOpen}
-            repoTrees={repoTrees}
+            nodes={treeNodes}
             focusedIdx={focusedIdx}
             collapsedDirs={collapsedDirs}
             commentsByFile={commentsByFile}
@@ -997,7 +1047,7 @@ export const ReviewView = memo(function ReviewView({
             }
             onSelectFile={jumpToFile}
             commitLog={
-              primaryJjRepo && logCommits.length > 0
+              activeJjRepo && logCommits.length > 0
                 ? {
                     rows: graphLayout.rows,
                     laneCount: graphLayout.laneCount,
@@ -1033,7 +1083,7 @@ export const ReviewView = memo(function ReviewView({
                     onSelectSession: onSelectSessionId,
                     onSetScope: setLogScope,
                     onLoadMore: () =>
-                      void loadLog(primaryJjRepo.absPath, "history", logCommits.length),
+                      void loadLog(activeJjRepo.absPath, "history", logCommits.length),
                   }
                 : undefined
             }
@@ -1047,12 +1097,16 @@ export const ReviewView = memo(function ReviewView({
             </div>
           )}
 
-          {visibleRepos.length === 0 && !errorMsg && (
+          {flatFiles.length === 0 && !errorMsg && (
             <div className="empty-state">
               <div>
                 {loadingRepos
                   ? "Scanning repositories..."
-                  : "All discovered repositories are clean."}
+                  : selectedCommit
+                    ? "No file changes in this commit."
+                    : activeRepo
+                      ? "Working tree is clean."
+                      : "All discovered repositories are clean."}
               </div>
               {!compact && (
                 <div style={{ fontSize: 12 }}>
@@ -1062,26 +1116,27 @@ export const ReviewView = memo(function ReviewView({
             </div>
           )}
 
-          {repoTrees.map(({ repo, files, startIdx }) => (
-            <section key={repo.id} className="review-repo-group">
+          {activeRepo && flatFiles.length > 0 && (
+            <section key={activeRepo.id} className="review-repo-group">
               <div className="review-repo-banner">
-                <div className="repo-name" title={repo.absPath}>
-                  {repo.relPath === "." ? repo.name : repo.relPath}
+                <div className="repo-name" title={activeRepo.absPath}>
+                  {activeRepo.relPath === "." ? activeRepo.name : activeRepo.relPath}
                 </div>
                 <div className="repo-badges">
-                  {repo.vcs === "jj" && <span className="pill jj">jj</span>}
-                  {repo.isSubmodule && <span className="pill sub">sub</span>}
+                  {activeRepo.vcs === "jj" && <span className="pill jj">jj</span>}
+                  {activeRepo.isSubmodule && <span className="pill sub">sub</span>}
                   <span className="pill">
-                    {repo.baseBranch ? `${repo.branch} vs ${repo.baseBranch}` : repo.branch}
+                    {activeRepo.baseBranch
+                      ? `${activeRepo.branch} vs ${activeRepo.baseBranch}`
+                      : activeRepo.branch}
                   </span>
-                  <span className="pill green">{repo.changedCount}</span>
+                  <span className="pill green">{activeRepo.changedCount}</span>
                 </div>
               </div>
 
-              {files.map(({ file, key }, i) => {
+              {flatFiles.map(({ file, key }, fileIdx) => {
                 const displayPath =
-                  repo.relPath === "." ? file.path : `${repo.relPath}/${file.path}`;
-                const fileIdx = startIdx + i;
+                  activeRepo.relPath === "." ? file.path : `${activeRepo.relPath}/${file.path}`;
                 const fileComments = commentsByFile.get(key) ?? EMPTY_COMMENTS;
                 const cardDraftTarget = draftTarget?.fileKey === key ? draftTarget : null;
                 const cardEditingCommentId =
@@ -1095,26 +1150,26 @@ export const ReviewView = memo(function ReviewView({
                   showImageDiff && !isAdded
                     ? client.getGitFileBlobUrl(
                         workspace.id,
-                        repo.absPath,
+                        activeRepo.absPath,
                         file.path,
                         "before",
                         file.section,
                         file.oldPath,
-                        repo.baseRev,
-                        repo.rev,
+                        activeRepo.baseRev,
+                        activeRepo.rev,
                       )
                     : null;
                 const afterImageUrl =
                   showImageDiff && !isDeleted
                     ? client.getGitFileBlobUrl(
                         workspace.id,
-                        repo.absPath,
+                        activeRepo.absPath,
                         file.path,
                         "after",
                         file.section,
                         file.oldPath,
-                        repo.baseRev,
-                        repo.rev,
+                        activeRepo.baseRev,
+                        activeRepo.rev,
                       )
                     : null;
                 return (
@@ -1148,7 +1203,7 @@ export const ReviewView = memo(function ReviewView({
                 );
               })}
             </section>
-          ))}
+          )}
         </div>
       </div>
     </div>
