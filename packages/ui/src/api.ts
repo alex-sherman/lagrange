@@ -331,6 +331,34 @@ export class LagrangeClient {
     return res.workspace;
   }
 
+  getWorkspaceIconUrl(workspaceId: string, updatedAt: number): string {
+    return `${this.baseUrl}/workspaces/${encodeURIComponent(workspaceId)}/icon?token=${encodeURIComponent(this.connection.token)}&v=${encodeURIComponent(String(updatedAt))}`;
+  }
+
+  async uploadWorkspaceIcon(
+    workspaceId: string,
+    mimeType: string,
+    dataBase64: string,
+    mask?: boolean,
+  ): Promise<Workspace> {
+    const res = await this.request<{ workspace: Workspace }>(
+      `/workspaces/${encodeURIComponent(workspaceId)}/icon`,
+      {
+        method: "PUT",
+        body: JSON.stringify({ mimeType, data: dataBase64, ...(mask !== undefined ? { mask } : {}) }),
+      },
+    );
+    return res.workspace;
+  }
+
+  async deleteWorkspaceIcon(workspaceId: string): Promise<Workspace> {
+    const res = await this.request<{ workspace: Workspace }>(
+      `/workspaces/${encodeURIComponent(workspaceId)}/icon`,
+      { method: "DELETE" },
+    );
+    return res.workspace;
+  }
+
   async reorderWorkspaces(workspaceIds: string[]): Promise<Workspace[]> {
     const res = await this.request<{ workspaces: Workspace[] }>("/workspaces/order", {
       method: "POST",

@@ -19,32 +19,74 @@ import { listProjectActionRuns, readProjectActions, resolveActionRoot, runProjec
 import { pathKey } from "../utils";
 import type { RouteContext } from "./types";
 
-const BACKDROP_MIME_TO_EXT: Record<string, string> = {
+const RASTER_IMAGE_MIME_TO_EXT: Record<string, string> = {
   "image/jpeg": ".jpg",
   "image/jpg": ".jpg",
   "image/png": ".png",
   "image/webp": ".webp",
   "image/avif": ".avif",
 };
-const BACKDROP_EXT_TO_MIME: Record<string, string> = {
+const RASTER_IMAGE_EXT_TO_MIME: Record<string, string> = {
   ".jpg": "image/jpeg",
   ".png": "image/png",
   ".webp": "image/webp",
   ".avif": "image/avif",
 };
-const MAX_BACKDROP_BYTES = 15 * 1024 * 1024;
+const ICON_IMAGE_MIME_TO_EXT: Record<string, string> = {
+  ...RASTER_IMAGE_MIME_TO_EXT,
+  "image/svg+xml": ".svg",
+};
+const ICON_IMAGE_EXT_TO_MIME: Record<string, string> = {
+  ...RASTER_IMAGE_EXT_TO_MIME,
+  ".svg": "image/svg+xml",
+};
 
-function backdropsDir(dataDir: string): string {
-  return path.join(dataDir, "backdrops");
+type WorkspaceImageKind = "backdrop" | "icon";
+
+const WORKSPACE_IMAGE_CONFIG: Record<
+  WorkspaceImageKind,
+  {
+    dirName: string;
+    maxBytes: number;
+    maxLabel: string;
+    label: string;
+    mimeToExt: Record<string, string>;
+    extToMime: Record<string, string>;
+    supportedLabel: string;
+  }
+> = {
+  backdrop: {
+    dirName: "backdrops",
+    maxBytes: 15 * 1024 * 1024,
+    maxLabel: "15 MB",
+    label: "Backdrop",
+    mimeToExt: RASTER_IMAGE_MIME_TO_EXT,
+    extToMime: RASTER_IMAGE_EXT_TO_MIME,
+    supportedLabel: "JPEG, PNG, WebP, or AVIF",
+  },
+  icon: {
+    dirName: "icons",
+    maxBytes: 5 * 1024 * 1024,
+    maxLabel: "5 MB",
+    label: "Icon",
+    mimeToExt: ICON_IMAGE_MIME_TO_EXT,
+    extToMime: ICON_IMAGE_EXT_TO_MIME,
+    supportedLabel: "JPEG, PNG, WebP, AVIF, or SVG",
+  },
+};
+
+function workspaceImageDir(dataDir: string, kind: WorkspaceImageKind): string {
+  return path.join(dataDir, WORKSPACE_IMAGE_CONFIG[kind].dirName);
 }
 
-function findWorkspaceBackdropFile(
+function findWorkspaceImageFile(
   dataDir: string,
+  kind: WorkspaceImageKind,
   workspaceId: string,
 ): { filePath: string; mimeType: string } | null {
-  const dir = backdropsDir(dataDir);
+  const dir = workspaceImageDir(dataDir, kind);
   const safeId = path.basename(workspaceId);
-  for (const [ext, mimeType] of Object.entries(BACKDROP_EXT_TO_MIME)) {
+  for (const [ext, mimeType] of Object.entries(WORKSPACE_IMAGE_CONFIG[kind].extToMime)) {
     const candidate = path.join(dir, `${safeId}${ext}`);
     if (existsSync(candidate)) {
       return { filePath: candidate, mimeType };
@@ -53,10 +95,10 @@ function findWorkspaceBackdropFile(
   return null;
 }
 
-function removeWorkspaceBackdropFiles(dataDir: string, workspaceId: string): void {
-  const dir = backdropsDir(dataDir);
+function removeWorkspaceImageFiles(dataDir: string, kind: WorkspaceImageKind, workspaceId: string): void {
+  const dir = workspaceImageDir(dataDir, kind);
   const safeId = path.basename(workspaceId);
-  for (const ext of Object.keys(BACKDROP_EXT_TO_MIME)) {
+  for (const ext of Object.keys(WORKSPACE_IMAGE_CONFIG[kind].extToMime)) {
     const candidate = path.join(dir, `${safeId}${ext}`);
     try {
       if (existsSync(candidate)) {
@@ -159,7 +201,8 @@ export async function handleWorkspaceRoutes(
       sessions.deleteSession(s.id, true);
     }
     store.deleteWorkspace(workspaceId);
-    removeWorkspaceBackdropFiles(ctx.dataDir, workspaceId);
+    removeWorkspaceImageFiles(ctx.dataDir, "backdrop", workspaceId);
+    removeWorkspaceImageFiles(ctx.dataDir, "icon", workspaceId);
     invalidateRepoDiscoveryCache(ctx.resolveWorkspaceScanRoots(workspace.path));
     ctx.vcsStatusByWorkspace.delete(workspaceId);
     broadcast({ type: "workspace_deleted", workspaceId });
@@ -261,28 +304,37 @@ export async function handleWorkspaceRoutes(
     return json({ workspace: updated });
   }
 
-  // /workspaces/:id/backdrop
-  if (parts[2] === "backdrop" && parts.length === 3) {
+  // /workspaces/:id/backdrop or /workspaces/:id/icon
+  if ((parts[2] === "backdrop" || parts[2] === "icon") && parts.length === 3) {
+    const kind: WorkspaceImageKind = parts[2];
+    const imageCfg = WORKSPACE_IMAGE_CONFIG[kind];
+
     if (req.method === "GET") {
-      const found = findWorkspaceBackdropFile(ctx.dataDir, workspaceId);
+      const found = findWorkspaceImageFile(ctx.dataDir, kind, workspaceId);
       if (!found) {
-        return json({ error: "Backdrop not found" }, 404);
+        return json({ error: `${imageCfg.label} not found` }, 404);
       }
       const data = readFileSync(found.filePath);
-      return new Response(new Uint8Array(data), {
-        headers: {
-          "Content-Type": found.mimeType,
-          "Cache-Control": "private, max-age=31536000, immutable",
-          "X-Content-Type-Options": "nosniff",
-        },
-      });
+      const headers: Record<string, string> = {
+        "Content-Type": found.mimeType,
+        "Cache-Control": "private, max-age=31536000, immutable",
+        "X-Content-Type-Options": "nosniff",
+      };
+      if (found.mimeType === "image/svg+xml") {
+        headers["Content-Security-Policy"] = "sandbox";
+      }
+      return new Response(new Uint8Array(data), { headers });
     }
     if (req.method === "PUT") {
-      const body = (await req.json().catch(() => ({}))) as { mimeType?: string; data?: string };
+      const body = (await req.json().catch(() => ({}))) as {
+        mimeType?: string;
+        data?: string;
+        mask?: boolean;
+      };
       const mime = body.mimeType?.trim().toLowerCase() ?? "";
-      const ext = BACKDROP_MIME_TO_EXT[mime];
+      const ext = imageCfg.mimeToExt[mime];
       if (!ext) {
-        return json({ error: "Unsupported image type (use JPEG, PNG, WebP, or AVIF)" }, 400);
+        return json({ error: `Unsupported image type (use ${imageCfg.supportedLabel})` }, 400);
       }
       if (typeof body.data !== "string" || !body.data.trim()) {
         return json({ error: "data (base64) is required" }, 400);
@@ -291,20 +343,26 @@ export async function handleWorkspaceRoutes(
       if (bytes.length === 0) {
         return json({ error: "Empty image data" }, 400);
       }
-      if (bytes.length > MAX_BACKDROP_BYTES) {
-        return json({ error: "Backdrop image exceeds 15 MB limit" }, 413);
+      if (bytes.length > imageCfg.maxBytes) {
+        return json({ error: `${imageCfg.label} image exceeds ${imageCfg.maxLabel} limit` }, 413);
       }
-      const dir = backdropsDir(ctx.dataDir);
+      const dir = workspaceImageDir(ctx.dataDir, kind);
       mkdirSync(dir, { recursive: true });
-      removeWorkspaceBackdropFiles(ctx.dataDir, workspaceId);
+      removeWorkspaceImageFiles(ctx.dataDir, kind, workspaceId);
       writeFileSync(path.join(dir, `${path.basename(workspaceId)}${ext}`), bytes);
-      const updated = store.setWorkspaceBackdropUpdatedAt(workspaceId, Date.now())!;
+      const iconMask =
+        kind === "icon"
+          ? typeof body.mask === "boolean"
+            ? body.mask
+            : mime === "image/svg+xml"
+          : false;
+      const updated = store.setWorkspaceImageUpdatedAt(workspaceId, kind, Date.now(), iconMask)!;
       broadcast({ type: "workspace_updated", workspace: updated });
       return json({ workspace: updated });
     }
     if (req.method === "DELETE") {
-      removeWorkspaceBackdropFiles(ctx.dataDir, workspaceId);
-      const updated = store.setWorkspaceBackdropUpdatedAt(workspaceId, null)!;
+      removeWorkspaceImageFiles(ctx.dataDir, kind, workspaceId);
+      const updated = store.setWorkspaceImageUpdatedAt(workspaceId, kind, null, false)!;
       broadcast({ type: "workspace_updated", workspace: updated });
       return json({ workspace: updated });
     }

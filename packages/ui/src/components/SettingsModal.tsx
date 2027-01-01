@@ -20,6 +20,7 @@ import {
   type MinimalFontId,
   type ThemeId,
 } from "../theme";
+import { ProjectIcon, type WorkspaceIconInfo } from "./SessionRow";
 import { SchedulesModal } from "./SchedulesModal";
 
 export type SettingsTab = "general" | "projects" | "schedules" | "discord" | "slack";
@@ -201,6 +202,8 @@ export function SettingsModal({
   const [projectData, setProjectData] = useState<ProjectsSettingsResponse | null>(null);
   const [backdropBusy, setBackdropBusy] = useState(false);
   const backdropInputRef = useRef<HTMLInputElement | null>(null);
+  const [iconBusy, setIconBusy] = useState(false);
+  const iconInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     setAccentDraft(accent);
@@ -387,28 +390,44 @@ export function SettingsModal({
     }
   };
 
-  const handleUploadBackdrop = async (workspaceId: string, file: File) => {
-    setBackdropBusy(true);
+  const handleUploadWorkspaceImage = async (
+    kind: "backdrop" | "icon",
+    workspaceId: string,
+    file: File,
+  ) => {
+    const setBusy = kind === "backdrop" ? setBackdropBusy : setIconBusy;
+    setBusy(true);
     setError(null);
     try {
       const base64 = await readFileAsBase64(file);
-      await client.uploadWorkspaceBackdrop(workspaceId, file.type || "image/jpeg", base64);
+      if (kind === "backdrop") {
+        await client.uploadWorkspaceBackdrop(workspaceId, file.type || "image/jpeg", base64);
+      } else {
+        const isSvg = file.type === "image/svg+xml" || file.name.toLowerCase().endsWith(".svg");
+        const mime = file.type || (isSvg ? "image/svg+xml" : "image/png");
+        await client.uploadWorkspaceIcon(workspaceId, mime, base64);
+      }
     } catch (err) {
       setError(errorMessage(err));
     } finally {
-      setBackdropBusy(false);
+      setBusy(false);
     }
   };
 
-  const handleRemoveBackdrop = async (workspaceId: string) => {
-    setBackdropBusy(true);
+  const handleRemoveWorkspaceImage = async (kind: "backdrop" | "icon", workspaceId: string) => {
+    const setBusy = kind === "backdrop" ? setBackdropBusy : setIconBusy;
+    setBusy(true);
     setError(null);
     try {
-      await client.deleteWorkspaceBackdrop(workspaceId);
+      if (kind === "backdrop") {
+        await client.deleteWorkspaceBackdrop(workspaceId);
+      } else {
+        await client.deleteWorkspaceIcon(workspaceId);
+      }
     } catch (err) {
       setError(errorMessage(err));
     } finally {
-      setBackdropBusy(false);
+      setBusy(false);
     }
   };
 
@@ -700,6 +719,16 @@ export function SettingsModal({
                     selectedWorkspace.backdropUpdatedAt,
                   )
                 : null;
+            const selectedIcon: WorkspaceIconInfo | null =
+              selectedWorkspace?.iconUpdatedAt
+                ? {
+                    url: client.getWorkspaceIconUrl(
+                      selectedWorkspace.id,
+                      selectedWorkspace.iconUpdatedAt,
+                    ),
+                    mask: Boolean(selectedWorkspace.iconMask),
+                  }
+                : null;
             const agySettingEntries = selectedProject
               ? Object.entries(selectedProject.antigravitySettings)
               : [];
@@ -860,6 +889,71 @@ export function SettingsModal({
                       )}
                     </div>
 
+                    <div className="settings-section-title">Project Icon</div>
+                    <div className="backdrop-project-card">
+                      <div className="project-icon-row">
+                        {selectedIcon && (
+                          selectedIcon.mask ? (
+                            <span className="project-icon-preview-box">
+                              <ProjectIcon
+                                icon={selectedIcon}
+                                className="project-icon-preview"
+                                alt={`${selectedProject.name} icon`}
+                              />
+                            </span>
+                          ) : (
+                            <ProjectIcon
+                              icon={selectedIcon}
+                              className="project-icon-preview"
+                              alt={`${selectedProject.name} icon`}
+                            />
+                          )
+                        )}
+                        <div className="backdrop-project-actions">
+                          <input
+                            ref={iconInputRef}
+                            type="file"
+                            accept="image/jpeg,image/png,image/webp,image/avif,image/svg+xml,.svg"
+                            style={{ display: "none" }}
+                            onChange={(e) => {
+                              const file = e.target.files?.[0];
+                              e.target.value = "";
+                              if (file && selectedProject) {
+                                void handleUploadWorkspaceImage("icon", selectedProject.workspaceId, file);
+                              }
+                            }}
+                          />
+                          <button
+                            type="button"
+                            className="secondary-btn"
+                            disabled={iconBusy}
+                            onClick={() => iconInputRef.current?.click()}
+                          >
+                            {iconBusy
+                              ? "Uploading..."
+                              : selectedIcon
+                                ? "Replace Icon…"
+                                : "Choose Icon…"}
+                          </button>
+                          {selectedIcon && (
+                            <button
+                              type="button"
+                              className="secondary-btn schedules-btn-danger"
+                              disabled={iconBusy}
+                              onClick={() =>
+                                void handleRemoveWorkspaceImage("icon", selectedProject.workspaceId)
+                              }
+                            >
+                              Remove
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <span className="settings-hint">
+                        Shown in front of each conversation for this workspace. SVG icons automatically invert for light and dark themes.
+                      </span>
+                    </div>
+
                     <div className="settings-section-title">Canvas Backdrop</div>
                     <div className="backdrop-project-card">
                       {selectedBackdropUrl && (
@@ -884,7 +978,7 @@ export function SettingsModal({
                             const file = e.target.files?.[0];
                             e.target.value = "";
                             if (file && selectedProject) {
-                              void handleUploadBackdrop(selectedProject.workspaceId, file);
+                              void handleUploadWorkspaceImage("backdrop", selectedProject.workspaceId, file);
                             }
                           }}
                         />
@@ -905,7 +999,9 @@ export function SettingsModal({
                             type="button"
                             className="secondary-btn schedules-btn-danger"
                             disabled={backdropBusy}
-                            onClick={() => void handleRemoveBackdrop(selectedProject.workspaceId)}
+                            onClick={() =>
+                              void handleRemoveWorkspaceImage("backdrop", selectedProject.workspaceId)
+                            }
                           >
                             Remove
                           </button>

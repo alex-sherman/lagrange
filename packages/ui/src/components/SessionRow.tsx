@@ -20,9 +20,37 @@ export function isSessionInWorktree(session: SessionSummary, workspace?: Workspa
   );
 }
 
+export interface WorkspaceIconInfo {
+  url: string;
+  mask: boolean;
+}
+
 export interface SessionRowMeta {
   chatBindingsBySession?: Record<string, ChatBinding[]>;
   vcsStatusBySession?: Record<string, SessionVcsStatus>;
+  workspaceIcons?: Record<string, WorkspaceIconInfo>;
+}
+
+export function ProjectIcon({
+  icon,
+  className = "session-project-icon",
+  alt = "",
+}: {
+  icon: WorkspaceIconInfo;
+  className?: string;
+  alt?: string;
+}) {
+  if (icon.mask) {
+    const maskValue = `url("${icon.url}")`;
+    return (
+      <span
+        className={`${className} mask`}
+        style={{ WebkitMaskImage: maskValue, maskImage: maskValue }}
+        aria-hidden="true"
+      />
+    );
+  }
+  return <img className={className} src={icon.url} alt={alt} aria-hidden={alt === "" ? true : undefined} />;
 }
 
 type SessionStatusKind = "needs_approval" | "running" | "error" | "unread";
@@ -111,6 +139,7 @@ export const SessionRow = forwardRef<HTMLButtonElement, SessionRowProps>(functio
   ref,
 ) {
   const isWorktree = isSessionInWorktree(session, workspace);
+  const icon = meta?.workspaceIcons?.[session.workspaceId];
   const chatBindings = meta?.chatBindingsBySession?.[session.id];
   const vcsStatus = vcsOverride ?? meta?.vcsStatusBySession?.[session.id];
   const statusKind = sessionStatusKind(session);
@@ -139,6 +168,7 @@ export const SessionRow = forwardRef<HTMLButtonElement, SessionRowProps>(functio
       onMouseMove={onMouseMove}
     >
       <div className="session-item-main">
+        {icon && <ProjectIcon icon={icon} />}
         {isWorktree && (
           <span
             className="worktree-indicator"

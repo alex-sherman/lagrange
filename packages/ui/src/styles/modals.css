@@ -938,6 +938,48 @@
   gap: 8px;
 }
 
+.project-icon-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.project-icon-preview {
+  width: 36px;
+  height: 36px;
+  border-radius: 7px;
+  object-fit: cover;
+  flex-shrink: 0;
+  background: var(--bg-main);
+  border: 1px solid var(--border-hairline);
+}
+
+.project-icon-preview-box {
+  width: 36px;
+  height: 36px;
+  border-radius: 7px;
+  flex-shrink: 0;
+  background: var(--bg-main);
+  border: 1px solid var(--border-hairline);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.project-icon-preview.mask {
+  width: 22px;
+  height: 22px;
+  border-radius: 0;
+  background-color: var(--text-heading);
+  border: none;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+  mask-position: center;
+  -webkit-mask-size: contain;
+  mask-size: contain;
+}
+
 /* Schedules Modal */
 .schedules-toolbar {
   display: flex;

@@ -4,6 +4,8 @@ export interface Workspace {
   path: string;
   archived?: boolean;
   backdropUpdatedAt?: number | null;
+  iconUpdatedAt?: number | null;
+  iconMask?: boolean;
   createdAt: number;
   updatedAt: number;
 }

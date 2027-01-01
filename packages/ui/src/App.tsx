@@ -543,12 +543,30 @@ function AppInner({ platform }: AppProps) {
     ],
   );
 
+  const workspaceIcons = useMemo(() => {
+    const client = daemon.client;
+    if (!client) {
+      return {};
+    }
+    const icons: Record<string, { url: string; mask: boolean }> = {};
+    for (const w of ws.workspaces) {
+      if (w.iconUpdatedAt) {
+        icons[w.id] = {
+          url: client.getWorkspaceIconUrl(w.id, w.iconUpdatedAt),
+          mask: Boolean(w.iconMask),
+        };
+      }
+    }
+    return icons;
+  }, [daemon.client, ws.workspaces]);
+
   const sessionMeta = useMemo(
     () => ({
       chatBindingsBySession: ws.chatBindingsBySession,
       vcsStatusBySession: ws.vcsStatusBySession,
+      workspaceIcons,
     }),
-    [ws.chatBindingsBySession, ws.vcsStatusBySession],
+    [ws.chatBindingsBySession, ws.vcsStatusBySession, workspaceIcons],
   );
 
   if (!daemon.connectionLoaded) {

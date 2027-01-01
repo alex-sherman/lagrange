@@ -24,6 +24,8 @@ interface WorkspaceRow {
   path: string;
   archived: number;
   backdrop_updated_at: number | null;
+  icon_updated_at: number | null;
+  icon_mask: number;
   created_at: number;
   updated_at: number;
 }
@@ -102,6 +104,8 @@ export class Store {
         path TEXT NOT NULL UNIQUE,
         archived INTEGER NOT NULL DEFAULT 0,
         backdrop_updated_at INTEGER,
+        icon_updated_at INTEGER,
+        icon_mask INTEGER NOT NULL DEFAULT 0,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
       );
@@ -215,6 +219,12 @@ export class Store {
     if (!wsCols.has("backdrop_updated_at")) {
       this.db.run("ALTER TABLE workspaces ADD COLUMN backdrop_updated_at INTEGER");
     }
+    if (!wsCols.has("icon_updated_at")) {
+      this.db.run("ALTER TABLE workspaces ADD COLUMN icon_updated_at INTEGER");
+    }
+    if (!wsCols.has("icon_mask")) {
+      this.db.run("ALTER TABLE workspaces ADD COLUMN icon_mask INTEGER NOT NULL DEFAULT 0");
+    }
 
     // Migrate existing databases to add per-schedule columns.
     const schedCols = new Set(
@@ -269,6 +279,8 @@ export class Store {
       path: row.path,
       archived: row.archived === 1,
       backdropUpdatedAt: row.backdrop_updated_at ?? null,
+      iconUpdatedAt: row.icon_updated_at ?? null,
+      iconMask: row.icon_mask === 1,
       createdAt: row.created_at,
       updatedAt: row.updated_at,
     };
@@ -400,18 +412,31 @@ export class Store {
     return { ...existing, archived, updatedAt: now };
   }
 
-  setWorkspaceBackdropUpdatedAt(id: string, backdropUpdatedAt: number | null): Workspace | null {
+  setWorkspaceImageUpdatedAt(
+    id: string,
+    kind: "backdrop" | "icon",
+    updatedAt: number | null,
+    iconMask = false,
+  ): Workspace | null {
     const existing = this.getWorkspace(id);
     if (!existing) {
       return null;
     }
     const now = Date.now();
-    this.db.run("UPDATE workspaces SET backdrop_updated_at = ?, updated_at = ? WHERE id = ?", [
-      backdropUpdatedAt,
-      now,
-      id,
-    ]);
-    return { ...existing, backdropUpdatedAt, updatedAt: now };
+    if (kind === "backdrop") {
+      this.db.run("UPDATE workspaces SET backdrop_updated_at = ?, updated_at = ? WHERE id = ?", [
+        updatedAt,
+        now,
+        id,
+      ]);
+      return { ...existing, backdropUpdatedAt: updatedAt, updatedAt: now };
+    }
+    const nextMask = updatedAt !== null && iconMask;
+    this.db.run(
+      "UPDATE workspaces SET icon_updated_at = ?, icon_mask = ?, updated_at = ? WHERE id = ?",
+      [updatedAt, nextMask ? 1 : 0, now, id],
+    );
+    return { ...existing, iconUpdatedAt: updatedAt, iconMask: nextMask, updatedAt: now };
   }
 
   deleteWorkspace(id: string): boolean {

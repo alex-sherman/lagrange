@@ -357,6 +357,29 @@
   flex-shrink: 0;
 }
 
+.session-project-icon {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  object-fit: cover;
+  flex-shrink: 0;
+}
+
+.session-project-icon.mask {
+  border-radius: 0;
+  background-color: var(--text-muted);
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+  mask-position: center;
+  -webkit-mask-size: contain;
+  mask-size: contain;
+}
+
+.session-item.active .session-project-icon.mask {
+  background-color: var(--green-text);
+}
+
 .worktree-indicator {
   display: inline-flex;
   align-items: center;

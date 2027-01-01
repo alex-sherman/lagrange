@@ -6,7 +6,7 @@ import type {
   Workspace,
   WorkspaceVcsStatus,
 } from "@lagrange/shared";
-import { SessionRow, type SessionRowMeta } from "./SessionRow";
+import { ProjectIcon, SessionRow, type SessionRowMeta } from "./SessionRow";
 import { resolveSessionVcsStatus } from "./VcsIndicators";
 
 export interface PaletteCommand {
@@ -341,6 +341,7 @@ export function QuickSwitcher({
             if (row.session) {
               const sess = row.session;
               if (row.snippet) {
+                const icon = sessionMeta?.workspaceIcons?.[sess.workspaceId];
                 return (
                   <button
                     key={row.id}
@@ -353,6 +354,7 @@ export function QuickSwitcher({
                     onClick={row.run}
                   >
                     <div className="modal-search-row-head">
+                      {icon && <ProjectIcon icon={icon} />}
                       <span className="modal-search-row-title">{row.title}</span>
                       {row.subtitle && <span className="modal-row-sub">· {row.subtitle}</span>}
                       {row.badge && <span className="kbd">{row.badge}</span>}

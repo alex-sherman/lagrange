@@ -1386,6 +1386,114 @@ describe("deferred daemon restart (POST /daemon/restart)", () => {
       rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   });
+
+  test("uploads, serves, replaces, and deletes workspace icon images", async () => {
+    const dir = path.join(tmpRoot, `icon-${Date.now()}`);
+    mkdirSync(dir, { recursive: true });
+    const token = "icon-token";
+    const srv = startDaemonServer({
+      dataDir: dir,
+      config: loadConfig(dir, { host: "127.0.0.1", port: 0, mock: true }),
+      token,
+    });
+    const base = `http://127.0.0.1:${srv.info.port}`;
+    const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
+
+    try {
+      const wsRes = await fetch(`${base}/workspaces`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ path: dir, name: "IconRepo" }),
+      });
+      expect(wsRes.status).toBe(201);
+      const { workspace } = (await wsRes.json()) as {
+        workspace: { id: string; iconUpdatedAt?: number | null };
+      };
+      expect(workspace.iconUpdatedAt ?? null).toBeNull();
+
+      // Missing icon returns 404
+      const missing = await fetch(`${base}/workspaces/${workspace.id}/icon?token=${token}`);
+      expect(missing.status).toBe(404);
+
+      // Unsupported MIME type returns 400
+      const badMime = await fetch(`${base}/workspaces/${workspace.id}/icon`, {
+        method: "PUT",
+        headers,
+        body: JSON.stringify({ mimeType: "text/plain", data: Buffer.from("hi").toString("base64") }),
+      });
+      expect(badMime.status).toBe(400);
+
+      // Upload valid SVG (defaults iconMask to true and serves sandbox CSP)
+      const svgBytes = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/></svg>');
+      const svgRes = await fetch(`${base}/workspaces/${workspace.id}/icon`, {
+        method: "PUT",
+        headers,
+        body: JSON.stringify({ mimeType: "image/svg+xml", data: svgBytes.toString("base64") }),
+      });
+      expect(svgRes.status).toBe(200);
+      const svgBody = (await svgRes.json()) as {
+        workspace: { id: string; iconUpdatedAt?: number | null; iconMask?: boolean };
+      };
+      expect(typeof svgBody.workspace.iconUpdatedAt).toBe("number");
+      expect(svgBody.workspace.iconMask).toBe(true);
+      const getSvgRes = await fetch(`${base}/workspaces/${workspace.id}/icon?token=${token}`);
+      expect(getSvgRes.status).toBe(200);
+      expect(getSvgRes.headers.get("content-type")).toBe("image/svg+xml");
+      expect(getSvgRes.headers.get("content-security-policy")).toBe("sandbox");
+      expect(Buffer.from(await getSvgRes.arrayBuffer()).equals(svgBytes)).toBe(true);
+
+      // Upload valid PNG (defaults iconMask to false and cleans up old .svg)
+      const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+      const putRes = await fetch(`${base}/workspaces/${workspace.id}/icon`, {
+        method: "PUT",
+        headers,
+        body: JSON.stringify({ mimeType: "image/png", data: pngBytes.toString("base64") }),
+      });
+      expect(putRes.status).toBe(200);
+      const putBody = (await putRes.json()) as {
+        workspace: { id: string; iconUpdatedAt?: number | null; iconMask?: boolean };
+      };
+      expect(typeof putBody.workspace.iconUpdatedAt).toBe("number");
+      expect(putBody.workspace.iconMask).toBe(false);
+
+      // Fetch via query token (as used by <img>)
+      const getRes = await fetch(
+        `${base}/workspaces/${workspace.id}/icon?token=${token}&v=${putBody.workspace.iconUpdatedAt}`,
+      );
+      expect(getRes.status).toBe(200);
+      expect(getRes.headers.get("content-type")).toBe("image/png");
+      expect(Buffer.from(await getRes.arrayBuffer()).equals(pngBytes)).toBe(true);
+
+      // Replace with WebP cleans up old .png and serves WebP
+      const webpBytes = Buffer.from([0x52, 0x49, 0x46, 0x46, 0x00, 0x00, 0x00, 0x00]);
+      const replaceRes = await fetch(`${base}/workspaces/${workspace.id}/icon`, {
+        method: "PUT",
+        headers,
+        body: JSON.stringify({ mimeType: "image/webp", data: webpBytes.toString("base64") }),
+      });
+      expect(replaceRes.status).toBe(200);
+      const getWebpRes = await fetch(`${base}/workspaces/${workspace.id}/icon?token=${token}`);
+      expect(getWebpRes.status).toBe(200);
+      expect(getWebpRes.headers.get("content-type")).toBe("image/webp");
+      expect(Buffer.from(await getWebpRes.arrayBuffer()).equals(webpBytes)).toBe(true);
+
+      // Delete icon clears timestamp and returns 404
+      const delRes = await fetch(`${base}/workspaces/${workspace.id}/icon`, {
+        method: "DELETE",
+        headers,
+      });
+      expect(delRes.status).toBe(200);
+      const delBody = (await delRes.json()) as {
+        workspace: { id: string; iconUpdatedAt?: number | null };
+      };
+      expect(delBody.workspace.iconUpdatedAt).toBeNull();
+      const afterDel = await fetch(`${base}/workspaces/${workspace.id}/icon?token=${token}`);
+      expect(afterDel.status).toBe(404);
+    } finally {
+      srv.stop();
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
 });
 
 describe("transcript model derivation", () => {

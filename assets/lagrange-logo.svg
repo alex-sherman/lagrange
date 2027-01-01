@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" fill="none">
+  <defs>
+    <!-- Negative-space cutout mask around orbiting nodes -->
+    <mask id="orbit-cutout">
+      <rect width="64" height="64" fill="#ffffff" />
+      <circle cx="32" cy="11" r="8" fill="#000000" />
+      <circle cx="50.1865" cy="42.5" r="7" fill="#000000" />
+    </mask>
+
+    <!-- Whisper luminous halo behind the L4 equilibrium node -->
+    <radialGradient id="l4-glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#56d760" stop-opacity="0.38" />
+      <stop offset="55%" stop-color="#56d760" stop-opacity="0.12" />
+      <stop offset="100%" stop-color="#56d760" stop-opacity="0" />
+    </radialGradient>
+  </defs>
+
+  <!-- Bold Dynamic Lagrange Point mark (-18 deg orbital tilt, containerless) -->
+  <g transform="translate(256 256) scale(9.6) translate(-32 -32) rotate(-18 32 32)">
+    <g mask="url(#orbit-cutout)">
+      <circle cx="32" cy="32" r="21" stroke="#eeece6" stroke-width="3" opacity="0.24" />
+      <path d="M32 11 A21 21 0 0 1 50.1865 42.5" stroke="#eeece6" stroke-width="4.4" stroke-linecap="round" />
+    </g>
+    <circle cx="32" cy="32" r="8" fill="#eeece6" />
+    <circle cx="50.1865" cy="42.5" r="4.2" fill="#eeece6" />
+    <circle cx="32" cy="11" r="11.5" fill="url(#l4-glow)" />
+    <circle cx="32" cy="11" r="5" fill="#56d760" />
+  </g>
+</svg>
