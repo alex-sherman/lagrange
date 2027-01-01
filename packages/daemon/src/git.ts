@@ -799,21 +799,27 @@ interface SingleRepoVcsProbe {
   jjState?: JjRepoCommitState;
 }
 
-async function getSingleRepoVcsFlags(repo: DiscoveredRepo): Promise<SingleRepoVcsProbe> {
+async function getSingleRepoVcsFlags(
+  repo: DiscoveredRepo,
+  scopeToWorkingCopy = false,
+): Promise<SingleRepoVcsProbe> {
   if (repo.vcs === "jj") {
     const summaryRes = await runJj(repo.absPath, ["diff", "--summary"]);
     if (summaryRes.notFound && hasMarker(repo.absPath, ".git")) {
-      return getSingleRepoVcsFlags({ ...repo, vcs: "git" });
+      return getSingleRepoVcsFlags({ ...repo, vcs: "git" }, scopeToWorkingCopy);
     }
     const summaryDirty = summaryRes.code === 0 && summaryRes.stdout.trim().length > 0;
     const { baseBranch } = await findJjBaseBranch(repo.absPath);
     const onBaseExpr = baseBranch ? `self.contained_in("::${baseBranch}")` : '"false"';
+    const revset = scopeToWorkingCopy
+      ? "(remote_bookmarks()..mutable()) & ::@"
+      : "remote_bookmarks()..mutable()";
     const mutableRes = await runJj(repo.absPath, [
       "log",
       "--ignore-working-copy",
       "--no-graph",
       "-r",
-      "remote_bookmarks()..mutable()",
+      revset,
       "-T",
       `change_id ++ "\\x1f" ++ empty ++ "\\x1f" ++ ${onBaseExpr} ++ "\\n"`,
     ]);
@@ -873,6 +879,7 @@ export async function probeWorkspaceVcs(
   workspaceId: string,
   workspacePath: string | string[],
   maxDepth = 3,
+  scopeToWorkingCopy = false,
 ): Promise<WorkspaceVcsProbeResult> {
   const { repos: discovered } = await discoverAcrossRoots(workspacePath, maxDepth);
   if (discovered.length === 0) {
@@ -881,7 +888,9 @@ export async function probeWorkspaceVcs(
       jjRepos: [],
     };
   }
-  const results = await Promise.all(discovered.map((repo) => getSingleRepoVcsFlags(repo)));
+  const results = await Promise.all(
+    discovered.map((repo) => getSingleRepoVcsFlags(repo, scopeToWorkingCopy)),
+  );
   const jjRepos: JjRepoCommitState[] = [];
   for (const r of results) {
     if (r.jjState) {

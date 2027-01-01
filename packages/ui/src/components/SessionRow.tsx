@@ -8,17 +8,9 @@ import type {
   Workspace,
 } from "@lagrange/shared";
 import { OrbitIndicator } from "./OrbitIndicator";
-import { VcsIndicators } from "./VcsIndicators";
+import { isSessionInWorktree, VcsIndicators } from "./VcsIndicators";
 
-function normalizeFsPath(p: string): string {
-  return p.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
-}
-
-export function isSessionInWorktree(session: SessionSummary, workspace?: Workspace): boolean {
-  return Boolean(
-    session.cwd && workspace && normalizeFsPath(session.cwd) !== normalizeFsPath(workspace.path),
-  );
-}
+export { isSessionInWorktree };
 
 export interface WorkspaceIconInfo {
   url: string;

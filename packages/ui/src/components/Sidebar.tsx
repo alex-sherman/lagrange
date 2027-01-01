@@ -421,12 +421,12 @@ export const Sidebar = memo(function Sidebar({
         meta={sessionMeta}
         vcsStatus={
           opts?.showVcsStatus
-            ? resolveSessionVcsStatus(
-                s.id,
-                s.workspaceId,
-                sessionMeta?.vcsStatusBySession,
+            ? resolveSessionVcsStatus({
+                session: s,
+                workspace: ws,
+                vcsStatusBySession: sessionMeta?.vcsStatusBySession,
                 vcsStatusByWs,
-              )
+              })
             : undefined
         }
         onClick={() => {

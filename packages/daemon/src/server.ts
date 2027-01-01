@@ -213,6 +213,7 @@ export function startDaemonServer(options: {
         session.workspaceId,
         [session.cwd!],
         options.config.scanDepth,
+        true,
       );
       const next: SessionVcsStatus = {
         sessionId,

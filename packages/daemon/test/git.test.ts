@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   createWorkspaceWorktree,
@@ -262,7 +263,7 @@ async function runJjTest(cwd: string, ...args: string[]) {
 const hasJj = Boolean(Bun.which("jj"));
 
 describe.skipIf(!hasJj)("live jj integration", () => {
-  const liveRoot = path.join(tmpRoot, "jj-live");
+  const liveRoot = mkdtempSync(path.join(tmpdir(), "lg-jj-"));
   const liveRepo = path.join(liveRoot, "my-jj-repo");
 
   beforeAll(async () => {
@@ -369,6 +370,46 @@ describe.skipIf(!hasJj)("live jj integration", () => {
     } finally {
       store.close();
     }
+  });
+
+  test("isolates scoped jj workspace probes from uncommitted changes in main and sibling workspaces", async () => {
+    const mainDir = path.join(liveRoot, "iso-main");
+    const wtCleanDir = path.join(liveRoot, "iso-wt-clean");
+    const wtDirtyDir = path.join(liveRoot, "iso-wt-dirty");
+    rmSync(mainDir, { recursive: true, force: true });
+    rmSync(wtCleanDir, { recursive: true, force: true });
+    rmSync(wtDirtyDir, { recursive: true, force: true });
+    mkdirSync(mainDir, { recursive: true });
+
+    await runJjTest(mainDir, "git", "init");
+    writeFileSync(path.join(mainDir, "base.txt"), "base\n");
+    await runJjTest(mainDir, "bookmark", "create", "main", "-r", "@");
+
+    // Add two secondary jj workspaces branched from main
+    await runJjTest(mainDir, "workspace", "add", "--name", "wt_clean", "-r", "main", wtCleanDir);
+    await runJjTest(mainDir, "workspace", "add", "--name", "wt_dirty", "-r", "main", wtDirtyDir);
+
+    // Make uncommitted changes in main (default@) and in wt_dirty, leaving wt_clean empty
+    await runJjTest(mainDir, "new", "main", "-m", "main wip");
+    writeFileSync(path.join(mainDir, "main-wip.txt"), "main change\n");
+    writeFileSync(path.join(wtDirtyDir, "sibling-wip.txt"), "sibling change\n");
+
+    // Unscoped probe on main sees uncommitted changes
+    const mainProbe = await probeWorkspaceVcs("ws-iso", mainDir, 1);
+    expect(mainProbe.status.hasUncommitted).toBe(true);
+
+    // Scoped probe on wt_clean must NOT inherit changes from main or wt_dirty
+    const cleanProbe = await probeWorkspaceVcs("ws-iso", wtCleanDir, 1, true);
+    expect(cleanProbe.status.hasUncommitted).toBe(false);
+
+    // Scoped probe on wt_dirty sees its own changes
+    const dirtyProbe = await probeWorkspaceVcs("ws-iso", wtDirtyDir, 1, true);
+    expect(dirtyProbe.status.hasUncommitted).toBe(true);
+
+    // Scoped probe also detects a stacked mutable parent commit even when @ itself is empty
+    await runJjTest(wtDirtyDir, "new", "-m", "empty child on top of dirty");
+    const stackedProbe = await probeWorkspaceVcs("ws-iso", wtDirtyDir, 1, true);
+    expect(stackedProbe.status.hasUncommitted).toBe(true);
   });
 });
 

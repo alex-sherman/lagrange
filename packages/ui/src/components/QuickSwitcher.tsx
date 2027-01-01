@@ -363,6 +363,7 @@ export function QuickSwitcher({
                   </button>
                 );
               }
+              const sessWs = wsMap.get(sess.workspaceId);
               return (
                 <SessionRow
                   key={row.id}
@@ -370,15 +371,15 @@ export function QuickSwitcher({
                     rowRefs.current[idx] = el;
                   }}
                   session={sess}
-                  workspace={wsMap.get(sess.workspaceId)}
+                  workspace={sessWs}
                   active={idx === selectedIdx}
                   meta={sessionMeta}
-                  vcsStatus={resolveSessionVcsStatus(
-                    sess.id,
-                    sess.workspaceId,
-                    sessionMeta?.vcsStatusBySession,
+                  vcsStatus={resolveSessionVcsStatus({
+                    session: sess,
+                    workspace: sessWs,
+                    vcsStatusBySession: sessionMeta?.vcsStatusBySession,
                     vcsStatusByWs,
-                  )}
+                  })}
                   subtitle={row.subtitle}
                   badge={row.badge}
                   onMouseMove={onRowMouseMove}

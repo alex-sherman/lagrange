@@ -600,12 +600,12 @@ function AppInner({ platform }: AppProps) {
     );
   }
 
-  const activeVcsStatus = resolveSessionVcsStatus(
-    ws.activeSession?.id,
-    ws.activeWorkspace?.id,
-    ws.vcsStatusBySession,
-    ws.vcsStatusByWs,
-  );
+  const activeVcsStatus = resolveSessionVcsStatus({
+    session: ws.activeSession,
+    workspace: ws.activeWorkspace,
+    vcsStatusBySession: ws.vcsStatusBySession,
+    vcsStatusByWs: ws.vcsStatusByWs,
+  });
   const sidebarNode = (
     <Sidebar
       sidebarMode={sidebarMode}

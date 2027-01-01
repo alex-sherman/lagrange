@@ -1,19 +1,47 @@
-import type { SessionVcsStatus, VcsStatusFlags, WorkspaceVcsStatus } from "@lagrange/shared";
+import type {
+  SessionSummary,
+  SessionVcsStatus,
+  VcsStatusFlags,
+  Workspace,
+  WorkspaceVcsStatus,
+} from "@lagrange/shared";
 
-export function resolveSessionVcsStatus(
-  sessionId: string | null | undefined,
-  workspaceId: string | null | undefined,
-  vcsStatusBySession?: Record<string, SessionVcsStatus>,
-  vcsStatusByWs?: Record<string, WorkspaceVcsStatus>,
-): VcsStatusFlags | undefined {
-  const sessionStatus = sessionId ? vcsStatusBySession?.[sessionId] : undefined;
+function normalizeFsPath(p: string): string {
+  return p.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+}
+
+export function isSessionInWorktree(
+  session: Pick<SessionSummary, "cwd">,
+  workspace?: Pick<Workspace, "path"> | null,
+): boolean {
+  return Boolean(
+    session.cwd && workspace && normalizeFsPath(session.cwd) !== normalizeFsPath(workspace.path),
+  );
+}
+
+export interface ResolveSessionVcsStatusOptions {
+  session?: Pick<SessionSummary, "id" | "workspaceId" | "cwd"> | null;
+  workspace?: Pick<Workspace, "id" | "path"> | null;
+  vcsStatusBySession?: Record<string, SessionVcsStatus>;
+  vcsStatusByWs?: Record<string, WorkspaceVcsStatus>;
+}
+
+export function resolveSessionVcsStatus({
+  session,
+  workspace,
+  vcsStatusBySession,
+  vcsStatusByWs,
+}: ResolveSessionVcsStatusOptions): VcsStatusFlags | undefined {
+  const sessionStatus = session ? vcsStatusBySession?.[session.id] : undefined;
+  const workspaceId = session?.workspaceId ?? workspace?.id;
   const wsStatus = workspaceId ? vcsStatusByWs?.[workspaceId] : undefined;
   if (wsStatus?.vcs === "jj") {
     const hasUncommitted = Boolean(sessionStatus?.hasUncommitted);
     const hasUnpushed = Boolean(sessionStatus?.hasUnpushed || wsStatus.hasUnpushed);
     return hasUncommitted || hasUnpushed ? { hasUncommitted, hasUnpushed } : undefined;
   }
-  return sessionStatus ?? wsStatus;
+  const isWorktree = Boolean(session && isSessionInWorktree(session, workspace));
+  return isWorktree ? sessionStatus : (sessionStatus ?? wsStatus);
 }
 
 export function VcsIndicators({ status }: { status?: VcsStatusFlags }) {

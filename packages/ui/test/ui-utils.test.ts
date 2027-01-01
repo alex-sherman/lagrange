@@ -367,37 +367,72 @@ describe("computeCommitGraph", () => {
 });
 
 describe("resolveSessionVcsStatus", () => {
+  const mainWs = { id: "ws1", path: "/repo" };
+  const mainSession = { id: "s1", workspaceId: "ws1", cwd: "/repo" };
+  const worktreeSession = { id: "s1", workspaceId: "ws1", cwd: "/worktrees/feat" };
+
   test("inherits workspace hasUnpushed for jj sessions while keeping hasUncommitted per-session", () => {
-    const wsById = {
+    const vcsStatusByWs = {
       ws1: { workspaceId: "ws1", hasUncommitted: true, hasUnpushed: true, vcs: "jj" as const },
     };
-    expect(resolveSessionVcsStatus("s1", "ws1", {}, wsById)).toEqual({
+    expect(
+      resolveSessionVcsStatus({ session: mainSession, workspace: mainWs, vcsStatusBySession: {}, vcsStatusByWs }),
+    ).toEqual({
       hasUncommitted: false,
       hasUnpushed: true,
     });
     expect(
-      resolveSessionVcsStatus(
-        "s1",
-        "ws1",
-        { s1: { sessionId: "s1", hasUncommitted: true, hasUnpushed: false } },
-        wsById,
-      ),
+      resolveSessionVcsStatus({
+        session: mainSession,
+        workspace: mainWs,
+        vcsStatusBySession: { s1: { sessionId: "s1", hasUncommitted: true, hasUnpushed: false } },
+        vcsStatusByWs,
+      }),
     ).toEqual({
       hasUncommitted: true,
       hasUnpushed: true,
     });
     expect(
-      resolveSessionVcsStatus("s1", "ws1", {}, {
-        ws1: { workspaceId: "ws1", hasUncommitted: true, hasUnpushed: false, vcs: "jj" as const },
+      resolveSessionVcsStatus({
+        session: mainSession,
+        workspace: mainWs,
+        vcsStatusBySession: {},
+        vcsStatusByWs: {
+          ws1: { workspaceId: "ws1", hasUncommitted: true, hasUnpushed: false, vcs: "jj" as const },
+        },
       }),
     ).toBeUndefined();
   });
 
   test("falls back to full workspace status for git sessions", () => {
-    const wsById = {
+    const vcsStatusByWs = {
       ws1: { workspaceId: "ws1", hasUncommitted: true, hasUnpushed: false, vcs: "git" as const },
     };
-    expect(resolveSessionVcsStatus("s1", "ws1", {}, wsById)).toEqual(wsById.ws1);
+    expect(
+      resolveSessionVcsStatus({ session: mainSession, workspace: mainWs, vcsStatusBySession: {}, vcsStatusByWs }),
+    ).toEqual(vcsStatusByWs.ws1);
+  });
+
+  test("does not fall back to main workspace status for git worktree sessions", () => {
+    const vcsStatusByWs = {
+      ws1: { workspaceId: "ws1", hasUncommitted: true, hasUnpushed: true, vcs: "git" as const },
+    };
+    expect(
+      resolveSessionVcsStatus({
+        session: worktreeSession,
+        workspace: mainWs,
+        vcsStatusBySession: {},
+        vcsStatusByWs,
+      }),
+    ).toBeUndefined();
+    expect(
+      resolveSessionVcsStatus({
+        session: worktreeSession,
+        workspace: mainWs,
+        vcsStatusBySession: { s1: { sessionId: "s1", hasUncommitted: false, hasUnpushed: false } },
+        vcsStatusByWs,
+      }),
+    ).toEqual({ sessionId: "s1", hasUncommitted: false, hasUnpushed: false });
   });
 });
 
