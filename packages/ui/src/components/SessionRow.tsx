@@ -161,6 +161,9 @@ export const SessionRow = forwardRef<HTMLButtonElement, SessionRowProps>(functio
     >
       <div className="session-item-main">
         {icon && <ProjectIcon icon={icon} />}
+        <span className="session-item-title" title={session.title}>
+          {session.title}
+        </span>
         {isWorktree && (
           <span
             className="worktree-indicator"
@@ -186,9 +189,6 @@ export const SessionRow = forwardRef<HTMLButtonElement, SessionRowProps>(functio
             </svg>
           </span>
         )}
-        <span className="session-item-title" title={session.title}>
-          {session.title}
-        </span>
         {subtitle && <span className="modal-row-sub">· {subtitle}</span>}
       </div>
       {(hasVcs || hasChat || badge || statusKind) && (

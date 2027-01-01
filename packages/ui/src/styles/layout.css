@@ -416,6 +416,7 @@
 
 .session-item-title {
   font-size: calc(13.5px + var(--sidebar-font-size-delta));
+  min-width: 0;
 }
 
 .session-rename-wrap {
