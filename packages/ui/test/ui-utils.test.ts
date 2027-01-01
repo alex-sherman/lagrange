@@ -371,68 +371,44 @@ describe("resolveSessionVcsStatus", () => {
   const mainSession = { id: "s1", workspaceId: "ws1", cwd: "/repo" };
   const worktreeSession = { id: "s1", workspaceId: "ws1", cwd: "/worktrees/feat" };
 
-  test("inherits workspace hasUnpushed for jj sessions while keeping hasUncommitted per-session", () => {
-    const vcsStatusByWs = {
+  test("falls back to workspace status for main sessions in both jj and git repos", () => {
+    const jjWs = {
       ws1: { workspaceId: "ws1", hasUncommitted: true, hasUnpushed: true, vcs: "jj" as const },
     };
     expect(
-      resolveSessionVcsStatus({ session: mainSession, workspace: mainWs, vcsStatusBySession: {}, vcsStatusByWs }),
-    ).toEqual({
-      hasUncommitted: false,
-      hasUnpushed: true,
-    });
-    expect(
-      resolveSessionVcsStatus({
-        session: mainSession,
-        workspace: mainWs,
-        vcsStatusBySession: { s1: { sessionId: "s1", hasUncommitted: true, hasUnpushed: false } },
-        vcsStatusByWs,
-      }),
-    ).toEqual({
-      hasUncommitted: true,
-      hasUnpushed: true,
-    });
-    expect(
-      resolveSessionVcsStatus({
-        session: mainSession,
-        workspace: mainWs,
-        vcsStatusBySession: {},
-        vcsStatusByWs: {
-          ws1: { workspaceId: "ws1", hasUncommitted: true, hasUnpushed: false, vcs: "jj" as const },
-        },
-      }),
-    ).toBeUndefined();
-  });
+      resolveSessionVcsStatus({ session: mainSession, workspace: mainWs, vcsStatusBySession: {}, vcsStatusByWs: jjWs }),
+    ).toEqual(jjWs.ws1);
 
-  test("falls back to full workspace status for git sessions", () => {
-    const vcsStatusByWs = {
+    const gitWs = {
       ws1: { workspaceId: "ws1", hasUncommitted: true, hasUnpushed: false, vcs: "git" as const },
     };
     expect(
-      resolveSessionVcsStatus({ session: mainSession, workspace: mainWs, vcsStatusBySession: {}, vcsStatusByWs }),
-    ).toEqual(vcsStatusByWs.ws1);
+      resolveSessionVcsStatus({ session: mainSession, workspace: mainWs, vcsStatusBySession: {}, vcsStatusByWs: gitWs }),
+    ).toEqual(gitWs.ws1);
   });
 
-  test("does not fall back to main workspace status for git worktree sessions", () => {
-    const vcsStatusByWs = {
-      ws1: { workspaceId: "ws1", hasUncommitted: true, hasUnpushed: true, vcs: "git" as const },
-    };
-    expect(
-      resolveSessionVcsStatus({
-        session: worktreeSession,
-        workspace: mainWs,
-        vcsStatusBySession: {},
-        vcsStatusByWs,
-      }),
-    ).toBeUndefined();
-    expect(
-      resolveSessionVcsStatus({
-        session: worktreeSession,
-        workspace: mainWs,
-        vcsStatusBySession: { s1: { sessionId: "s1", hasUncommitted: false, hasUnpushed: false } },
-        vcsStatusByWs,
-      }),
-    ).toEqual({ sessionId: "s1", hasUncommitted: false, hasUnpushed: false });
+  test("does not fall back to main workspace status for worktree sessions", () => {
+    for (const vcs of ["jj", "git"] as const) {
+      const vcsStatusByWs = {
+        ws1: { workspaceId: "ws1", hasUncommitted: true, hasUnpushed: true, vcs },
+      };
+      expect(
+        resolveSessionVcsStatus({
+          session: worktreeSession,
+          workspace: mainWs,
+          vcsStatusBySession: {},
+          vcsStatusByWs,
+        }),
+      ).toBeUndefined();
+      expect(
+        resolveSessionVcsStatus({
+          session: worktreeSession,
+          workspace: mainWs,
+          vcsStatusBySession: { s1: { sessionId: "s1", hasUncommitted: false, hasUnpushed: false } },
+          vcsStatusByWs,
+        }),
+      ).toEqual({ sessionId: "s1", hasUncommitted: false, hasUnpushed: false });
+    }
   });
 });
 

@@ -35,11 +35,6 @@ export function resolveSessionVcsStatus({
   const sessionStatus = session ? vcsStatusBySession?.[session.id] : undefined;
   const workspaceId = session?.workspaceId ?? workspace?.id;
   const wsStatus = workspaceId ? vcsStatusByWs?.[workspaceId] : undefined;
-  if (wsStatus?.vcs === "jj") {
-    const hasUncommitted = Boolean(sessionStatus?.hasUncommitted);
-    const hasUnpushed = Boolean(sessionStatus?.hasUnpushed || wsStatus.hasUnpushed);
-    return hasUncommitted || hasUnpushed ? { hasUncommitted, hasUnpushed } : undefined;
-  }
   const isWorktree = Boolean(session && isSessionInWorktree(session, workspace));
   return isWorktree ? sessionStatus : (sessionStatus ?? wsStatus);
 }
