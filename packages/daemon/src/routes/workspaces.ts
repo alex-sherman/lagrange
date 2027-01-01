@@ -1,12 +1,18 @@
 import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { errorMessage, type GitFileSection, type Workspace } from "@lagrange/shared";
+import {
+  errorMessage,
+  type GitCommitSessionRef,
+  type GitFileSection,
+  type Workspace,
+} from "@lagrange/shared";
 import { updateAntigravityProjectFolders } from "../antigravity-index";
 import { saveConfigPatch } from "../config";
 import {
   abandonJjCommit,
   checkoutJjCommit,
   commitJjToMain,
+  forgetJjWorkspace,
   getGitFileBlob,
   getGitFileDiff,
   getRepoLog,
@@ -440,6 +446,57 @@ export async function handleWorkspaceRoutes(
       limit: Number.isFinite(limit) ? limit : 40,
       offset: Number.isFinite(offset) ? offset : 0,
     });
+    if (result.vcs === "jj" && result.commits.some((c) => c.workingCopies?.length)) {
+      const worktrees = await listWorkspaceWorktrees(repoPath);
+      const pathByWsName = new Map<string, string>();
+      for (const wt of worktrees) {
+        if (!wt.isMain && wt.branch) {
+          pathByWsName.set(wt.branch, pathKey(wt.path));
+        }
+      }
+      const sessionsByCwd = new Map<string, ReturnType<typeof store.listSessions>>();
+      for (const s of store.listSessions(workspace.id)) {
+        if (!s.cwd) {
+          continue;
+        }
+        const key = pathKey(s.cwd);
+        const list = sessionsByCwd.get(key);
+        if (list) {
+          list.push(s);
+        } else {
+          sessionsByCwd.set(key, [s]);
+        }
+      }
+      for (const commit of result.commits) {
+        if (!commit.workingCopies?.length) {
+          continue;
+        }
+        const matched: GitCommitSessionRef[] = [];
+        for (const wsName of commit.workingCopies) {
+          const wtPathKey = pathByWsName.get(wsName);
+          if (!wtPathKey) {
+            continue;
+          }
+          const list = sessionsByCwd.get(wtPathKey);
+          if (!list?.length) {
+            continue;
+          }
+          // Prefer non-archived sessions first.
+          const sorted = [...list].sort((a, b) => Number(a.archived) - Number(b.archived));
+          for (const s of sorted) {
+            matched.push({
+              sessionId: s.id,
+              title: s.title,
+              workspaceName: wsName,
+              ...(s.archived ? { archived: true } : {}),
+            });
+          }
+        }
+        if (matched.length > 0) {
+          commit.sessions = matched;
+        }
+      }
+    }
     return json(result);
   }
 
@@ -507,6 +564,27 @@ export async function handleWorkspaceRoutes(
       return json({ error: "rev is required" }, 400);
     }
     const result = await abandonJjCommit(repoPath, rev);
+    if (!result.ok) {
+      return json({ error: result.error }, 409);
+    }
+    if (!config.mock) {
+      void ctx.refreshWorkspaceVcs(workspace.id);
+    }
+    return json(result);
+  }
+
+  // /workspaces/:id/git/forget-workspace
+  if (parts[2] === "git" && parts[3] === "forget-workspace" && req.method === "POST") {
+    const body = (await req.json().catch(() => ({}))) as {
+      repo?: string;
+      workspaceName?: string;
+    };
+    const repoPath = body.repo?.trim() || workspace.path;
+    const workspaceName = body.workspaceName?.trim();
+    if (!workspaceName) {
+      return json({ error: "workspaceName is required" }, 400);
+    }
+    const result = await forgetJjWorkspace(repoPath, workspaceName);
     if (!result.ok) {
       return json({ error: result.error }, 409);
     }

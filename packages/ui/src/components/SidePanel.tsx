@@ -27,6 +27,7 @@ interface SidePanelProps {
   projectActions: ProjectAction[];
   projectActionRuns: Record<string, ProjectActionRun>;
   onRunProjectAction: (action: ProjectAction) => void;
+  onSelectSessionId?: (sessionId: string) => void;
   onReviewTreeOpenChange?: (open: boolean) => void;
   onClose: () => void;
 }
@@ -73,6 +74,7 @@ export const SidePanel = memo(function SidePanel({
   projectActions,
   projectActionRuns,
   onRunProjectAction,
+  onSelectSessionId,
   onReviewTreeOpenChange,
   onClose,
 }: SidePanelProps) {
@@ -218,6 +220,7 @@ export const SidePanel = memo(function SidePanel({
             compact={compact}
             comments={reviewComments}
             onCommentsChange={onReviewCommentsChange}
+            onSelectSessionId={onSelectSessionId}
             onTreeOpenChange={onReviewTreeOpenChange}
             onClose={onClose}
           />

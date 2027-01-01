@@ -490,11 +490,16 @@ export function parseJjLogOutput(raw: string): GitCommitSummary[] {
       isMutableRaw = "",
       parentsRaw = "",
       hasConflictRaw = "",
+      workingCopiesRaw = "",
     ] = fields;
     if (!commitId.trim()) {
       continue;
     }
     const hasConflict = hasConflictRaw.trim() === "true";
+    const workingCopies = workingCopiesRaw
+      .split(",")
+      .map((w) => w.trim())
+      .filter((w) => w && w !== "default");
     commits.push({
       changeId: changeId.trim(),
       commitId: commitId.trim(),
@@ -513,6 +518,7 @@ export function parseJjLogOutput(raw: string): GitCommitSummary[] {
         .map((p) => p.trim())
         .filter(Boolean),
       ...(hasConflict ? { hasConflict: true } : {}),
+      ...(workingCopies.length > 0 ? { workingCopies } : {}),
     });
   }
   return commits;
@@ -532,7 +538,7 @@ export async function getRepoLog(
   const revset = scope === "history" ? "all()" : "ancestors(mutable(), 2)";
   const fetchLimit = offset + limit + 1;
   const template =
-    'change_id.shortest(8) ++ "\\x1f" ++ commit_id ++ "\\x1f" ++ description.first_line() ++ "\\x1f" ++ author.name() ++ "\\x1f" ++ committer.timestamp() ++ "\\x1f" ++ local_bookmarks.map(|b| b.name()).join(",") ++ "\\x1f" ++ current_working_copy ++ "\\x1f" ++ empty ++ "\\x1f" ++ !immutable ++ "\\x1f" ++ parents.map(|p| p.commit_id()).join(",") ++ "\\x1f" ++ conflict ++ "\\x1e"';
+    'change_id.shortest(8) ++ "\\x1f" ++ commit_id ++ "\\x1f" ++ description.first_line() ++ "\\x1f" ++ author.name() ++ "\\x1f" ++ committer.timestamp() ++ "\\x1f" ++ local_bookmarks.map(|b| b.name()).join(",") ++ "\\x1f" ++ current_working_copy ++ "\\x1f" ++ empty ++ "\\x1f" ++ !immutable ++ "\\x1f" ++ parents.map(|p| p.commit_id()).join(",") ++ "\\x1f" ++ conflict ++ "\\x1f" ++ working_copies.map(|w| w.name()).join(",") ++ "\\x1e"';
   const res = await runJj(absRepo, [
     "log",
     "--ignore-working-copy",
@@ -1559,4 +1565,29 @@ export async function abandonJjCommit(
     };
   }
   return { ok: true, rev: targetRef };
+}
+
+export async function forgetJjWorkspace(
+  repoPath: string,
+  workspaceName: string,
+): Promise<{ ok: true; workspaceName: string } | { ok: false; error: string }> {
+  const absRepo = path.resolve(repoPath);
+  if (!hasMarker(absRepo, ".jj")) {
+    return { ok: false, error: "Not a jj repository" };
+  }
+  const target = workspaceName.trim();
+  if (!target) {
+    return { ok: false, error: "Workspace name is required" };
+  }
+  if (target === "default") {
+    return { ok: false, error: "Cannot forget the default workspace" };
+  }
+  const res = await runJj(absRepo, ["workspace", "forget", target]);
+  if (res.code !== 0) {
+    return {
+      ok: false,
+      error: res.stderr.trim() || res.stdout.trim() || `jj workspace forget ${target} failed`,
+    };
+  }
+  return { ok: true, workspaceName: target };
 }

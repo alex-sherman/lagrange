@@ -400,6 +400,44 @@
   background: var(--bg-canvas);
 }
 
+.rev-graph-session,
+.rev-graph-ws {
+  flex-shrink: 0;
+  max-width: 112px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-canvas);
+  color: var(--text-secondary);
+}
+
+.rev-graph-session {
+  cursor: pointer;
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--border-subtle));
+  color: var(--text-primary);
+}
+
+.rev-graph-session:hover {
+  border-color: var(--accent);
+  background: var(--bg-hover);
+}
+
+.rev-graph-session.current {
+  border-color: var(--green-neon);
+  color: var(--green-neon);
+}
+
+.rev-graph-session.archived,
+.rev-graph-ws {
+  font-family: var(--font-mono);
+  color: var(--text-muted);
+  opacity: 0.8;
+}
+
 .review-body {
   flex: 1;
   min-width: 0;

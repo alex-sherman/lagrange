@@ -866,6 +866,20 @@ export class LagrangeClient {
     );
   }
 
+  async forgetJjWorkspace(
+    workspaceId: string,
+    repoPath: string,
+    workspaceName: string,
+  ): Promise<{ ok: true; workspaceName: string }> {
+    return this.request<{ ok: true; workspaceName: string }>(
+      `/workspaces/${workspaceId}/git/forget-workspace`,
+      {
+        method: "POST",
+        body: JSON.stringify({ repo: repoPath, workspaceName }),
+      },
+    );
+  }
+
   async listSchedules(workspaceId?: string): Promise<Schedule[]> {
     const q = workspaceId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : "";
     const res = await this.request<{ schedules: Schedule[] }>(`/schedules${q}`);

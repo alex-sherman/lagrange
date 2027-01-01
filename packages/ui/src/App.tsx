@@ -788,6 +788,7 @@ function AppInner({ platform }: AppProps) {
               projectActions={visibleProjectActions}
               projectActionRuns={projectActionRuns}
               onRunProjectAction={handleRunProjectAction}
+              onSelectSessionId={handleOpenScheduledSession}
               onReviewTreeOpenChange={setReviewTreeOpen}
               onClose={closeArtifactsCompact}
             />
@@ -826,6 +827,7 @@ function AppInner({ platform }: AppProps) {
                 projectActions={projectActions}
                 projectActionRuns={projectActionRuns}
                 onRunProjectAction={handleRunProjectAction}
+                onSelectSessionId={handleOpenScheduledSession}
                 onClose={artifacts.closeArtifacts}
               />
             </aside>

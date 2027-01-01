@@ -188,6 +188,13 @@ export interface GitFileEntry {
   touchedBySession?: boolean;
 }
 
+export interface GitCommitSessionRef {
+  sessionId: string;
+  title: string;
+  workspaceName: string;
+  archived?: boolean;
+}
+
 export interface GitCommitSummary {
   changeId: string;
   commitId: string;
@@ -200,6 +207,8 @@ export interface GitCommitSummary {
   isMutable: boolean;
   parentIds: string[];
   hasConflict?: boolean;
+  workingCopies?: string[];
+  sessions?: GitCommitSessionRef[];
 }
 
 export interface GitRepoSummary {

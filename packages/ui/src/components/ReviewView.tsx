@@ -36,6 +36,7 @@ interface ReviewViewProps {
   compact?: boolean;
   comments: ReviewComment[];
   onCommentsChange: (updater: (prev: ReviewComment[]) => ReviewComment[]) => void;
+  onSelectSessionId?: (sessionId: string) => void;
   onTreeOpenChange?: (open: boolean) => void;
   onClose?: () => void;
 }
@@ -47,6 +48,7 @@ export const ReviewView = memo(function ReviewView({
   compact = false,
   comments,
   onCommentsChange,
+  onSelectSessionId,
   onTreeOpenChange,
   onClose,
 }: ReviewViewProps) {
@@ -269,6 +271,28 @@ export const ReviewView = memo(function ReviewView({
       try {
         await client.abandonJjCommit(workspace.id, primaryJjRepo.absPath, commitId);
         setSelectedRev((prev) => (prev === commitId ? null : prev));
+        void loadRepos(true);
+        void loadLog(primaryJjRepo.absPath, logScope, 0);
+      } catch (err) {
+        setErrorMsg(errorMessage(err));
+        void loadRepos(true);
+        void loadLog(primaryJjRepo.absPath, logScope, 0);
+      } finally {
+        setCommitting(false);
+      }
+    },
+    [primaryJjRepo, committing, client, workspace.id, loadRepos, loadLog, logScope],
+  );
+
+  const handleForgetWorkspace = useCallback(
+    async (workspaceName: string) => {
+      if (!primaryJjRepo || committing) {
+        return;
+      }
+      setCommitting(true);
+      setErrorMsg(null);
+      try {
+        await client.forgetJjWorkspace(workspace.id, primaryJjRepo.absPath, workspaceName);
         void loadRepos(true);
         void loadLog(primaryJjRepo.absPath, logScope, 0);
       } catch (err) {
@@ -977,6 +1001,7 @@ export const ReviewView = memo(function ReviewView({
                 ? {
                     rows: graphLayout.rows,
                     laneCount: graphLayout.laneCount,
+                    activeSessionId,
                     selectedRev,
                     uncommittedOnly,
                     scope: logScope,
@@ -1002,6 +1027,10 @@ export const ReviewView = memo(function ReviewView({
                     onAbandonCommit: (commitId) => {
                       void handleAbandonCommit(commitId);
                     },
+                    onForgetWorkspace: (workspaceName) => {
+                      void handleForgetWorkspace(workspaceName);
+                    },
+                    onSelectSession: onSelectSessionId,
                     onSetScope: setLogScope,
                     onLoadMore: () =>
                       void loadLog(primaryJjRepo.absPath, "history", logCommits.length),

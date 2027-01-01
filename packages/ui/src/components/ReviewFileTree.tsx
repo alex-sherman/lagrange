@@ -98,6 +98,7 @@ interface ReviewFileTreeProps {
   commitLog?: {
     rows: CommitGraphRow[];
     laneCount: number;
+    activeSessionId?: string | null;
     selectedRev: string | null;
     uncommittedOnly: boolean;
     scope: "stack" | "history";
@@ -109,6 +110,8 @@ interface ReviewFileTreeProps {
     onCheckoutCommit?: (commitId: string) => void;
     onRebaseCommit?: (sourceCommitId: string, destCommitId: string) => void;
     onAbandonCommit?: (commitId: string) => void;
+    onForgetWorkspace?: (workspaceName: string) => void;
+    onSelectSession?: (sessionId: string) => void;
     onSetScope: (scope: "stack" | "history") => void;
     onLoadMore: () => void;
   };
@@ -133,6 +136,7 @@ export function ReviewFileTree({
     y: number;
     commit: CommitGraphRow["commit"];
     confirmAbandon?: boolean;
+    confirmForgetWs?: string;
   } | null>(null);
   const commitMenuRef = useRef<HTMLDivElement | null>(null);
   const closeCommitMenu = useCallback(() => setCommitMenu(null), []);
@@ -257,22 +261,34 @@ export function ReviewFileTree({
               const canDrag = Boolean(commitLog.onRebaseCommit && c.isMutable);
               const canCheckout = Boolean(commitLog.onCheckoutCommit && c.isMutable && !c.isWorkingCopy);
               const canAbandon = Boolean(commitLog.onAbandonCommit && c.isMutable);
+              const workingCopies = c.workingCopies ?? [];
+              const sessions = c.sessions ?? [];
+              const matchedWsNames = new Set(sessions.map((s) => s.workspaceName));
+              const unmatchedWorkspaces = workingCopies.filter((w) => !matchedWsNames.has(w));
+              const canForget = Boolean(commitLog.onForgetWorkspace && workingCopies.length > 0);
               return (
-                <button
+                <div
                   key={c.commitId}
-                  type="button"
+                  role="button"
+                  tabIndex={0}
                   draggable={canDrag}
                   className={`review-commit-row${isActive ? " active" : ""}${isDragging ? " dragging" : ""}${isDropTarget ? " drop-target" : ""}`}
                   title={`${c.changeId} (${c.commitId.slice(0, 8)}): ${c.description || "(no description)"}${c.hasConflict ? " (conflict)" : ""}${canCheckout ? " — double-click to checkout" : ""}`}
                   onClick={() => commitLog.onSelectCommit(c.commitId)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      commitLog.onSelectCommit(c.commitId);
+                    }
+                  }}
                   onContextMenu={(e) => {
-                    if (!canAbandon && !canCheckout) {
+                    if (!canAbandon && !canCheckout && !canForget && sessions.length === 0) {
                       return;
                     }
                     e.preventDefault();
                     setCommitMenu({
-                      x: Math.min(e.clientX, window.innerWidth - 180),
-                      y: Math.min(e.clientY, window.innerHeight - 100),
+                      x: Math.min(e.clientX, window.innerWidth - 200),
+                      y: Math.min(e.clientY, window.innerHeight - 140),
                       commit: c,
                     });
                   }}
@@ -326,12 +342,36 @@ export function ReviewFileTree({
                   {c.hasConflict && (
                     <span className="rev-graph-conflict">conflict</span>
                   )}
+                  {sessions.map((s) => (
+                    <button
+                      key={`${s.workspaceName}:${s.sessionId}`}
+                      type="button"
+                      className={`rev-graph-session${s.archived ? " archived" : ""}${commitLog.activeSessionId === s.sessionId ? " current" : ""}`}
+                      title={`Jump to conversation: ${s.title}${s.archived ? " (archived)" : ""}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        commitLog.onSelectSession?.(s.sessionId);
+                      }}
+                      onDoubleClick={(e) => e.stopPropagation()}
+                    >
+                      {s.title}
+                    </button>
+                  ))}
+                  {unmatchedWorkspaces.map((wsName) => (
+                    <span
+                      key={wsName}
+                      className="rev-graph-ws"
+                      title={`jj workspace: ${wsName}@ (no active conversation — right-click to forget)`}
+                    >
+                      {wsName}@
+                    </span>
+                  ))}
                   {c.bookmarks.map((bm) => (
                     <span key={bm} className="rev-graph-bookmark">
                       {bm}
                     </span>
                   ))}
-                </button>
+                </div>
               );
             })}
             {commitLog.scope === "stack" ? (
@@ -372,8 +412,23 @@ export function ReviewFileTree({
           style={{ left: commitMenu.x, top: commitMenu.y }}
           onContextMenu={(e) => e.preventDefault()}
         >
-          {commitLog.onCheckoutCommit && !commitMenu.commit.isWorkingCopy && (
-            <>
+          {commitLog.onSelectSession &&
+            (commitMenu.commit.sessions ?? []).map((s) => (
+              <button
+                key={`open:${s.workspaceName}:${s.sessionId}`}
+                type="button"
+                className="context-menu-item"
+                onClick={() => {
+                  setCommitMenu(null);
+                  commitLog.onSelectSession?.(s.sessionId);
+                }}
+              >
+                Open {s.title}
+              </button>
+            ))}
+          {commitLog.onCheckoutCommit &&
+            commitMenu.commit.isMutable &&
+            !commitMenu.commit.isWorkingCopy && (
               <button
                 type="button"
                 className="context-menu-item"
@@ -385,16 +440,48 @@ export function ReviewFileTree({
               >
                 Checkout
               </button>
-              {commitLog.onAbandonCommit && <div className="context-menu-sep" />}
-            </>
-          )}
-          {commitLog.onAbandonCommit && (
+            )}
+          {((commitLog.onSelectSession && (commitMenu.commit.sessions?.length ?? 0) > 0) ||
+            (commitLog.onCheckoutCommit &&
+              commitMenu.commit.isMutable &&
+              !commitMenu.commit.isWorkingCopy)) &&
+            ((commitLog.onAbandonCommit && commitMenu.commit.isMutable) ||
+              (commitLog.onForgetWorkspace &&
+                (commitMenu.commit.workingCopies?.length ?? 0) > 0)) && (
+              <div className="context-menu-sep" />
+            )}
+          {commitLog.onForgetWorkspace &&
+            (commitMenu.commit.workingCopies ?? []).map((wsName) => {
+              const confirming = commitMenu.confirmForgetWs === wsName;
+              return (
+                <button
+                  key={`forget:${wsName}`}
+                  type="button"
+                  className={`context-menu-item danger${confirming ? " confirm" : ""}`}
+                  onClick={() => {
+                    if (!confirming) {
+                      setCommitMenu((prev) =>
+                        prev ? { ...prev, confirmForgetWs: wsName, confirmAbandon: false } : null,
+                      );
+                      return;
+                    }
+                    setCommitMenu(null);
+                    commitLog.onForgetWorkspace?.(wsName);
+                  }}
+                >
+                  {confirming ? `Confirm Forget ${wsName}` : `Forget ${wsName}`}
+                </button>
+              );
+            })}
+          {commitLog.onAbandonCommit && commitMenu.commit.isMutable && (
             <button
               type="button"
               className={`context-menu-item danger${commitMenu.confirmAbandon ? " confirm" : ""}`}
               onClick={() => {
                 if (!commitMenu.confirmAbandon) {
-                  setCommitMenu((prev) => (prev ? { ...prev, confirmAbandon: true } : null));
+                  setCommitMenu((prev) =>
+                    prev ? { ...prev, confirmAbandon: true, confirmForgetWs: undefined } : null,
+                  );
                   return;
                 }
                 const targetId = commitMenu.commit.commitId;

@@ -6,6 +6,7 @@ import {
   abandonJjCommit,
   createWorkspaceWorktree,
   discoverGitRepos,
+  forgetJjWorkspace,
   formatJjFileset,
   getGitFileDiff,
   getJjWorkingCopyCommit,
@@ -429,6 +430,31 @@ describe.skipIf(!hasJj)("live jj integration", () => {
     const log = await getRepoLog(abandonRepo, { scope: "stack" });
     expect(log.commits.some((c) => c.changeId === target!.changeId)).toBe(false);
     expect(existsSync(path.join(abandonRepo, "scratch.txt"))).toBe(false);
+  });
+
+  test("reports non-default working copies in getRepoLog and forgets workspaces", async () => {
+    const mainDir = path.join(liveRoot, "wc-log-main");
+    const wtDir = path.join(liveRoot, "wc-log-feature");
+    rmSync(mainDir, { recursive: true, force: true });
+    rmSync(wtDir, { recursive: true, force: true });
+    mkdirSync(mainDir, { recursive: true });
+    await runJjTest(mainDir, "git", "init");
+    writeFileSync(path.join(mainDir, "base.txt"), "base\n");
+    await runJjTest(mainDir, "bookmark", "create", "main", "-r", "@");
+    await runJjTest(mainDir, "workspace", "add", "--name", "feature_chat", "-r", "main", wtDir);
+
+    const before = await getRepoLog(mainDir, { scope: "stack" });
+    expect(before.commits.some((c) => c.workingCopies?.includes("feature_chat"))).toBe(true);
+    expect(before.commits.some((c) => c.workingCopies?.includes("default"))).toBe(false);
+
+    const refuseDefault = await forgetJjWorkspace(mainDir, "default");
+    expect(refuseDefault.ok).toBe(false);
+
+    const forgot = await forgetJjWorkspace(mainDir, "feature_chat");
+    expect(forgot).toEqual({ ok: true, workspaceName: "feature_chat" });
+
+    const after = await getRepoLog(mainDir, { scope: "stack" });
+    expect(after.commits.some((c) => c.workingCopies?.includes("feature_chat"))).toBe(false);
   });
 });
 
