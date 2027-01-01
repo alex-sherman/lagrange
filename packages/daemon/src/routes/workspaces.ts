@@ -4,6 +4,7 @@ import { errorMessage, type GitFileSection, type Workspace } from "@lagrange/sha
 import { updateAntigravityProjectFolders } from "../antigravity-index";
 import { saveConfigPatch } from "../config";
 import {
+  abandonJjCommit,
   checkoutJjCommit,
   commitJjToMain,
   getGitFileBlob,
@@ -488,6 +489,24 @@ export async function handleWorkspaceRoutes(
       return json({ error: "sourceRev and destRev are required" }, 400);
     }
     const result = await rebaseJjCommit(repoPath, sourceRev, destRev);
+    if (!result.ok) {
+      return json({ error: result.error }, 409);
+    }
+    if (!config.mock) {
+      void ctx.refreshWorkspaceVcs(workspace.id);
+    }
+    return json(result);
+  }
+
+  // /workspaces/:id/git/abandon
+  if (parts[2] === "git" && parts[3] === "abandon" && req.method === "POST") {
+    const body = (await req.json().catch(() => ({}))) as { repo?: string; rev?: string };
+    const repoPath = body.repo?.trim() || workspace.path;
+    const rev = body.rev?.trim();
+    if (!rev) {
+      return json({ error: "rev is required" }, 400);
+    }
+    const result = await abandonJjCommit(repoPath, rev);
     if (!result.ok) {
       return json({ error: result.error }, 409);
     }

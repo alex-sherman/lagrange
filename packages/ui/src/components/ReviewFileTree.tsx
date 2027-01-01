@@ -1,6 +1,7 @@
 import type React from "react";
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { GitRepoSummary } from "@lagrange/shared";
+import { useClickOutside } from "../utils";
 import {
   statusClass,
   statusLetter,
@@ -107,6 +108,7 @@ interface ReviewFileTreeProps {
     onSelectCommit: (commitId: string) => void;
     onCheckoutCommit?: (commitId: string) => void;
     onRebaseCommit?: (sourceCommitId: string, destCommitId: string) => void;
+    onAbandonCommit?: (commitId: string) => void;
     onSetScope: (scope: "stack" | "history") => void;
     onLoadMore: () => void;
   };
@@ -126,6 +128,34 @@ export function ReviewFileTree({
 }: ReviewFileTreeProps) {
   const [dragSourceId, setDragSourceId] = useState<string | null>(null);
   const [dropTargetId, setDropTargetId] = useState<string | null>(null);
+  const [commitMenu, setCommitMenu] = useState<{
+    x: number;
+    y: number;
+    commit: CommitGraphRow["commit"];
+    confirmAbandon?: boolean;
+  } | null>(null);
+  const commitMenuRef = useRef<HTMLDivElement | null>(null);
+  const closeCommitMenu = useCallback(() => setCommitMenu(null), []);
+  useClickOutside(commitMenuRef, Boolean(commitMenu), closeCommitMenu);
+
+  useEffect(() => {
+    if (!commitMenu) {
+      return;
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setCommitMenu(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("blur", closeCommitMenu);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("blur", closeCommitMenu);
+    };
+  }, [commitMenu, closeCommitMenu]);
 
   const renderNodes = (list: DiffTreeNode[], depth: number): React.ReactNode =>
     list.map((node) => {
@@ -226,6 +256,7 @@ export function ReviewFileTree({
               const isDropTarget = dropTargetId === c.commitId && dragSourceId !== c.commitId;
               const canDrag = Boolean(commitLog.onRebaseCommit && c.isMutable);
               const canCheckout = Boolean(commitLog.onCheckoutCommit && c.isMutable && !c.isWorkingCopy);
+              const canAbandon = Boolean(commitLog.onAbandonCommit && c.isMutable);
               return (
                 <button
                   key={c.commitId}
@@ -234,6 +265,17 @@ export function ReviewFileTree({
                   className={`review-commit-row${isActive ? " active" : ""}${isDragging ? " dragging" : ""}${isDropTarget ? " drop-target" : ""}`}
                   title={`${c.changeId} (${c.commitId.slice(0, 8)}): ${c.description || "(no description)"}${c.hasConflict ? " (conflict)" : ""}${canCheckout ? " — double-click to checkout" : ""}`}
                   onClick={() => commitLog.onSelectCommit(c.commitId)}
+                  onContextMenu={(e) => {
+                    if (!canAbandon && !canCheckout) {
+                      return;
+                    }
+                    e.preventDefault();
+                    setCommitMenu({
+                      x: Math.min(e.clientX, window.innerWidth - 180),
+                      y: Math.min(e.clientY, window.innerHeight - 100),
+                      commit: c,
+                    });
+                  }}
                   onDoubleClick={() => {
                     if (canCheckout) {
                       commitLog.onCheckoutCommit?.(c.commitId);
@@ -321,6 +363,49 @@ export function ReviewFileTree({
             )}
           </div>
         </section>
+      )}
+
+      {commitMenu && commitLog && (
+        <div
+          ref={commitMenuRef}
+          className="context-menu"
+          style={{ left: commitMenu.x, top: commitMenu.y }}
+          onContextMenu={(e) => e.preventDefault()}
+        >
+          {commitLog.onCheckoutCommit && !commitMenu.commit.isWorkingCopy && (
+            <>
+              <button
+                type="button"
+                className="context-menu-item"
+                onClick={() => {
+                  const targetId = commitMenu.commit.commitId;
+                  setCommitMenu(null);
+                  commitLog.onCheckoutCommit?.(targetId);
+                }}
+              >
+                Checkout
+              </button>
+              {commitLog.onAbandonCommit && <div className="context-menu-sep" />}
+            </>
+          )}
+          {commitLog.onAbandonCommit && (
+            <button
+              type="button"
+              className={`context-menu-item danger${commitMenu.confirmAbandon ? " confirm" : ""}`}
+              onClick={() => {
+                if (!commitMenu.confirmAbandon) {
+                  setCommitMenu((prev) => (prev ? { ...prev, confirmAbandon: true } : null));
+                  return;
+                }
+                const targetId = commitMenu.commit.commitId;
+                setCommitMenu(null);
+                commitLog.onAbandonCommit?.(targetId);
+              }}
+            >
+              {commitMenu.confirmAbandon ? "Confirm Abandon" : "Abandon"}
+            </button>
+          )}
+        </div>
       )}
     </aside>
   );

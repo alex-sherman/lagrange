@@ -259,6 +259,29 @@ export const ReviewView = memo(function ReviewView({
     [primaryJjRepo, committing, client, workspace.id, loadRepos, loadLog, logScope],
   );
 
+  const handleAbandonCommit = useCallback(
+    async (commitId: string) => {
+      if (!primaryJjRepo || committing) {
+        return;
+      }
+      setCommitting(true);
+      setErrorMsg(null);
+      try {
+        await client.abandonJjCommit(workspace.id, primaryJjRepo.absPath, commitId);
+        setSelectedRev((prev) => (prev === commitId ? null : prev));
+        void loadRepos(true);
+        void loadLog(primaryJjRepo.absPath, logScope, 0);
+      } catch (err) {
+        setErrorMsg(errorMessage(err));
+        void loadRepos(true);
+        void loadLog(primaryJjRepo.absPath, logScope, 0);
+      } finally {
+        setCommitting(false);
+      }
+    },
+    [primaryJjRepo, committing, client, workspace.id, loadRepos, loadLog, logScope],
+  );
+
   const visibleRepos = useMemo(() => repos.filter((r) => r.isDirty), [repos]);
 
   const { repoTrees, flatFiles } = useMemo(() => {
@@ -975,6 +998,9 @@ export const ReviewView = memo(function ReviewView({
                     },
                     onRebaseCommit: (sourceCommitId, destCommitId) => {
                       void handleRebaseCommit(sourceCommitId, destCommitId);
+                    },
+                    onAbandonCommit: (commitId) => {
+                      void handleAbandonCommit(commitId);
                     },
                     onSetScope: setLogScope,
                     onLoadMore: () =>

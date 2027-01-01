@@ -852,6 +852,20 @@ export class LagrangeClient {
     );
   }
 
+  async abandonJjCommit(
+    workspaceId: string,
+    repoPath: string,
+    rev: string,
+  ): Promise<{ ok: true; rev: string }> {
+    return this.request<{ ok: true; rev: string }>(
+      `/workspaces/${workspaceId}/git/abandon`,
+      {
+        method: "POST",
+        body: JSON.stringify({ repo: repoPath, rev }),
+      },
+    );
+  }
+
   async listSchedules(workspaceId?: string): Promise<Schedule[]> {
     const q = workspaceId ? `?workspaceId=${encodeURIComponent(workspaceId)}` : "";
     const res = await this.request<{ schedules: Schedule[] }>(`/schedules${q}`);

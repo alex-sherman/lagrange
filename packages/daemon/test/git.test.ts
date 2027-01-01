@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
+  abandonJjCommit,
   createWorkspaceWorktree,
   discoverGitRepos,
   formatJjFileset,
@@ -371,7 +372,6 @@ describe.skipIf(!hasJj)("live jj integration", () => {
       store.close();
     }
   });
-
   test("isolates scoped jj workspace probes from uncommitted changes in main and sibling workspaces", async () => {
     const mainDir = path.join(liveRoot, "iso-main");
     const wtCleanDir = path.join(liveRoot, "iso-wt-clean");
@@ -410,6 +410,25 @@ describe.skipIf(!hasJj)("live jj integration", () => {
     await runJjTest(wtDirtyDir, "new", "-m", "empty child on top of dirty");
     const stackedProbe = await probeWorkspaceVcs("ws-iso", wtDirtyDir, 1, true);
     expect(stackedProbe.status.hasUncommitted).toBe(true);
+  });
+
+  test("abandons a mutable jj commit via abandonJjCommit", async () => {
+    const abandonRepo = path.join(liveRoot, "abandon-repo");
+    mkdirSync(abandonRepo, { recursive: true });
+    await runJjTest(abandonRepo, "git", "init");
+    writeFileSync(path.join(abandonRepo, "base.txt"), "base\n");
+    await runJjTest(abandonRepo, "bookmark", "create", "main", "-r", "@");
+    await runJjTest(abandonRepo, "new", "main", "-m", "throwaway commit");
+    writeFileSync(path.join(abandonRepo, "scratch.txt"), "temp\n");
+    const target = await getJjWorkingCopyCommit(abandonRepo);
+    expect(target).not.toBeNull();
+
+    const res = await abandonJjCommit(abandonRepo, target!.changeId);
+    expect(res).toEqual({ ok: true, rev: target!.changeId });
+
+    const log = await getRepoLog(abandonRepo, { scope: "stack" });
+    expect(log.commits.some((c) => c.changeId === target!.changeId)).toBe(false);
+    expect(existsSync(path.join(abandonRepo, "scratch.txt"))).toBe(false);
   });
 });
 

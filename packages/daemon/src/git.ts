@@ -1538,3 +1538,25 @@ export async function rebaseJjCommit(
   }
   return { ok: true, sourceRev: src, destRev: dest };
 }
+
+export async function abandonJjCommit(
+  repoPath: string,
+  rev: string,
+): Promise<{ ok: true; rev: string } | { ok: false; error: string }> {
+  const absRepo = path.resolve(repoPath);
+  if (!hasMarker(absRepo, ".jj")) {
+    return { ok: false, error: "Not a jj repository" };
+  }
+  const targetRef = rev.trim();
+  if (!targetRef) {
+    return { ok: false, error: "Revision is required" };
+  }
+  const res = await runJj(absRepo, ["abandon", targetRef]);
+  if (res.code !== 0) {
+    return {
+      ok: false,
+      error: res.stderr.trim() || res.stdout.trim() || `jj abandon ${targetRef} failed`,
+    };
+  }
+  return { ok: true, rev: targetRef };
+}
