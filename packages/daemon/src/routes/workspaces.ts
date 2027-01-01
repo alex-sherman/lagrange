@@ -326,6 +326,7 @@ export async function handleWorkspaceRoutes(
         "Content-Type": found.mimeType,
         "Cache-Control": "private, max-age=31536000, immutable",
         "X-Content-Type-Options": "nosniff",
+        "Access-Control-Allow-Origin": "*",
       };
       if (found.mimeType === "image/svg+xml") {
         headers["Content-Security-Policy"] = "sandbox";

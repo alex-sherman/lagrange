@@ -1440,6 +1440,7 @@ describe("deferred daemon restart (POST /daemon/restart)", () => {
       expect(getSvgRes.status).toBe(200);
       expect(getSvgRes.headers.get("content-type")).toBe("image/svg+xml");
       expect(getSvgRes.headers.get("content-security-policy")).toBe("sandbox");
+      expect(getSvgRes.headers.get("access-control-allow-origin")).toBe("*");
       expect(Buffer.from(await getSvgRes.arrayBuffer()).equals(svgBytes)).toBe(true);
 
       // Upload valid PNG (defaults iconMask to false and cleans up old .svg)
