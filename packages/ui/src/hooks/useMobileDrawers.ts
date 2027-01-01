@@ -41,28 +41,45 @@ export function useMobileDrawers({
       | "vertical";
   } | null>(null);
 
+  const cancelSwipe = useCallback(() => {
+    swipeRef.current = null;
+    setSidebarDragPx(null);
+    setArtifactsDragPx(null);
+  }, []);
+
   const handleTouchStart = useCallback(
     (e: React.TouchEvent<HTMLDivElement>) => {
-      if (!isCompact || disabled || e.touches.length !== 1) {
-        swipeRef.current = null;
+      if (!isCompact || disabled || e.defaultPrevented || e.touches.length !== 1) {
+        cancelSwipe();
         return;
       }
       const touch = e.touches[0]!;
       const target = e.target as HTMLElement | null;
-      if (target?.closest("input, textarea, select, [contenteditable]")) {
+      if (
+        target?.closest(
+          'input, textarea, select, canvas, iframe, [contenteditable], [draggable="true"], [data-no-drawer-swipe]',
+        )
+      ) {
         swipeRef.current = null;
         return;
       }
-      // Don't hijack horizontal scrolling inside code blocks or diff tables when drawers are closed.
-      if (!sidebarOpen && !artifactsOpen && target) {
+      if (target) {
         let cur: HTMLElement | null = target;
         while (cur && cur !== e.currentTarget) {
-          if (cur.scrollWidth > cur.clientWidth + 1) {
-            const overflowX = window.getComputedStyle(cur).overflowX;
-            if (overflowX === "auto" || overflowX === "scroll") {
-              swipeRef.current = null;
-              return;
-            }
+          const style = window.getComputedStyle(cur);
+          if (style.touchAction === "none") {
+            swipeRef.current = null;
+            return;
+          }
+          // Don't hijack horizontal scrolling inside code blocks or diff tables when drawers are closed.
+          if (
+            !sidebarOpen &&
+            !artifactsOpen &&
+            cur.scrollWidth > cur.clientWidth + 1 &&
+            (style.overflowX === "auto" || style.overflowX === "scroll")
+          ) {
+            swipeRef.current = null;
+            return;
           }
           cur = cur.parentElement;
         }
@@ -78,13 +95,17 @@ export function useMobileDrawers({
         action: "pending",
       };
     },
-    [isCompact, disabled, sidebarOpen, artifactsOpen, rightDrawerWidth],
+    [isCompact, disabled, sidebarOpen, artifactsOpen, rightDrawerWidth, cancelSwipe],
   );
 
   const handleTouchMove = useCallback(
     (e: React.TouchEvent<HTMLDivElement>) => {
       const s = swipeRef.current;
-      if (!s || e.touches.length !== 1) {
+      if (!s) {
+        return;
+      }
+      if (e.defaultPrevented || e.touches.length !== 1) {
+        cancelSwipe();
         return;
       }
       const touch = e.touches[0]!;
@@ -145,7 +166,7 @@ export function useMobileDrawers({
         setArtifactsDragPx(Math.max(0, Math.min(s.artifactsWidth, base - dx)));
       }
     },
-    [sidebarOpen, artifactsOpen, hasActiveSession, onSetArtifactsOpen],
+    [sidebarOpen, artifactsOpen, hasActiveSession, onSetArtifactsOpen, cancelSwipe],
   );
 
   const handleTouchEnd = useCallback(() => {
