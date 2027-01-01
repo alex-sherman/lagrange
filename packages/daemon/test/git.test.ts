@@ -9,7 +9,6 @@ import {
   forgetJjWorkspace,
   formatJjFileset,
   getGitFileDiff,
-  getJjWorkingCopyCommit,
   getRepoLog,
   getWorkspaceGitRepos,
   listWorkspaceWorktrees,
@@ -18,7 +17,6 @@ import {
   probeWorkspaceVcs,
   removeWorkspaceWorktree,
 } from "../src/git";
-import { Store } from "../src/store";
 
 const tmpRoot = path.resolve(import.meta.dir, "../../../.test-tmp/git-suite");
 
@@ -323,7 +321,7 @@ describe.skipIf(!hasJj)("live jj integration", () => {
     expect(delDiff.deletions).toBe(1);
   });
 
-  test("probes jj unmerged vs merged-unpushed commits and tracks per-session ownership", async () => {
+  test("probes jj unmerged vs merged-unpushed commits", async () => {
     const scopeRepo = path.join(liveRoot, "scope-repo");
     rmSync(scopeRepo, { recursive: true, force: true });
     mkdirSync(scopeRepo, { recursive: true });
@@ -333,46 +331,19 @@ describe.skipIf(!hasJj)("live jj integration", () => {
     await runJjTest(scopeRepo, "new", "main", "-m", "feature A");
     writeFileSync(path.join(scopeRepo, "a.txt"), "from session A\n");
 
-    const wcA = await getJjWorkingCopyCommit(scopeRepo);
-    expect(wcA).not.toBeNull();
-    expect(wcA!.isEmpty).toBe(false);
-    expect(wcA!.isMutable).toBe(true);
-
-    // Before merging to main: wcA is unmerged (*), not unpushed (↑)
+    // Before merging to main: feature A is unmerged (*)
     const beforeMerge = await probeWorkspaceVcs("ws-1", scopeRepo, 1);
-    expect(beforeMerge.status.vcs).toBe("jj");
-    expect(beforeMerge.status.hasUncommitted).toBe(true);
-    expect(beforeMerge.jjRepos).toHaveLength(1);
-    expect(beforeMerge.jjRepos[0]!.unmergedChangeIds.has(wcA!.changeId)).toBe(true);
-    expect(beforeMerge.jjRepos[0]!.unpushedChangeIds.has(wcA!.changeId)).toBe(false);
+    expect(beforeMerge.vcs).toBe("jj");
+    expect(beforeMerge.hasUncommitted).toBe(true);
 
-    // After moving main onto wcA and creating empty @: wcA flips to unpushed (↑)
+    // After moving main onto feature A and creating empty @: flips from unmerged (*) to unpushed (↑)
     await runJjTest(scopeRepo, "bookmark", "set", "main", "-r", "@");
     await runJjTest(scopeRepo, "new", "main");
     const afterMerge = await probeWorkspaceVcs("ws-1", scopeRepo, 1);
-    expect(afterMerge.status.hasUncommitted).toBe(false);
-    expect(afterMerge.status.hasUnpushed).toBe(true);
-    expect(afterMerge.jjRepos[0]!.unmergedChangeIds.has(wcA!.changeId)).toBe(false);
-    expect(afterMerge.jjRepos[0]!.unpushedChangeIds.has(wcA!.changeId)).toBe(true);
-
-    // Store enforces single first-owner per (repo, change_id)
-    const dbPath = path.join(liveRoot, "commits-test.sqlite");
-    rmSync(dbPath, { force: true });
-    const store = new Store(dbPath);
-    try {
-      const ws = store.upsertWorkspace(scopeRepo, "scope");
-      const sA = store.createSession(ws.id, "Session A");
-      const sB = store.createSession(ws.id, "Session B");
-      expect(store.addSessionCommit(sA.id, scopeRepo, wcA!.changeId)).toBe(true);
-      expect(store.addSessionCommit(sB.id, scopeRepo.toUpperCase(), wcA!.changeId)).toBe(false);
-      const rows = store.listSessionCommitsForWorkspace(ws.id);
-      expect(rows).toHaveLength(1);
-      expect(rows[0]?.sessionId).toBe(sA.id);
-      expect(rows[0]?.changeId).toBe(wcA!.changeId);
-    } finally {
-      store.close();
-    }
+    expect(afterMerge.hasUncommitted).toBe(false);
+    expect(afterMerge.hasUnpushed).toBe(true);
   });
+
   test("isolates scoped jj workspace probes from uncommitted changes in main and sibling workspaces", async () => {
     const mainDir = path.join(liveRoot, "iso-main");
     const wtCleanDir = path.join(liveRoot, "iso-wt-clean");
@@ -397,20 +368,20 @@ describe.skipIf(!hasJj)("live jj integration", () => {
 
     // Unscoped probe on main sees uncommitted changes
     const mainProbe = await probeWorkspaceVcs("ws-iso", mainDir, 1);
-    expect(mainProbe.status.hasUncommitted).toBe(true);
+    expect(mainProbe.hasUncommitted).toBe(true);
 
     // Scoped probe on wt_clean must NOT inherit changes from main or wt_dirty
     const cleanProbe = await probeWorkspaceVcs("ws-iso", wtCleanDir, 1, true);
-    expect(cleanProbe.status.hasUncommitted).toBe(false);
+    expect(cleanProbe.hasUncommitted).toBe(false);
 
     // Scoped probe on wt_dirty sees its own changes
     const dirtyProbe = await probeWorkspaceVcs("ws-iso", wtDirtyDir, 1, true);
-    expect(dirtyProbe.status.hasUncommitted).toBe(true);
+    expect(dirtyProbe.hasUncommitted).toBe(true);
 
     // Scoped probe also detects a stacked mutable parent commit even when @ itself is empty
     await runJjTest(wtDirtyDir, "new", "-m", "empty child on top of dirty");
     const stackedProbe = await probeWorkspaceVcs("ws-iso", wtDirtyDir, 1, true);
-    expect(stackedProbe.status.hasUncommitted).toBe(true);
+    expect(stackedProbe.hasUncommitted).toBe(true);
   });
 
   test("abandons a mutable jj commit via abandonJjCommit", async () => {
@@ -421,8 +392,9 @@ describe.skipIf(!hasJj)("live jj integration", () => {
     await runJjTest(abandonRepo, "bookmark", "create", "main", "-r", "@");
     await runJjTest(abandonRepo, "new", "main", "-m", "throwaway commit");
     writeFileSync(path.join(abandonRepo, "scratch.txt"), "temp\n");
-    const target = await getJjWorkingCopyCommit(abandonRepo);
-    expect(target).not.toBeNull();
+    const beforeLog = await getRepoLog(abandonRepo, { scope: "stack" });
+    const target = beforeLog.commits.find((c) => c.isWorkingCopy);
+    expect(target).toBeDefined();
 
     const res = await abandonJjCommit(abandonRepo, target!.changeId);
     expect(res).toEqual({ ok: true, rev: target!.changeId });

@@ -785,24 +785,10 @@ export async function getWorkspaceGitRepos(
   return summaries;
 }
 
-export interface JjRepoCommitState {
-  repoPath: string;
-  /** Non-empty mutable change IDs not yet on baseBranch (Option B: `*`). */
-  unmergedChangeIds: Set<string>;
-  /** Non-empty mutable change IDs on baseBranch, not yet on remote_bookmarks() (Option B: `↑`). */
-  unpushedChangeIds: Set<string>;
-}
-
-export interface WorkspaceVcsProbeResult {
-  status: WorkspaceVcsStatus;
-  jjRepos: JjRepoCommitState[];
-}
-
 interface SingleRepoVcsProbe {
   hasUncommitted: boolean;
   hasUnpushed: boolean;
   vcs: VcsKind;
-  jjState?: JjRepoCommitState;
 }
 
 async function getSingleRepoVcsFlags(
@@ -827,35 +813,30 @@ async function getSingleRepoVcsFlags(
       "-r",
       revset,
       "-T",
-      `change_id ++ "\\x1f" ++ empty ++ "\\x1f" ++ ${onBaseExpr} ++ "\\n"`,
+      `empty ++ "\\x1f" ++ ${onBaseExpr} ++ "\\n"`,
     ]);
-    const unmergedChangeIds = new Set<string>();
-    const unpushedChangeIds = new Set<string>();
+    let hasUnmerged = false;
+    let hasUnpushed = false;
     if (mutableRes.code === 0) {
       for (const rawLine of mutableRes.stdout.split(/\r?\n/)) {
         if (!rawLine) {
           continue;
         }
-        const [changeId = "", emptyRaw = "", onBaseRaw = ""] = rawLine.split("\x1f");
-        if (!changeId || emptyRaw === "true") {
+        const [emptyRaw = "", onBaseRaw = ""] = rawLine.split("\x1f");
+        if (emptyRaw === "true") {
           continue;
         }
         if (onBaseRaw === "true") {
-          unpushedChangeIds.add(changeId);
+          hasUnpushed = true;
         } else {
-          unmergedChangeIds.add(changeId);
+          hasUnmerged = true;
         }
       }
     }
     return {
-      hasUncommitted: summaryDirty || unmergedChangeIds.size > 0,
-      hasUnpushed: unpushedChangeIds.size > 0,
+      hasUncommitted: summaryDirty || hasUnmerged,
+      hasUnpushed,
       vcs: "jj",
-      jjState: {
-        repoPath: repo.absPath,
-        unmergedChangeIds,
-        unpushedChangeIds,
-      },
     };
   }
 
@@ -886,76 +867,20 @@ export async function probeWorkspaceVcs(
   workspacePath: string | string[],
   maxDepth = 3,
   scopeToWorkingCopy = false,
-): Promise<WorkspaceVcsProbeResult> {
+): Promise<WorkspaceVcsStatus> {
   const { repos: discovered } = await discoverAcrossRoots(workspacePath, maxDepth);
   if (discovered.length === 0) {
-    return {
-      status: { workspaceId, hasUncommitted: false, hasUnpushed: false },
-      jjRepos: [],
-    };
+    return { workspaceId, hasUncommitted: false, hasUnpushed: false };
   }
   const results = await Promise.all(
     discovered.map((repo) => getSingleRepoVcsFlags(repo, scopeToWorkingCopy)),
   );
-  const jjRepos: JjRepoCommitState[] = [];
-  for (const r of results) {
-    if (r.jjState) {
-      jjRepos.push(r.jjState);
-    }
-  }
   return {
-    status: {
-      workspaceId,
-      hasUncommitted: results.some((r) => r.hasUncommitted),
-      hasUnpushed: results.some((r) => r.hasUnpushed),
-      vcs: jjRepos.length > 0 ? "jj" : "git",
-    },
-    jjRepos,
+    workspaceId,
+    hasUncommitted: results.some((r) => r.hasUncommitted),
+    hasUnpushed: results.some((r) => r.hasUnpushed),
+    vcs: results.some((r) => r.vcs === "jj") ? "jj" : "git",
   };
-}
-
-export async function getJjWorkingCopyCommit(
-  repoPath: string,
-): Promise<{ repoPath: string; changeId: string; isEmpty: boolean; isMutable: boolean } | null> {
-  const absRepo = path.resolve(repoPath);
-  if (!hasMarker(absRepo, ".jj")) {
-    return null;
-  }
-  const res = await runJj(absRepo, [
-    "log",
-    "--no-graph",
-    "-r",
-    "@",
-    "-T",
-    'change_id ++ "\\x1f" ++ empty ++ "\\x1f" ++ !immutable ++ "\\n"',
-  ]);
-  if (res.code !== 0) {
-    return null;
-  }
-  const line = res.stdout.trim().split(/\r?\n/)[0] ?? "";
-  const [changeId = "", emptyRaw = "", mutableRaw = ""] = line.split("\x1f");
-  if (!changeId) {
-    return null;
-  }
-  return {
-    repoPath: absRepo,
-    changeId,
-    isEmpty: emptyRaw === "true",
-    isMutable: mutableRaw === "true",
-  };
-}
-
-export async function findJjWorkingCopyCommits(
-  workspacePath: string | string[],
-  maxDepth = 3,
-): Promise<Array<{ repoPath: string; changeId: string; isEmpty: boolean; isMutable: boolean }>> {
-  const { repos: discovered } = await discoverAcrossRoots(workspacePath, maxDepth);
-  const jjRepos = discovered.filter((r) => r.vcs === "jj");
-  if (jjRepos.length === 0) {
-    return [];
-  }
-  const results = await Promise.all(jjRepos.map((r) => getJjWorkingCopyCommit(r.absPath)));
-  return results.filter((r): r is NonNullable<typeof r> => r !== null);
 }
 
 export async function getGitFileDiff(
